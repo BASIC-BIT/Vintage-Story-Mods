@@ -9,13 +9,16 @@ public class ScreenshotCaptureTests
     public async Task CapturesOnlyTheFinishedFrameAndRejectsConcurrentRequests()
     {
         var frame = new ViewportScreenshot(1280, 720, [1, 2, 3]);
-        using var renderer = new ScreenshotCapture(() => frame);
+        var finishedFrames = 0;
+        using var renderer = new ScreenshotCapture(() => frame, () => finishedFrames++);
         var pending = renderer.CaptureAsync();
         await Assert.ThrowsAsync<InvalidOperationException>(() => renderer.CaptureAsync());
         renderer.OnRenderFrame(0, EnumRenderStage.Ortho);
         Assert.False(pending.IsCompleted);
+        Assert.Equal(0, finishedFrames);
         renderer.OnRenderFrame(0, EnumRenderStage.Done);
         Assert.Same(frame, await pending);
+        Assert.Equal(1, finishedFrames);
     }
 
     [Fact]

@@ -19,6 +19,7 @@ public sealed class AgentControlModSystem : ModSystem
     private GameThreadDispatcher? _dispatcher;
     private AgentControlHud? _hud;
     private ScreenshotCapture? _screenshots;
+    private GameUi? _ui;
     private NamedPipeRpcServer? _server;
     private string? _sessionSecret;
     private long _tickListener;
@@ -32,6 +33,13 @@ public sealed class AgentControlModSystem : ModSystem
         _config = api.LoadModConfig<AgentControlConfig>("agentcontrol.json") ?? new AgentControlConfig();
         api.StoreModConfig(_config, "agentcontrol.json");
         _extensions = new ExtensionRegistry();
+        _ui = new GameUi(api);
+        _ui.Register(_extensions);
+        if (_config.IsolateCursorOnStartup && _config.GrantMutationOnEnable)
+        {
+            try { _ui.BeginCursorIsolation(); }
+            catch (Exception error) { api.Logger.Warning("Agent Control cursor isolation could not start: {0}", error.Message); }
+        }
         api.ObjectCache[AgentControlContract.RegistryObjectCacheKey] = _extensions;
         _game = new VintageStoryAgentGame(api, _extensions, _config);
         _engine = new ExecutionEngine(_game, new StopwatchClock(), _config);
@@ -39,7 +47,7 @@ public sealed class AgentControlModSystem : ModSystem
         _hud = new AgentControlHud(api);
         _screenshots = new ScreenshotCapture(() => _enabled
             ? ScreenshotCapture.ReadGameFrame(api)
-            : throw new InvalidOperationException("Agent Control is disabled."));
+            : throw new InvalidOperationException("Agent Control is disabled."), _ui.OnFrameFinished);
         api.Event.RegisterRenderer(_screenshots, EnumRenderStage.Done, "agentcontrol-screenshot");
 
         api.Input.RegisterHotKey(ToggleHotkey, "Toggle Agent Control", GlKeys.F8, HotkeyType.HelpAndOverlays, altPressed: true, ctrlPressed: true);
@@ -114,6 +122,8 @@ public sealed class AgentControlModSystem : ModSystem
 
     private void Kill()
     {
+        _ui?.EndCursorIsolation();
+        _ui?.ResetTiming();
         _screenshots?.Cancel();
         _engine?.CancelAll();
         _game?.ReleaseOwnedControls();
@@ -265,6 +275,7 @@ public sealed class AgentControlModSystem : ModSystem
         }
         _hud?.Dispose();
         _screenshots?.Dispose();
+        _ui?.Dispose();
         base.Dispose();
     }
 }

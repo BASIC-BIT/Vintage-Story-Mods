@@ -78,3 +78,36 @@ Start it, then run `vsctl cancel --execution-id <id>` from a second terminal dur
 Human observation is still required to check that the HUD is conspicuous, physical input feels released immediately, movement visibly stops, and no control remains asserted after cancel, timeout, CLI disconnect, leaving the world, disabling the mod, or closing the client.
 
 Do not use this runbook on a public server without separate owner and server-policy approval.
+
+## In-game UI QA
+
+Discover `ui.input`, `ui.chat`, `ui.key_timing`, and `ui.cursor.*` with `vsctl extensions`.
+Invoke them in an execution batch using `extension.invoke` and the operation name.
+`ui.cursor.begin` requires an already free physical cursor. It suppresses the
+Windows game's cursor-grab transitions while QA runs, including when a delayed
+server reply opens or closes a dialog. End the lease with `ui.cursor.end`
+or the Agent Control kill switch. Ending the lease does not reposition the cursor.
+For unattended QA, set `IsolateCursorOnStartup` in the authorized test profile
+to attempt isolation before the game first grabs the cursor. Leave it off for
+normal play. Confirm the lease before sending input even when using this option.
+`ui.input` requires a mutation grant and uses the normal game keyboard and GUI
+mouse handlers. Coordinates are viewport pixels measured from the top left.
+Examples of `arguments` for `ui.input`:
+
+    {"kind":"click","x":320,"y":240}
+    {"kind":"drag","x":320,"y":240,"toX":420,"toY":240}
+    {"kind":"wheel","x":320,"y":240,"steps":-3}
+    {"kind":"text","text":"a"}
+    {"kind":"key","key":"Enter"}
+
+`ui.chat` reports the active group's composed chat text, including rows reachable
+by scrolling. Use `open` to check whether it is currently drawn. The read is
+bounded and reports truncation. The recent-chat event log is available separately
+through `observe`.
+
+For search timing, submit one character in its own execution and read
+`ui.key_timing` after the next finished frame. Match the returned `inputId` to
+the input receipt. `dispatchMs` includes the game's synchronous input handler.
+`toFrameDoneMs` includes the next frame's work, up to the Done render stage.
+Measure without a screenshot request in flight. Neither value measures monitor
+presentation time.

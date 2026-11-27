@@ -7,7 +7,7 @@ namespace AgentControl;
 
 internal sealed record ViewportScreenshot(int Width, int Height, byte[] Png);
 
-internal sealed class ScreenshotCapture(Func<ViewportScreenshot> readFrame) : IRenderer
+internal sealed class ScreenshotCapture(Func<ViewportScreenshot> readFrame, Action? onFrameFinished = null) : IRenderer
 {
     private TaskCompletionSource<ViewportScreenshot>? _pending;
 
@@ -31,8 +31,10 @@ internal sealed class ScreenshotCapture(Func<ViewportScreenshot> readFrame) : IR
 
     public void OnRenderFrame(float deltaTime, EnumRenderStage stage)
     {
+        if (stage != EnumRenderStage.Done) return;
+        onFrameFinished?.Invoke();
         var request = Volatile.Read(ref _pending);
-        if (request is null || request.Task.IsCompleted || stage != EnumRenderStage.Done) return;
+        if (request is null || request.Task.IsCompleted) return;
         try { request.TrySetResult(readFrame()); }
         catch (Exception error) { request.TrySetException(error); }
     }
