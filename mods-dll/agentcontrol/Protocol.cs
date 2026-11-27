@@ -15,6 +15,7 @@ public static class Protocol
     [
         "hello",
         "observe",
+        "screenshot",
         "execute",
         "cancel",
         "extensions.list",

@@ -18,6 +18,7 @@ public sealed class AgentControlModSystem : ModSystem
     private ExecutionEngine? _engine;
     private GameThreadDispatcher? _dispatcher;
     private AgentControlHud? _hud;
+    private ScreenshotCapture? _screenshots;
     private NamedPipeRpcServer? _server;
     private string? _sessionSecret;
     private long _tickListener;
@@ -36,6 +37,10 @@ public sealed class AgentControlModSystem : ModSystem
         _engine = new ExecutionEngine(_game, new StopwatchClock(), _config);
         _dispatcher = new GameThreadDispatcher();
         _hud = new AgentControlHud(api);
+        _screenshots = new ScreenshotCapture(() => _enabled
+            ? ScreenshotCapture.ReadGameFrame(api)
+            : throw new InvalidOperationException("Agent Control is disabled."));
+        api.Event.RegisterRenderer(_screenshots, EnumRenderStage.Done, "agentcontrol-screenshot");
 
         api.Input.RegisterHotKey(ToggleHotkey, "Toggle Agent Control", GlKeys.F8, HotkeyType.HelpAndOverlays, altPressed: true, ctrlPressed: true);
         api.Input.SetHotKeyHandler(ToggleHotkey, _ => { Toggle(); return true; });
@@ -109,6 +114,7 @@ public sealed class AgentControlModSystem : ModSystem
 
     private void Kill()
     {
+        _screenshots?.Cancel();
         _engine?.CancelAll();
         _game?.ReleaseOwnedControls();
         _game?.Audit("kill_switch", new { active = _engine?.IsActive == true });
@@ -168,6 +174,7 @@ public sealed class AgentControlModSystem : ModSystem
             return request.Method switch
             {
                 "observe" => new RpcResponse(request.Id, true, await _dispatcher!.Invoke(() => _game!.Observe()).ConfigureAwait(false)),
+                "screenshot" => new RpcResponse(request.Id, true, await _screenshots!.CaptureAsync().ConfigureAwait(false)),
                 "extensions.list" => new RpcResponse(request.Id, true, await _dispatcher!.Invoke(() => _extensions!.List()).ConfigureAwait(false)),
                 "execute" => await Execute(request).ConfigureAwait(false),
                 "cancel" => new RpcResponse(request.Id, true, new
@@ -243,6 +250,8 @@ public sealed class AgentControlModSystem : ModSystem
         {
             _api.Event.ChatMessage -= OnChatMessage;
             _api.Event.LeaveWorld -= OnLeaveWorld;
+            if (_screenshots is not null)
+                _api.Event.UnregisterRenderer(_screenshots, EnumRenderStage.Done);
             if (_tickListener != 0)
             {
                 _api.Event.UnregisterGameTickListener(_tickListener);
@@ -255,6 +264,7 @@ public sealed class AgentControlModSystem : ModSystem
             }
         }
         _hud?.Dispose();
+        _screenshots?.Dispose();
         base.Dispose();
     }
 }

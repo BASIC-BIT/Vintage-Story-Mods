@@ -7,11 +7,10 @@ namespace AgentControl.Tests;
 public sealed class ProtocolContractTests
 {
     [Fact]
-    public void RpcSurface_IsExactlyTheApprovedSixMethods()
+    public void RpcSurface_MatchesTheSupportedMethods()
     {
         Protocol.Methods.Should().BeEquivalentTo(
-            "hello", "observe", "execute", "cancel", "extensions.list", "shutdownSession");
-        Protocol.Methods.Should().HaveCount(6);
+            "hello", "observe", "screenshot", "execute", "cancel", "extensions.list", "shutdownSession");
     }
 
     [Fact]

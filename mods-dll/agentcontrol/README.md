@@ -1,10 +1,10 @@
 # Agent Control
 
-Agent Control is an explicitly enabled, owner-controlled client mod for deterministic local automation. It exposes six JSON RPC methods over a Windows current-user named pipe:
+Agent Control is an explicitly enabled, owner-controlled client mod for deterministic local automation. It exposes these JSON RPC methods over a Windows current-user named pipe:
 
-`hello`, `observe`, `execute`, `cancel`, `extensions.list`, and `shutdownSession`.
+`hello`, `observe`, `screenshot`, `execute`, `cancel`, `extensions.list`, and `shutdownSession`.
 
-It is tested against Vintage Story 1.22.7. It does not expose arbitrary C#, shell commands, filesystem access, an HTTP listener, screenshots, UI crawling, clicking, or pathfinding.
+It targets Vintage Story 1.22.7. `vsctl screenshot --file game.png` saves the next finished game frame, including the visible HUD and dialogs. The CLI writes a new PNG at the requested local path. The controller has no remote filesystem or operating-system capture API.
 
 ## Safety boundary
 

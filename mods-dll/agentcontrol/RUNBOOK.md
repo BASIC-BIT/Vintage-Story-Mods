@@ -29,7 +29,11 @@ tools/vsctl/bin/Release/net10.0/publish/vsctl.exe extensions
 tools/vsctl/bin/Release/net10.0/publish/vsctl.exe observe
 ```
 
-The hello output must report protocol `1.0`, mod `0.1.0`, game `1.22.7`, exactly six methods, and a redacted secret. Extensions must include `selection.describe`.
+The hello output must report protocol `1.0`, mod `0.1.0`, game `1.22.7`, the `screenshot` method, and a redacted secret. Extensions must include `selection.describe`.
+
+## Capture the current game view
+
+Run `vsctl screenshot --pipe vintage-story-agentcontrol-profile2 --file qa-frame.png` while Profile2 is in the QA world and Agent Control is enabled. The PNG contains the viewport and whatever game UI was visible at capture time. The CLI reports the path and dimensions and refuses to overwrite a file. The game handles one pending capture with a five-second deadline, a 4096-pixel limit per axis, and a 16 MiB PNG limit.
 
 ## Sample extension acceptance
 
@@ -71,6 +75,6 @@ Start it, then run `vsctl cancel --execution-id <id>` from a second terminal dur
 
 ## Human/in-client checks
 
-The automated receipts do not replace checking that the HUD is conspicuous, physical input feels released immediately, movement visibly stops, and no control remains asserted after cancel, timeout, CLI disconnect, leaving the world, disabling the mod, or closing the client. External screenshot/Computer Use remains the evidence fallback in this MVP.
+Human observation is still required to check that the HUD is conspicuous, physical input feels released immediately, movement visibly stops, and no control remains asserted after cancel, timeout, CLI disconnect, leaving the world, disabling the mod, or closing the client.
 
 Do not use this runbook on a public server without separate owner and server-policy approval.

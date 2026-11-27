@@ -19,6 +19,7 @@ try
     {
         "hello" => RedactHello(hello),
         "observe" => await client.Invoke("observe", null, session),
+        "screenshot" => await SaveScreenshot(client, session, parsed.File),
         "extensions" => await client.Invoke("extensions.list", null, session),
         "execute" => await client.Invoke("execute", ReadExecuteParams(parsed.File), session),
         "cancel" => await client.Invoke("cancel", parsed.ExecutionId is null
@@ -74,13 +75,34 @@ static JsonElement ReadExecuteParams(string? path)
     return JsonSerializer.SerializeToElement(new { actions = new[] { root.Clone() } });
 }
 
+static async Task<JsonElement> SaveScreenshot(RpcClient client, string session, string? path)
+{
+    if (string.IsNullOrWhiteSpace(path) || !string.Equals(Path.GetExtension(path), ".png", StringComparison.OrdinalIgnoreCase))
+        throw new ArgumentException("screenshot requires --file <output.png>.");
+    var output = Path.GetFullPath(path);
+    var response = await client.Invoke("screenshot", null, session);
+    if (!response.GetProperty("ok").GetBoolean()) return response;
+    var image = response.GetProperty("result");
+    var png = image.GetProperty("png").GetBytesFromBase64();
+    if (!png.AsSpan().StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
+        throw new InvalidDataException("The controller did not return a PNG.");
+    await using (var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        await file.WriteAsync(png);
+    return JsonSerializer.SerializeToElement(new
+    {
+        id = response.GetProperty("id").GetString(),
+        ok = true,
+        result = new { path = output, width = image.GetProperty("width").GetInt32(), height = image.GetProperty("height").GetInt32() }
+    });
+}
+
 internal sealed record Arguments(string Command, string PipeName, string? File, string? ExecutionId)
 {
     public static Arguments Parse(string[] args)
     {
         if (args.Length == 0 || args[0] is "-h" or "--help")
         {
-            throw new ArgumentException("usage: vsctl <hello|observe|extensions|execute|cancel|shutdown> [--pipe NAME] [--file PATH] [--execution-id ID]");
+            throw new ArgumentException("usage: vsctl <hello|observe|screenshot|extensions|execute|cancel|shutdown> [--pipe NAME] [--file PATH] [--execution-id ID]");
         }
         var pipe = "vintage-story-agentcontrol";
         string? file = null;
@@ -126,7 +148,8 @@ internal sealed class RpcClient(string pipeName)
         await writer.WriteLineAsync(request);
         var response = await reader.ReadLineAsync()
             ?? throw new EndOfStreamException("Controller closed the pipe without a response.");
-        if (Encoding.UTF8.GetByteCount(response) > 1_048_576)
+        var maxResponseBytes = method == "screenshot" ? 24 * 1024 * 1024 : 1_048_576;
+        if (Encoding.UTF8.GetByteCount(response) > maxResponseBytes)
         {
             throw new InvalidDataException("Controller response exceeded the CLI limit.");
         }
