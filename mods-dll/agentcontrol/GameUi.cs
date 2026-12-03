@@ -14,6 +14,9 @@ internal sealed class GameUi(ICoreClientAPI api) : IDisposable
     private static ClientPlatformWindows? _isolatedPlatform;
     private static int _blockedGrabs;
     private bool _cursorPatched;
+    private ClientMain? _worldInput;
+    private (int X, int Y)? _worldClickPosition;
+    private int? _worldShiftKey;
     private (string Id, long Started, double DispatchMs)? _pendingKey;
     private object? _lastKeyTiming;
 
@@ -66,7 +69,63 @@ internal sealed class GameUi(ICoreClientAPI api) : IDisposable
         return false;
     }
 
-    internal void EndCursorIsolation() => _isolatedPlatform = null;
+    internal void EndCursorIsolation()
+    {
+        ReleaseWorldInput();
+        _isolatedPlatform = null;
+    }
+
+    private ClientMain WorldInput()
+    {
+        var game = Game;
+        if (!ReferenceEquals(_isolatedPlatform, game.Platform) || game.MouseGrabbed)
+            throw new InvalidOperationException("Start cursor isolation before sending world input.");
+        if (api.Gui.OpenedGuis.Any(dialog => dialog.DialogType == EnumDialogType.Dialog && dialog.PrefersUngrabbedMouse))
+            throw new InvalidOperationException("Close the open dialog before sending world input.");
+        return game;
+    }
+
+    internal void SetWorldButton(bool primary, bool pressed)
+    {
+        if (!pressed) return;
+        var game = WorldInput();
+        if (game.InWorldMouseState.Left || game.InWorldMouseState.Right || game.InWorldMouseState.Middle)
+            throw new InvalidOperationException("Release other mouse input before starting a world click.");
+        _worldInput = game;
+        _worldClickPosition = (game.MouseCurrentX, game.MouseCurrentY);
+        // The ungrabbed game picks from its viewport coordinates.
+        game.MouseCurrentX = api.Render.FrameWidth / 2;
+        game.MouseCurrentY = api.Render.FrameHeight / 2;
+        if (primary) game.InWorldMouseState.Left = true;
+        else game.InWorldMouseState.Right = true;
+    }
+
+    internal void SetWorldShift(bool pressed)
+    {
+        if (!pressed) return;
+        var game = WorldInput();
+        var key = api.Input.GetHotKeyByCode("shift").CurrentMapping.KeyCode;
+        if (game.KeyboardState[key]) throw new InvalidOperationException("Release Shift before sending world input.");
+        _worldInput = game;
+        _worldShiftKey = key;
+        game.KeyboardState[key] = true;
+    }
+
+    internal void ReleaseWorldInput()
+    {
+        if (_worldInput is not { } game) return;
+        if (_worldClickPosition is { } position)
+        {
+            game.InWorldMouseState.Left = false;
+            game.InWorldMouseState.Right = false;
+            game.MouseCurrentX = position.X;
+            game.MouseCurrentY = position.Y;
+        }
+        if (_worldShiftKey is { } key) game.KeyboardState[key] = false;
+        _worldClickPosition = null;
+        _worldShiftKey = null;
+        _worldInput = null;
+    }
 
     public void Dispose()
     {

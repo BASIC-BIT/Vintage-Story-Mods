@@ -29,7 +29,7 @@ public class SceneDialogLayoutTests
             true, (value, _) => saved = value, () => { }, () => { }, () => { }, _ => { });
         dialog.TryOpen();
         host.RenderGuiDialog(dialog, 0);
-        foreach (var key in new[] { "unlimited", "textunlimited", "bobbing", "showbody" })
+        foreach (var key in new[] { "unlimited", "textunlimited", "bobbing", "showbody", "showbase" })
         {
             var toggle = Assert.IsType<GuiElementSetupToggle>(dialog.SingleComposer[key]);
             Assert.Equal(!locked, toggle.Enabled);
@@ -44,8 +44,56 @@ public class SceneDialogLayoutTests
             dialog.SingleComposer.FocusElement(dialog.SingleComposer["save"].TabIndex);
             dialog.SingleComposer.OnKeyDown(new KeyEvent { KeyCode = (int)GlKeys.Enter }, true);
             Assert.NotNull(saved);
-            Assert.True(saved.UnlimitedIconDistance && saved.UnlimitedTextDistance && saved.IdleBobbing && saved.ShowBodyInBubble);
+            Assert.True(saved.UnlimitedIconDistance && saved.UnlimitedTextDistance && saved.IdleBobbing && saved.ShowBodyInBubble && saved.ShowBase);
         }
+        Assert.Empty(host.UnsupportedCalls);
+    }
+
+    [VisualTheory]
+    [InlineData(1.0)]
+    [InlineData(1.25)]
+    public void NearbyPanelShowsEditForBothRowsAndEnablesPickupForUnlockedRows(double scale)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!,
+            Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1280, 720, scale);
+        var rows = new List<SceneNearbyRow>
+        {
+            new() { Title = "Watchtower", X = -2, Distance = 2f },
+            new() { Title = "Buried clue", X = 4, Distance = 4f, Locked = true }
+        };
+        using var dialog = new SceneNearbyDialog(host.Api, new SceneNearbyResult { Rows = rows }, _ => { });
+        dialog.TryOpen();
+        host.RenderGuiDialog(dialog, 0);
+
+        Assert.True(dialog.SingleComposer.GetButton("edit-0").Enabled);
+        Assert.True(dialog.SingleComposer.GetButton("edit-1").Enabled);
+        Assert.True(dialog.SingleComposer.GetButton("pickup-0").Enabled);
+        Assert.False(dialog.SingleComposer.GetButton("pickup-1").Enabled);
+        Assert.Null(dialog.SingleComposer.GetElement("show-all"));
+        Assert.Empty(host.UnsupportedCalls);
+    }
+
+    [VisualTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AdminToggleSendsTheNewFilterForTheOpenSnapshot(bool showAll)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!,
+            Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1280, 720, 1.25);
+        SceneNearbyRequest? sent = null;
+        using var dialog = new SceneNearbyDialog(host.Api,
+            new SceneNearbyResult { CanShowAll = true, ShowAll = showAll, Snapshot = 42 }, request => sent = request);
+        dialog.TryOpen();
+        host.RenderGuiDialog(dialog, 0);
+        var toggle = Assert.IsType<GuiElementSetupToggle>(dialog.SingleComposer["show-all"]);
+
+        Assert.Equal(showAll, toggle.Value);
+        toggle.OnFocusGained();
+        toggle.OnKeyDown(host.Api, new KeyEvent { KeyCode = (int)GlKeys.Space });
+        Assert.NotNull(sent);
+        Assert.Equal(SceneNearbyAction.SetFilter, sent.Action);
+        Assert.Equal(42, sent.Snapshot);
+        Assert.Equal(!showAll, sent.ShowAll);
         Assert.Empty(host.UnsupportedCalls);
     }
 

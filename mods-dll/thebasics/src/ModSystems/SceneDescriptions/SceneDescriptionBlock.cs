@@ -16,8 +16,10 @@ public sealed class SceneDescriptionBlock : BlockSign, ICustomSelectionBoxRender
     private WorldInteraction[] _interactions;
     private long? _lastBreakWarningMs;
 
-    // The terrain picker uses index 0 for the plate; the supplemental picker uses index 1 for the symbol.
+    // The symbol follows the plate when present and is the only box when the plate is hidden.
     internal const int SymbolSelectionIndex = 1;
+
+    internal static int SymbolIndex(SceneDescriptionData data) => data.ShowBase ? SymbolSelectionIndex : 0;
 
     // Include the complete idle-bob envelope without making targeting wobble.
     internal static Cuboidf SymbolBox(SceneDescriptionData data)
@@ -34,16 +36,18 @@ public sealed class SceneDescriptionBlock : BlockSign, ICustomSelectionBoxRender
     {
         // Out-of-voxel symbol boxes must not interrupt client terrain traversal.
         // Plates remain targetable regardless of the floating indicator's distance or height.
-        if (api?.Side == EnumAppSide.Client || !SceneDescriptionSystem.SceneMarkersEnabled(api))
-            return SelectionBoxes ?? [];
-        return [.. SelectionBoxes ?? [], SymbolBox(DataAt(blockAccessor, pos))];
+        var data = DataAt(blockAccessor, pos);
+        var plate = data.ShowBase ? SelectionBoxes ?? [] : [];
+        if (api?.Side == EnumAppSide.Client || !SceneDescriptionSystem.SceneMarkersEnabled(api)) return plate;
+        return [.. plate, SymbolBox(data)];
     }
 
     internal Cuboidf SelectedBox(BlockSelection selection)
     {
-        if (selection.SelectionBoxIndex == SymbolSelectionIndex && SceneDescriptionSystem.SceneMarkersEnabled(api))
-            return SymbolBox(DataAt(api.World.BlockAccessor, selection.Position));
-        return SelectionBoxes?[0];
+        var data = DataAt(api.World.BlockAccessor, selection.Position);
+        if (selection.SelectionBoxIndex == SymbolIndex(data) && SceneDescriptionSystem.SceneMarkersEnabled(api))
+            return SymbolBox(data);
+        return data.ShowBase ? SelectionBoxes?[0] : null;
     }
 
     public void RenderSelectionBoxes(BlockSelection blockSel, RenderBoxDelegate renderBoxHandler)
@@ -197,7 +201,7 @@ public sealed class SceneDescriptionBlock : BlockSign, ICustomSelectionBoxRender
         }
 
         if (api.Side == EnumAppSide.Client && marker != null)
-            marker.BreakingSymbol = blockSel.SelectionBoxIndex == SymbolSelectionIndex;
+            marker.BreakingSymbol = blockSel.SelectionBoxIndex == SymbolIndex(marker.Data);
 
         return base.OnGettingBroken(player, blockSel, itemslot, remainingResistance, dt, counter);
     }
@@ -299,7 +303,7 @@ public sealed class SceneDescriptionBlock : BlockSign, ICustomSelectionBoxRender
         return _interactions;
     }
 
-    private ItemStack CreateStackFromPlacedBlock(IWorldAccessor world, BlockPos pos)
+    internal ItemStack CreateStackFromPlacedBlock(IWorldAccessor world, BlockPos pos)
     {
         var canonicalBlock = world.GetBlock(CodeWithParts("ground", "north")) ?? this;
         var stack = new ItemStack(canonicalBlock);

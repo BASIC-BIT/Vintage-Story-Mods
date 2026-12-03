@@ -13,21 +13,23 @@ internal sealed class VintageStoryAgentGame : IAgentGame
 {
     private static readonly HashSet<string> SupportedControls =
     [
-        "forward", "backward", "left", "right", "jump", "sneak", "sprint", "primary", "secondary"
+        "forward", "backward", "left", "right", "jump", "sneak", "sprint", "primary", "secondary", "shift"
     ];
 
     private readonly ICoreClientAPI _api;
     private readonly ExtensionRegistry _extensions;
     private readonly AgentControlConfig _config;
+    private readonly GameUi _ui;
     private readonly HashSet<string> _ownedControls = new(StringComparer.Ordinal);
     private readonly Queue<ChatObservation> _chat = new();
     private long _chatSequence;
 
-    public VintageStoryAgentGame(ICoreClientAPI api, ExtensionRegistry extensions, AgentControlConfig config)
+    public VintageStoryAgentGame(ICoreClientAPI api, ExtensionRegistry extensions, AgentControlConfig config, GameUi ui)
     {
         _api = api;
         _extensions = extensions;
         _config = config;
+        _ui = ui;
     }
 
     public void RecordChat(int groupId, string message, EnumChatType type)
@@ -75,7 +77,7 @@ internal sealed class VintageStoryAgentGame : IAgentGame
             {
                 position = new { x = pos.X, y = pos.Y, z = pos.Z },
                 yaw = pos.Yaw,
-                pitch = player.CameraPitch,
+                pitch = player.CameraPitch - MathF.PI,
                 onGround = player.Entity.OnGround,
                 activeHotbarSlot = player.InventoryManager.ActiveHotbarSlotNumber
             },
@@ -94,8 +96,8 @@ internal sealed class VintageStoryAgentGame : IAgentGame
         Audit("look", new { yaw, pitch });
         var player = RequirePlayer();
         var entity = player.Entity;
-        entity.Pos.Yaw = yaw;
-        player.CameraPitch = Math.Clamp(pitch, -MathF.PI / 2, MathF.PI / 2);
+        player.CameraYaw = entity.Pos.Yaw = yaw;
+        player.CameraPitch = entity.Pos.Pitch = MathF.PI + Math.Clamp(pitch, -1.5558f, 1.5558f);
     }
 
     public void SetControl(string control, bool pressed)
@@ -116,8 +118,9 @@ internal sealed class VintageStoryAgentGame : IAgentGame
             case "jump": controls.Jump = pressed; break;
             case "sneak": controls.Sneak = pressed; break;
             case "sprint": controls.Sprint = pressed; break;
-            case "primary": controls.LeftMouseDown = pressed; break;
-            case "secondary": controls.RightMouseDown = pressed; break;
+            case "primary": _ui.SetWorldButton(primary: true, pressed); break;
+            case "secondary": _ui.SetWorldButton(primary: false, pressed); break;
+            case "shift": _ui.SetWorldShift(pressed); break;
         }
 
         if (pressed)
@@ -132,6 +135,8 @@ internal sealed class VintageStoryAgentGame : IAgentGame
 
     public void ReleaseOwnedControls()
     {
+        _ui.ReleaseWorldInput();
+        _ownedControls.ExceptWith(["primary", "secondary", "shift"]);
         if (_api.World.Player is null)
         {
             _ownedControls.Clear();

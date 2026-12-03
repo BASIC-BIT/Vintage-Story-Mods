@@ -81,6 +81,14 @@ Do not use this runbook on a public server without separate owner and server-pol
 
 ## In-game UI QA
 
+For unattended QA, `EnableOnStartup` enables the controller once after the player
+is ready. Keep it off on normal play profiles.
+
+World clicks use a bounded `control` action with `primary` or `secondary`.
+Aim with `look` first, close any dialog and start cursor isolation. The click targets
+the center of the viewport through the game's world input. Include `shift` to
+Shift-click. For example, `{"type":"control","controls":{"shift":true,"secondary":true},"durationMs":250}`.
+
 Discover `ui.input`, `ui.chat`, `ui.key_timing`, and `ui.cursor.*` with `vsctl extensions`.
 Invoke them in an execution batch using `extension.invoke` and the operation name.
 `ui.cursor.begin` requires an already free physical cursor. It suppresses the

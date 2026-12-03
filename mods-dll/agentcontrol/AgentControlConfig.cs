@@ -10,6 +10,7 @@ public sealed class AgentControlConfig
     public int MaxBatchDurationMs { get; set; } = 30_000;
     public int RecentChatCapacity { get; set; } = 100;
     public bool GrantMutationOnEnable { get; set; } = true;
+    public bool EnableOnStartup { get; set; }
     public bool IsolateCursorOnStartup { get; set; }
     public string AuditContentMode { get; set; } = "redacted";
 }

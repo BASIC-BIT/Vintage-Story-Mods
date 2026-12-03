@@ -16,6 +16,7 @@ public class SceneMarkerAppearanceTests
         var pos = new BlockPos(0, 0, 0, 0);
         var marker = new SceneDescriptionBlockEntity();
         marker.Data.Appearance = SceneMarkerAppearance.Billboard;
+        marker.Data.ShowBase = true;
         accessor.GetBlockEntity(pos).Returns(marker);
         var block = new SceneDescriptionBlock { SelectionBoxes = [new Cuboidf(0.1875f, 0, 0.1875f, 0.8125f, 0.0625f, 0.8125f)] };
         block.GetSelectionBoxes(accessor, pos).Should().Contain(block.SelectionBoxes[0]);

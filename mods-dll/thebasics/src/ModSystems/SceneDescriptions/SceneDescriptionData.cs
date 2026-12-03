@@ -71,6 +71,7 @@ public sealed class SceneDescriptionData
     public string CustomColorHex { get; set; } = string.Empty;
     public SceneMarkerEffect Effect { get; set; }
     public bool IdleBobbing { get; set; } = true;
+    public bool ShowBase { get; set; }
     public bool ShowBodyInBubble { get; set; }
     public float BubbleScale { get; set; } = 1;
     internal float BubbleRenderScale => BubbleScale;
@@ -101,6 +102,15 @@ public sealed class SceneDescriptionData
 
     public float GetIconOpacity(double distance)
         => GetOpacity(distance, IconDistance, UnlimitedIconDistance);
+
+    internal double SymbolDistance(Vintagestory.API.MathTools.Vec3d eye, Vintagestory.API.MathTools.Vec3d center)
+    {
+        var radius = SelectionHalfExtent;
+        var x = Math.Max(0, Math.Abs(eye.X - center.X) - radius);
+        var y = Math.Max(0, Math.Abs(eye.Y - center.Y) - radius);
+        var z = Math.Max(0, Math.Abs(eye.Z - center.Z) - radius);
+        return Math.Sqrt(x * x + y * y + z * z);
+    }
 
     private static float GetOpacity(double distance, float range, bool unlimited)
     {
@@ -159,6 +169,7 @@ public sealed class SceneDescriptionData
         CustomColorHex = edited.CustomColorHex;
         Effect = edited.Effect;
         IdleBobbing = edited.IdleBobbing;
+        ShowBase = edited.ShowBase;
         ShowBodyInBubble = edited.ShowBodyInBubble;
         BubbleScale = edited.BubbleScale;
         TitleIcon = edited.TitleIcon;
@@ -226,6 +237,7 @@ public sealed class SceneDescriptionData
             CustomColorHex = CustomColorHex,
             Effect = Effect,
             IdleBobbing = IdleBobbing,
+            ShowBase = ShowBase,
             ShowBodyInBubble = ShowBodyInBubble,
             BubbleScale = BubbleScale,
             TitleIcon = TitleIcon,
@@ -241,6 +253,7 @@ public sealed class SceneDescriptionData
         CustomColorHex = CustomColorHex,
         Effect = Effect,
         IdleBobbing = IdleBobbing,
+        ShowBase = ShowBase,
         ShowBodyInBubble = ShowBodyInBubble,
         BubbleScale = BubbleScale,
         TitleIcon = TitleIcon,
@@ -281,6 +294,7 @@ public sealed class SceneDescriptionData
         attributes.SetString("sceneCustomColor", CustomColorHex);
         attributes.SetInt("sceneEffect", (int)Effect);
         attributes.SetBool("sceneIdleBobbing", IdleBobbing);
+        attributes.SetBool("sceneShowBase", ShowBase);
         attributes.SetBool("sceneShowBodyInBubble", ShowBodyInBubble);
         attributes.SetFloat("sceneBubbleScale", BubbleScale);
         attributes.SetInt("sceneTitleIcon", TitleIcon);
@@ -318,6 +332,7 @@ public sealed class SceneDescriptionData
             CustomColorHex = attributes.GetString("sceneCustomColor", string.Empty),
             Effect = (SceneMarkerEffect)attributes.GetInt("sceneEffect"),
             IdleBobbing = attributes.GetBool("sceneIdleBobbing", true),
+            ShowBase = attributes.GetBool("sceneShowBase"),
             ShowBodyInBubble = attributes.GetBool("sceneShowBodyInBubble"),
             BubbleScale = attributes.GetFloat("sceneBubbleScale", 1),
             TitleIcon = attributes.GetInt("sceneTitleIcon"),

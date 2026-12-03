@@ -121,6 +121,19 @@ public class SceneMarkerPlateTests
         marker.OnTesselation(null, null).Should().BeFalse("the normal plate mesh must be added to the terrain");
     }
 
+    [Fact]
+    public void HiddenBaseLeavesOnlyTheSupplementalSymbolTarget()
+    {
+        var (block, marker, api, world) = CreateMarker();
+        marker.Data.ShowBase = false;
+        marker.OnTesselation(null, null).Should().BeTrue();
+        block.GetSelectionBoxes(world.BlockAccessor, marker.Pos).Should().BeEmpty();
+        api.Side.Returns(EnumAppSide.Server);
+        block.GetSelectionBoxes(world.BlockAccessor, marker.Pos).Should().ContainSingle()
+            .Which.Y1.Should().BeApproximately(SceneDescriptionBlock.SymbolBox(marker.Data).Y1, 0.00001f);
+        SceneDescriptionBlock.SymbolIndex(marker.Data).Should().Be(0);
+    }
+
     [Theory]
     [InlineData(0, 0f, 0.0625f)]
     [InlineData(1, 1.748f, 2.552f)]
@@ -292,6 +305,7 @@ public class SceneMarkerPlateTests
         var block = new SceneDescriptionBlock { SelectionBoxes = [new Cuboidf(0.1875f, 0, 0.1875f, 0.8125f, 0.0625f, 0.8125f)] };
         typeof(CollectibleObject).GetField("api", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(block, api);
         var marker = new SceneDescriptionBlockEntity { Api = api, Block = block, Pos = new BlockPos(0, 0, 0, 0) };
+        marker.Data.ShowBase = true;
         world.BlockAccessor.GetBlockEntity(marker.Pos).Returns(marker);
         return (block, marker, api, world);
     }

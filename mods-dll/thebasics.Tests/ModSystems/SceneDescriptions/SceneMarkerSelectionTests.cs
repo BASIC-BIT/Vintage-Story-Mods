@@ -70,6 +70,17 @@ public class SceneMarkerSelectionTests
     }
 
     [Fact]
+    public void RaisedMarkerCanBeSeenAtOneBlockFadeDistanceFromStandingEyeHeight()
+    {
+        var data = new SceneDescriptionData { IconDistance = 1, HeightOffset = 1, IndicatorScale = 1 };
+        var center = new Vec3d(0.5, 0.65 + data.HeightOffset, 0.5);
+        var feet = new Vec3d(0.5, 0, -0.6);
+        var eye = feet.AddCopy(0, 1.65, 0);
+        data.GetIconOpacity(data.SymbolDistance(eye, center)).Should().BePositive();
+        data.GetIconOpacity(data.SymbolDistance(feet, center)).Should().Be(0);
+    }
+
+    [Fact]
     public void ShippedMarkerMetadataPassesBothServerSightFilters()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

@@ -4,7 +4,7 @@ using Vintagestory.API.Server;
 
 namespace thebasics.ModSystems.SceneDescriptions;
 
-public sealed class SceneDescriptionSystem : ModSystem
+public sealed partial class SceneDescriptionSystem : ModSystem
 {
     private static readonly AssetLocation SceneMarkerRecipe = new("thebasics:recipes/grid/scene-marker.json");
     private ICoreClientAPI _clientApi;
@@ -47,11 +47,16 @@ public sealed class SceneDescriptionSystem : ModSystem
         }
     }
 
-    public override void StartServerSide(ICoreServerAPI api) => Analytics.StartServer(api);
+    public override void StartServerSide(ICoreServerAPI api)
+    {
+        Analytics.StartServer(api);
+        StartNearbyServer(api);
+    }
 
     public override void StartClientSide(ICoreClientAPI api)
     {
         _clientApi = api;
+        StartNearbyClient(api);
         Analytics.StartClient(api);
         foreach (var symbol in System.Enum.GetValues<SceneMarkerSymbol>())
         {
@@ -68,6 +73,7 @@ public sealed class SceneDescriptionSystem : ModSystem
 
     public override void Dispose()
     {
+        DisposeNearby();
         if (_clientApi != null)
             foreach (var symbol in System.Enum.GetValues<SceneMarkerSymbol>())
                 _clientApi.Gui.Icons.CustomIcons.Remove("thebasics-scene-title-" + ((int)symbol + 1));

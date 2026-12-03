@@ -24,6 +24,7 @@ public sealed class AgentControlModSystem : ModSystem
     private string? _sessionSecret;
     private long _tickListener;
     private bool _enabled;
+    private bool _enableOnStartupPending;
 
     public override bool ShouldLoad(EnumAppSide forSide) => forSide == EnumAppSide.Client;
 
@@ -31,6 +32,7 @@ public sealed class AgentControlModSystem : ModSystem
     {
         _api = api;
         _config = api.LoadModConfig<AgentControlConfig>("agentcontrol.json") ?? new AgentControlConfig();
+        _enableOnStartupPending = _config.EnableOnStartup;
         api.StoreModConfig(_config, "agentcontrol.json");
         _extensions = new ExtensionRegistry();
         _ui = new GameUi(api);
@@ -41,7 +43,7 @@ public sealed class AgentControlModSystem : ModSystem
             catch (Exception error) { api.Logger.Warning("Agent Control cursor isolation could not start: {0}", error.Message); }
         }
         api.ObjectCache[AgentControlContract.RegistryObjectCacheKey] = _extensions;
-        _game = new VintageStoryAgentGame(api, _extensions, _config);
+        _game = new VintageStoryAgentGame(api, _extensions, _config, _ui);
         _engine = new ExecutionEngine(_game, new StopwatchClock(), _config);
         _dispatcher = new GameThreadDispatcher();
         _hud = new AgentControlHud(api);
@@ -63,6 +65,11 @@ public sealed class AgentControlModSystem : ModSystem
     private void OnTick(float deltaTime)
     {
         _dispatcher?.Drain();
+        if (_enableOnStartupPending && _api?.PlayerReadyFired == true)
+        {
+            _enableOnStartupPending = false;
+            Enable();
+        }
         _engine?.Tick();
         _hud?.SetState(_enabled, _engine?.IsActive == true, _config.GrantMutationOnEnable);
     }
@@ -74,6 +81,7 @@ public sealed class AgentControlModSystem : ModSystem
 
     private void Toggle()
     {
+        _enableOnStartupPending = false;
         if (_enabled)
         {
             Disable("toggle");
@@ -122,6 +130,7 @@ public sealed class AgentControlModSystem : ModSystem
 
     private void Kill()
     {
+        _enableOnStartupPending = false;
         _ui?.EndCursorIsolation();
         _ui?.ResetTiming();
         _screenshots?.Cancel();
@@ -132,6 +141,7 @@ public sealed class AgentControlModSystem : ModSystem
 
     private void Disable(string reason)
     {
+        _enableOnStartupPending = false;
         if (!_enabled)
         {
             return;
