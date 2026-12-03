@@ -6,6 +6,28 @@ namespace AgentControl.Tests;
 public sealed class ExecutionEngineTests
 {
     [Fact]
+    public async Task ShiftClickGivesTheGameTimeToApplyShiftBeforePressingTheButton()
+    {
+        var clock = new FakeClock();
+        var game = new FakeGame();
+        using var engine = Create(game, clock);
+        var execution = engine.Enqueue("shift-click", Actions(
+            """{"type":"control","controls":{"secondary":true,"shift":true},"durationMs":150}"""));
+
+        engine.Tick();
+        game.Controls.Should().Contain("shift", true).And.NotContainKey("secondary");
+        clock.Advance(100);
+        engine.Tick();
+        game.Controls.Should().Contain("secondary", true);
+        clock.Advance(150);
+        engine.Tick();
+        engine.Tick();
+
+        (await execution).Status.Should().Be("completed");
+        game.Controls.Values.Should().OnlyContain(pressed => !pressed);
+    }
+
+    [Fact]
     public async Task SequentialBatch_UsesMonotonicTicksAndProducesReceipts()
     {
         var clock = new FakeClock();

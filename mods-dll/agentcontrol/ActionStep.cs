@@ -126,7 +126,9 @@ internal sealed class TimedControlStep : ActionStep
 {
     private readonly IReadOnlyDictionary<string, bool> _controls;
     private readonly int _durationMs;
-    private bool _asserted;
+    private readonly bool _shiftClick;
+    private long? _pressedAt;
+    private bool _shiftStarted;
 
     public TimedControlStep(int index, IAgentGame game, IMonotonicClock clock, int timeoutMs, JsonElement action)
         : base(index, "control", game, clock, timeoutMs)
@@ -134,20 +136,34 @@ internal sealed class TimedControlStep : ActionStep
         _durationMs = action.GetProperty("durationMs").GetInt32();
         _controls = action.GetProperty("controls").EnumerateObject()
             .ToDictionary(property => property.Name, property => property.Value.GetBoolean(), StringComparer.Ordinal);
+        _shiftClick = _controls.GetValueOrDefault("shift") &&
+            (_controls.GetValueOrDefault("primary") || _controls.GetValueOrDefault("secondary"));
     }
 
     protected override bool OnTick(long nowMs, CancellationToken cancellationToken, out ActionReceipt? receipt)
     {
-        if (!_asserted)
+        if (_shiftClick && !_shiftStarted)
+        {
+            Game.SetControl("shift", true);
+            _shiftStarted = true;
+        }
+        // Let native player control send the modifier to the server before the click.
+        if (_shiftClick && nowMs - StartedMs < 100)
+        {
+            receipt = null;
+            return false;
+        }
+        if (_pressedAt == null)
         {
             foreach (var control in _controls)
             {
-                Game.SetControl(control.Key, control.Value);
+                if (!_shiftClick || control.Key != "shift")
+                    Game.SetControl(control.Key, control.Value);
             }
-            _asserted = true;
+            _pressedAt = nowMs;
         }
 
-        if (nowMs - StartedMs < _durationMs)
+        if (nowMs - _pressedAt < _durationMs)
         {
             receipt = null;
             return false;
