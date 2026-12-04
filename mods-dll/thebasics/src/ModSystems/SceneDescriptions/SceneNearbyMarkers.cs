@@ -75,7 +75,8 @@ public sealed partial class SceneDescriptionSystem
                 Title = marker.Data.Title,
                 X = marker.Pos.X, Y = marker.Pos.Y, Z = marker.Pos.Z,
                 Distance = (float)Distance(marker, player),
-                Locked = marker.Data.IsLocked
+                Locked = marker.Data.IsLocked,
+                OwnerName = showAll ? marker.Data.AuthorName : null
             }).ToList()
         }, player);
     }
@@ -195,4 +196,5 @@ internal sealed class SceneNearbyRow
     [ProtoMember(4)] public int Z { get; set; }
     [ProtoMember(5)] public float Distance { get; set; }
     [ProtoMember(6)] public bool Locked { get; set; }
+    [ProtoMember(7)] public string OwnerName { get; set; }
 }

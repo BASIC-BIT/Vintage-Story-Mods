@@ -70,6 +70,7 @@ public class SceneDialogLayoutTests
         Assert.True(dialog.SingleComposer.GetButton("pickup-0").Enabled);
         Assert.False(dialog.SingleComposer.GetButton("pickup-1").Enabled);
         Assert.Null(dialog.SingleComposer.GetElement("show-all"));
+        Assert.Null(dialog.SingleComposer.GetElement("owner-0"));
         Assert.Empty(host.UnsupportedCalls);
     }
 
@@ -81,13 +82,24 @@ public class SceneDialogLayoutTests
         using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!,
             Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1280, 720, 1.25);
         SceneNearbyRequest? sent = null;
+        var rows = new List<SceneNearbyRow>
+        {
+            new() { Title = "Watchtower", OwnerName = "Arden" },
+            new() { Title = "Legacy marker" },
+            new() { Title = "Bridge", OwnerName = "Pip" },
+            new() { Title = "Cave", OwnerName = "Keek" },
+            new() { Title = "Door", OwnerName = "Rowan" }
+        };
         using var dialog = new SceneNearbyDialog(host.Api,
-            new SceneNearbyResult { CanShowAll = true, ShowAll = showAll, Snapshot = 42 }, request => sent = request);
+            new SceneNearbyResult { CanShowAll = true, ShowAll = showAll, Snapshot = 42, Rows = rows }, request => sent = request);
         dialog.TryOpen();
         host.RenderGuiDialog(dialog, 0);
         var toggle = Assert.IsType<GuiElementSetupToggle>(dialog.SingleComposer["show-all"]);
 
         Assert.Equal(showAll, toggle.Value);
+        for (var index = 0; index < 4; index++)
+            Assert.Equal(showAll, dialog.SingleComposer.GetElement("owner-" + index) is GuiElementStaticText);
+        Assert.Null(dialog.SingleComposer.GetElement("owner-4"));
         toggle.OnFocusGained();
         toggle.OnKeyDown(host.Api, new KeyEvent { KeyCode = (int)GlKeys.Space });
         Assert.NotNull(sent);

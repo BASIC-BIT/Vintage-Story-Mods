@@ -7,7 +7,6 @@ namespace thebasics.ModSystems.SceneDescriptions;
 
 internal sealed class SceneNearbyDialog : GuiDialog
 {
-    private const int PageSize = 5;
     private readonly SceneNearbyResult _result;
     private readonly Action<SceneNearbyRequest> _send;
     private int _page;
@@ -29,6 +28,8 @@ internal sealed class SceneNearbyDialog : GuiDialog
     {
         const double width = 520;
         const double footer = 340;
+        var pageSize = _result.ShowAll ? 4 : 5;
+        var rowHeight = _result.ShowAll ? 68 : 55;
         SingleComposer?.Dispose();
         var area = ElementBounds.Fixed(0, 0, width, footer + 36).WithFixedPadding(GuiStyle.ElementToDialogPadding);
         var composer = capi.Gui.CreateCompo("thebasics-scene-nearby", ElementStdBounds.AutosizedMainDialog.WithAlignment(EnumDialogArea.CenterMiddle))
@@ -38,16 +39,23 @@ internal sealed class SceneNearbyDialog : GuiDialog
         if (_result.Rows.Count == 0)
             Text(composer, Lang.Get("thebasics:scene-nearby-empty"), 44, width);
 
-        var end = Math.Min((_page + 1) * PageSize, _result.Rows.Count);
-        for (var index = _page * PageSize; index < end; index++)
+        var end = Math.Min((_page + 1) * pageSize, _result.Rows.Count);
+        for (var index = _page * pageSize; index < end; index++)
         {
             var row = _result.Rows[index];
             var selected = index;
-            var y = 42 + (index % PageSize) * 55;
+            var y = 42 + (index % pageSize) * rowHeight;
             var title = Title(row);
-            Text(composer, title.Length > 40 ? SceneDescriptionData.TruncateToCodeUnits(title, 40) + "…" : title, y, 302);
+            Text(composer, Shorten(title), y, 302);
             Text(composer, Lang.Get("thebasics:scene-nearby-position", row.X, row.Y, row.Z, row.Distance)
                 + (row.Locked ? " · " + Lang.Get("thebasics:scene-nearby-locked") : ""), y + 23, 302);
+            if (_result.ShowAll)
+            {
+                var owner = string.IsNullOrWhiteSpace(row.OwnerName)
+                    ? Lang.Get("thebasics:scene-nearby-owner-unknown")
+                    : Shorten(SingleLine(row.OwnerName));
+                Text(composer, Lang.Get("thebasics:scene-nearby-owner", owner), y + 43, 302, "owner-" + index);
+            }
             composer.AddSmallButton(Lang.Get("thebasics:scene-nearby-edit"), () =>
             {
                 if (TryClose()) Send(SceneNearbyAction.Edit, selected);
@@ -73,11 +81,16 @@ internal sealed class SceneNearbyDialog : GuiDialog
     private void Send(SceneNearbyAction action, int row = 0, bool showAll = false) =>
         _send(new SceneNearbyRequest { Action = action, Snapshot = _result.Snapshot, Row = row, ShowAll = showAll });
 
-    private static void Text(GuiComposer composer, string text, double y, double width) =>
-        composer.AddStaticText(text, CairoFont.WhiteSmallText().WithFontSize(14), ElementBounds.Fixed(0, y, width, 21));
+    private static void Text(GuiComposer composer, string text, double y, double width, string key = null) =>
+        composer.AddStaticText(text, CairoFont.WhiteSmallText().WithFontSize(14), ElementBounds.Fixed(0, y, width, 21), key);
 
     private static string Title(SceneNearbyRow row) =>
-        string.IsNullOrWhiteSpace(row.Title) ? Lang.Get("thebasics:scene-nearby-untitled") : row.Title.Replace('\n', ' ').Replace('\r', ' ');
+        string.IsNullOrWhiteSpace(row.Title) ? Lang.Get("thebasics:scene-nearby-untitled") : SingleLine(row.Title);
+
+    private static string SingleLine(string text) => text.Replace('\n', ' ').Replace('\r', ' ');
+
+    private static string Shorten(string text) =>
+        text.Length > 40 ? SceneDescriptionData.TruncateToCodeUnits(text, 40) + "…" : text;
 
     private bool ChangePage(int delta)
     {
