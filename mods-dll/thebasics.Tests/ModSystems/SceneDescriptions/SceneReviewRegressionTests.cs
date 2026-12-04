@@ -82,6 +82,7 @@ public class SceneReviewRegressionTests
         var system = new SceneDescriptionSystem();
         api.ModLoader.GetModSystem<SceneDescriptionSystem>().Returns(system);
         var marker = new SceneDescriptionBlockEntity { Api = api, Pos = new BlockPos(0) };
+        marker.Data.ShowBase = true;
         system.Register(marker);
         SceneDescriptionSystem.SceneMarkersEnabled(api).Should().BeFalse();
         marker.OnTesselation(null, null).Should().BeFalse();
@@ -206,6 +207,7 @@ public class SceneReviewRegressionTests
         var system = new SceneDescriptionSystem();
         api.ModLoader.GetModSystem<SceneDescriptionSystem>().Returns(system);
         var marker = new SceneDescriptionBlockEntity { Api = api, Pos = new BlockPos(0, 0, 0, 0) };
+        marker.Data.ShowBase = true;
         system.Register(marker);
         system.SetRuntimeEnabled(false);
         ((ICoreAPI)api).World.BlockAccessor.Received(1).MarkBlockDirty(marker.Pos, (IPlayer)null!);
@@ -236,7 +238,7 @@ public class SceneReviewRegressionTests
     }
 
     [Fact]
-    public void BuriedSymbolRetainsPhysicalClientTarget()
+    public void BuriedSymbolRetainsPhysicalClientTargetWhenBaseIsShown()
     {
         var block = new SceneDescriptionBlock();
         var apiField = typeof(CollectibleObject).GetField("api", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -249,6 +251,7 @@ public class SceneReviewRegressionTests
         var pos = new BlockPos(0, 0, 0, 0);
         var marker = new SceneDescriptionBlockEntity();
         marker.Data.HeightOffset = -2;
+        marker.Data.ShowBase = true;
 
         accessor.GetBlockEntity(pos).Returns(marker);
         block.GetSelectionBoxes(accessor, pos).Should().Contain(physical);

@@ -121,6 +121,8 @@ internal sealed class SceneMarkerIconRenderer : IRenderer
         var player = _api.World.Player.Entity;
         var render = _api.Render;
         _visible.Clear();
+        if (player.LocalEyePos == null) return;
+        var eye = player.Pos.XYZ.AddCopy(player.LocalEyePos);
         foreach (var marker in _markers)
         {
             if (marker.Pos.dimension != player.Pos.Dimension) continue;
@@ -128,8 +130,8 @@ internal sealed class SceneMarkerIconRenderer : IRenderer
             var distance = player.Pos.XYZ.DistanceTo(position);
             // A marker this player has read keeps a dimmed icon and never shows a bubble.
             var read = SceneReadMarks.IsRead(marker.Pos, marker.Data.ReadStamp);
-            var opacity = marker.Data.GetIconOpacity(distance) * (read ? 0.5f : 1f);
             position.Y += marker.Data.HeightOffset;
+            var opacity = marker.Data.GetIconOpacity(marker.Data.SymbolDistance(eye, position)) * (read ? 0.5f : 1f);
             var selected = _api.World.Player.CurrentBlockSelection?.Position?.Equals(marker.Pos) == true;
             var targeted = selected && marker.Data.Display == SceneDescriptionDisplay.WhenTargeted && marker.Data.ShouldShowDescription(true);
             var textOpacity = marker.Data.ShouldShowDescription(selected) ? marker.Data.GetTextOpacity(distance) : 0;

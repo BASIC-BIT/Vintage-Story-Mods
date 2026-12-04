@@ -7,6 +7,22 @@ namespace thebasics.Tests.ModSystems.SceneDescriptions;
 public class SceneDescriptionDataTests
 {
     [Fact]
+    public void BaseVisibilityDefaultsOffAndRoundTripsWhenEnabled()
+    {
+        var attributes = new TreeAttribute();
+        SceneDescriptionData.ReadFrom(attributes).ShowBase.Should().BeFalse();
+        var marker = new SceneDescriptionData { ShowBase = true };
+        marker.WriteTo(attributes);
+
+        var restored = SceneDescriptionData.ReadFrom(attributes);
+        restored.ShowBase.Should().BeTrue();
+        restored.AppearanceDefaults().ShowBase.Should().BeTrue();
+        restored.Clone().ShowBase.Should().BeTrue();
+        restored.ApplyText(new SceneDescriptionData());
+        restored.ShowBase.Should().BeFalse();
+    }
+
+    [Fact]
     public void ClearingMigratedTitleIconDoesNotRestoreLegacySelection()
     {
         var data = new SceneDescriptionData { TitleIcon = 6 }.Normalize();

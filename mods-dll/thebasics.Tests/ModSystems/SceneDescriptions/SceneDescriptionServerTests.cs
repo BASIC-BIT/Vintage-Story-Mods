@@ -28,6 +28,75 @@ public partial class SceneDescriptionServerTests
         marker.InitializeFromItem(copied, player);
         marker.CanBreak(player).Should().BeTrue();
     }
+
+    [Fact]
+    public void NearbyScanReturnsOnlyPermittedMarkersInRangeFromLoadedChunks()
+    {
+        var (near, player, world) = CreateMarker();
+        SceneDescriptionBlockEntity Place(int x, int dimension = 0, string author = "creator", bool claim = true)
+        {
+            var marker = new SceneDescriptionBlockEntity { Api = near.Api, Pos = new BlockPos(x, 0, 0, dimension) };
+            marker.Data.AuthorUid = author;
+            world.Claims.TryAccess(player, marker.Pos, EnumBlockAccessFlags.BuildOrBreak).Returns(claim);
+            return marker;
+        }
+
+        var acrossChunkEdge = Place(-2);
+        acrossChunkEdge.Data.LockItemCode = "locked";
+        var denied = Place(3, claim: false);
+        var otherOwner = Place(4, author: "other");
+        var tooFar = Place(10);
+        var otherDimension = Place(2, dimension: 1);
+        var chunk = Substitute.For<IWorldChunk>();
+        chunk.BlockEntities.Returns(new Dictionary<BlockPos, BlockEntity>
+        {
+            [otherDimension.Pos] = otherDimension,
+            [denied.Pos] = denied,
+            [otherOwner.Pos] = otherOwner,
+            [tooFar.Pos] = tooFar,
+            [near.Pos] = near
+        });
+        world.BlockAccessor.GetChunkAtBlockPos(new BlockPos(0, 0, 0, 0)).Returns(chunk);
+        var westernChunk = Substitute.For<IWorldChunk>();
+        westernChunk.BlockEntities.Returns(new Dictionary<BlockPos, BlockEntity> { [acrossChunkEdge.Pos] = acrossChunkEdge });
+        world.BlockAccessor.GetChunkAtBlockPos(new BlockPos(-GlobalConstants.ChunkSize, 0, 0, 0)).Returns(westernChunk);
+
+        SceneDescriptionSystem.FindNearby(world.BlockAccessor, player).Should().Equal(near, acrossChunkEdge);
+        SceneDescriptionSystem.FindNearby(world.BlockAccessor, player, showAll: true).Should().Equal(near, acrossChunkEdge);
+        player.PrivilegeCheck = privilege => privilege == Privilege.controlserver;
+        SceneDescriptionSystem.FindNearby(world.BlockAccessor, player).Should().Equal(near, acrossChunkEdge);
+        SceneDescriptionSystem.FindNearby(world.BlockAccessor, player, showAll: true).Should().Equal(near, acrossChunkEdge, otherOwner);
+        world.BlockAccessor.DidNotReceive().GetChunkAtBlockPos(Arg.Is<BlockPos>(position => position.dimension != 0));
+        SceneDescriptionBlock.BreakRefused(acrossChunkEdge, player).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NearbyPickupOnlyRemovesMarkerWhenItsItemFits(bool hasSpace)
+    {
+        var (marker, player, world) = CreateMarker();
+        marker.Block.Code = new AssetLocation("thebasics:scene-marker-ground-north");
+        marker.Data.Title = "Hidden in plain sight";
+        marker.Data.HeightOffset = 2;
+        marker.Data.ShowBase = true;
+        player.InventoryManager = Substitute.For<IPlayerInventoryManager>();
+        ItemStack? offered = null;
+        player.InventoryManager.TryGiveItemstack(Arg.Any<ItemStack>(), true).Returns(call =>
+        {
+            offered = call.Arg<ItemStack>();
+            return hasSpace;
+        });
+
+        SceneDescriptionSystem.TryPickUp(world, marker, player).Should().Be(hasSpace);
+        offered.Should().NotBeNull();
+        var recovered = SceneDescriptionData.ReadFrom(offered!.Attributes);
+        recovered.Title.Should().Be(marker.Data.Title);
+        recovered.Body.Should().Be(marker.Data.Body);
+        recovered.HeightOffset.Should().Be(2);
+        recovered.ShowBase.Should().BeTrue();
+        world.BlockAccessor.Received(hasSpace ? 1 : 0).SetBlock(0, marker.Pos);
+    }
     [Fact]
     public void OtherDimensionCannotSaveClearReadOrUnlock()
     {
@@ -57,6 +126,7 @@ public partial class SceneDescriptionServerTests
             IconDistance = 24,
             TextDistance = 5,
             IdleBobbing = false,
+            ShowBase = true,
             ShowBodyInBubble = true,
             BubbleScale = 1.5f,
             TitleIcon = 6,
@@ -71,6 +141,7 @@ public partial class SceneDescriptionServerTests
         marker.Data.HeightOffset.Should().Be(3);
         marker.Data.IndicatorScale.Should().Be(2);
         marker.Data.IdleBobbing.Should().BeFalse();
+        marker.Data.ShowBase.Should().BeTrue();
         marker.Data.ShowBodyInBubble.Should().BeTrue();
         marker.Data.BubbleScale.Should().Be(1.5f);
         marker.Data.TitleIconName.Should().Be("wpHome");
