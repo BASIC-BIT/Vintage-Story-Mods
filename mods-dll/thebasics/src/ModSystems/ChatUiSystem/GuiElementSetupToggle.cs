@@ -23,6 +23,7 @@ public sealed class GuiElementSetupToggle : GuiElementControl
     }
 
     public bool Value { get; private set; }
+    internal string Caption { get; init; }
     public override bool Focusable => enabled && !disposed;
     public override bool Enabled
     {
@@ -72,12 +73,20 @@ public sealed class GuiElementSetupToggle : GuiElementControl
         font.SetupContext(context);
         fontReady = true;
         context.SetSourceRGBA(Value ? 0.98 : 0.82, Value ? 0.88 : 0.79, Value ? 0.67 : 0.73, 1);
+        if (Caption != null)
+        {
+            var captionExtents = context.TextExtents(Caption);
+            context.MoveTo(scaled(12), (height - captionExtents.Height) / 2 - captionExtents.YBearing);
+            context.ShowText(Caption);
+        }
         var label = Value ? "On" : "Off";
         var extents = context.TextExtents(label);
-        context.MoveTo(scaled(12), (height - extents.Height) / 2 - extents.YBearing);
+        var trackX = width - scaled(48);
+        var labelX = Caption == null ? scaled(12) : trackX - scaled(10) - extents.Width - extents.XBearing;
+        context.MoveTo(labelX, (height - extents.Height) / 2 - extents.YBearing);
         context.ShowText(label);
 
-        double trackX = width - scaled(48), trackY = (height - scaled(16)) / 2;
+        var trackY = (height - scaled(16)) / 2;
         RoundRectangle(context, trackX, trackY, scaled(40), scaled(16), scaled(8));
         context.SetSourceRGBA(0.08, 0.07, 0.05, 0.8);
         context.FillPreserve();

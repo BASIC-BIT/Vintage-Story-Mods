@@ -70,10 +70,11 @@ internal sealed class SceneNearbyDialog : GuiDialog
         if (end < _result.Rows.Count) composer.AddSmallButton(Lang.Get("thebasics:scene-nearby-next"), () => ChangePage(1), ElementBounds.Fixed(115, footer, 105, 30));
         if (_result.CanShowAll)
         {
-            composer.AddStaticText(Lang.Get("thebasics:scene-nearby-show-all"), CairoFont.WhiteSmallText().WithFontSize(14),
-                ElementBounds.Fixed(238, footer + 4, 182, 22));
             composer.AddInteractiveElement(new GuiElementSetupToggle(capi, _result.ShowAll,
-                showAll => Send(SceneNearbyAction.SetFilter, showAll: showAll), ElementBounds.Fixed(422, footer, 98, 30)), "show-all");
+                showAll => Send(SceneNearbyAction.SetFilter, showAll: showAll), ElementBounds.Fixed(width - 280, footer - 3, 280, 36))
+            {
+                Caption = Lang.Get("thebasics:scene-nearby-show-all")
+            }, "show-all");
         }
         SingleComposer = composer.EndChildElements().Compose();
     }

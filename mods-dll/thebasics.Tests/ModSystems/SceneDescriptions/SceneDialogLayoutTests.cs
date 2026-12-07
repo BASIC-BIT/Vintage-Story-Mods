@@ -3,6 +3,7 @@ using thebasics.ModSystems.SceneDescriptions;
 using thebasics.Tests.GuiPreview;
 using thebasics.ModSystems.ChatUiSystem;
 using Vintagestory.API.Client;
+using Vintagestory.API.Common;
 
 namespace thebasics.Tests.ModSystems.SceneDescriptions;
 
@@ -105,6 +106,14 @@ public class SceneDialogLayoutTests
         Assert.NotNull(sent);
         Assert.Equal(SceneNearbyAction.SetFilter, sent.Action);
         Assert.Equal(42, sent.Snapshot);
+        Assert.Equal(!showAll, sent.ShowAll);
+        toggle.SetValue(showAll);
+        sent = null;
+        var x = (int)toggle.Bounds.absX + 18;
+        var y = (int)(toggle.Bounds.absY + toggle.Bounds.OuterHeight / 2);
+        toggle.OnMouseDownOnElement(host.Api, new MouseEvent(x, y, EnumMouseButton.Left, 0));
+        toggle.OnMouseUp(host.Api, new MouseEvent(x, y, EnumMouseButton.Left, 0));
+        Assert.NotNull(sent);
         Assert.Equal(!showAll, sent.ShowAll);
         Assert.Empty(host.UnsupportedCalls);
     }
