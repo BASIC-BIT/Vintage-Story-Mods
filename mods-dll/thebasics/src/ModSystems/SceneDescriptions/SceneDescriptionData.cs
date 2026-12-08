@@ -71,7 +71,7 @@ public sealed class SceneDescriptionData
     public string CustomColorHex { get; set; } = string.Empty;
     public SceneMarkerEffect Effect { get; set; }
     public bool IdleBobbing { get; set; } = true;
-    public bool ShowBase { get; set; }
+    public bool ShowBase { get; set; } = true;
     public bool ShowBodyInBubble { get; set; }
     public float BubbleScale { get; set; } = 1;
     internal float BubbleRenderScale => BubbleScale;
@@ -332,7 +332,7 @@ public sealed class SceneDescriptionData
             CustomColorHex = attributes.GetString("sceneCustomColor", string.Empty),
             Effect = (SceneMarkerEffect)attributes.GetInt("sceneEffect"),
             IdleBobbing = attributes.GetBool("sceneIdleBobbing", true),
-            ShowBase = attributes.GetBool("sceneShowBase", attributes.HasAttribute(TitleAttribute)),
+            ShowBase = attributes.GetBool("sceneShowBase", true),
             ShowBodyInBubble = attributes.GetBool("sceneShowBodyInBubble"),
             BubbleScale = attributes.GetFloat("sceneBubbleScale", 1),
             TitleIcon = attributes.GetInt("sceneTitleIcon"),

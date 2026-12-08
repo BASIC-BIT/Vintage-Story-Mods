@@ -148,7 +148,7 @@ public partial class SceneDescriptionServerTests
             IconDistance = 24,
             TextDistance = 5,
             IdleBobbing = false,
-            ShowBase = true,
+            ShowBase = false,
             ShowBodyInBubble = true,
             BubbleScale = 1.5f,
             TitleIcon = 6,
@@ -163,7 +163,7 @@ public partial class SceneDescriptionServerTests
         marker.Data.HeightOffset.Should().Be(3);
         marker.Data.IndicatorScale.Should().Be(2);
         marker.Data.IdleBobbing.Should().BeFalse();
-        marker.Data.ShowBase.Should().BeTrue();
+        marker.Data.ShowBase.Should().BeFalse();
         marker.Data.ShowBodyInBubble.Should().BeTrue();
         marker.Data.BubbleScale.Should().Be(1.5f);
         marker.Data.TitleIconName.Should().Be("wpHome");
@@ -183,6 +183,7 @@ public partial class SceneDescriptionServerTests
         marker.Data.Color.Should().Be(SceneMarkerColor.Green);
         marker.Data.HeightOffset.Should().Be(1);
         marker.InitializeFromItem(new ItemStack(new SceneDescriptionBlock()), new FakeServerPlayer("other"));
+        marker.Data.ShowBase.Should().BeTrue();
         marker.Data.Color.Should().Be(SceneMarkerColor.Gold);
         marker.Data.TextDistance.Should().Be(8);
     }

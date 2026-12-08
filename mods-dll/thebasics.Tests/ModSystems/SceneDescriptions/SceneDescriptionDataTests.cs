@@ -7,19 +7,19 @@ namespace thebasics.Tests.ModSystems.SceneDescriptions;
 public class SceneDescriptionDataTests
 {
     [Fact]
-    public void BaseVisibilityDefaultsOffAndRoundTripsWhenEnabled()
+    public void BaseVisibilityDefaultsOnAndPreservesAnExplicitHiddenBase()
     {
         var attributes = new TreeAttribute();
-        SceneDescriptionData.ReadFrom(attributes).ShowBase.Should().BeFalse();
-        var marker = new SceneDescriptionData { ShowBase = true };
+        SceneDescriptionData.ReadFrom(attributes).ShowBase.Should().BeTrue();
+        var marker = new SceneDescriptionData { ShowBase = false };
         marker.WriteTo(attributes);
 
         var restored = SceneDescriptionData.ReadFrom(attributes);
-        restored.ShowBase.Should().BeTrue();
-        restored.AppearanceDefaults().ShowBase.Should().BeTrue();
-        restored.Clone().ShowBase.Should().BeTrue();
-        restored.ApplyText(new SceneDescriptionData());
         restored.ShowBase.Should().BeFalse();
+        restored.AppearanceDefaults().ShowBase.Should().BeFalse();
+        restored.Clone().ShowBase.Should().BeFalse();
+        restored.ApplyText(new SceneDescriptionData());
+        restored.ShowBase.Should().BeTrue();
     }
 
     [Fact]
@@ -29,7 +29,7 @@ public class SceneDescriptionDataTests
         attributes.SetString(SceneDescriptionData.TitleAttribute, "");
         SceneDescriptionData.ReadFrom(attributes).ShowBase.Should().BeTrue();
 
-        new SceneDescriptionData().WriteTo(attributes);
+        new SceneDescriptionData { ShowBase = false }.WriteTo(attributes);
         SceneDescriptionData.ReadFrom(attributes).ShowBase.Should().BeFalse();
     }
 

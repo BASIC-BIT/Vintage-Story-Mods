@@ -25,6 +25,7 @@ public class SceneDialogLayoutTests
                 Display = SceneDescriptionDisplay.AlwaysNearby,
                 LockItemCode = locked ? "ui" : "",
                 IdleBobbing = false,
+                ShowBase = false,
                 ShowBodyInBubble = false
             },
             true, (value, _) => saved = value, () => { }, () => { }, () => { }, _ => { });

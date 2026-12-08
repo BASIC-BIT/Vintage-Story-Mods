@@ -445,7 +445,7 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
         };
     }
 
-    private static SceneDescriptionData FromPacket(SceneDescriptionEditPacket packet, bool defaultShowBase = false)
+    private static SceneDescriptionData FromPacket(SceneDescriptionEditPacket packet, bool defaultShowBase = true)
     {
         packet ??= new SceneDescriptionEditPacket();
         return new SceneDescriptionData
