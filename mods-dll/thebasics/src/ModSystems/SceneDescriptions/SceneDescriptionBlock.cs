@@ -37,17 +37,19 @@ public sealed class SceneDescriptionBlock : BlockSign, ICustomSelectionBoxRender
         // Out-of-voxel symbol boxes must not interrupt client terrain traversal.
         // Plates remain targetable regardless of the floating indicator's distance or height.
         var data = DataAt(blockAccessor, pos);
-        var plate = data.ShowBase ? SelectionBoxes ?? [] : [];
-        if (api?.Side == EnumAppSide.Client || !SceneDescriptionSystem.SceneMarkersEnabled(api)) return plate;
+        var enabled = SceneDescriptionSystem.SceneMarkersEnabled(api);
+        var plate = data.ShowBase || !enabled ? SelectionBoxes ?? [] : [];
+        if (api?.Side == EnumAppSide.Client || !enabled) return plate;
         return [.. plate, SymbolBox(data)];
     }
 
     internal Cuboidf SelectedBox(BlockSelection selection)
     {
         var data = DataAt(api.World.BlockAccessor, selection.Position);
-        if (selection.SelectionBoxIndex == SymbolIndex(data) && SceneDescriptionSystem.SceneMarkersEnabled(api))
+        var enabled = SceneDescriptionSystem.SceneMarkersEnabled(api);
+        if (enabled && selection.SelectionBoxIndex == SymbolIndex(data))
             return SymbolBox(data);
-        return data.ShowBase ? SelectionBoxes?[0] : null;
+        return data.ShowBase || !enabled ? SelectionBoxes?[0] : null;
     }
 
     public void RenderSelectionBoxes(BlockSelection blockSel, RenderBoxDelegate renderBoxHandler)

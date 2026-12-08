@@ -15,8 +15,10 @@ public sealed partial class SceneDescriptionSystem
 {
     private const string NearbyChannel = "thebasics-scene-nearby";
     private const int NearbyLimit = 128;
+    private const int NearbyRequestCooldownMs = 250;
     private sealed record NearbySnapshot(int Id, bool ShowAll, SceneDescriptionBlockEntity[] Markers);
     private readonly Dictionary<string, NearbySnapshot> _nearbySnapshots = new();
+    private readonly SceneObservationGate _nearbyRequestGate = new();
     private int _nextNearbySnapshot;
     private ICoreServerAPI _nearbyServer;
     private IServerNetworkChannel _nearbyChannel;
@@ -37,7 +39,7 @@ public sealed partial class SceneDescriptionSystem
             .HandleWith(args =>
             {
                 if (!SceneMarkersEnabled(api)) return TextCommandResult.Error(Lang.Get("thebasics:scene-markers-disabled"));
-                ShowNearby((IServerPlayer)args.Caller.Player, open: true);
+                OpenNearbyIfAllowed((IServerPlayer)args.Caller.Player);
                 return TextCommandResult.Success();
             }).EndSubCommand();
     }
@@ -83,7 +85,7 @@ public sealed partial class SceneDescriptionSystem
 
     internal static SceneDescriptionBlockEntity[] FindNearby(IBlockAccessor blocks, IServerPlayer player, bool showAll = false)
     {
-        var position = player.Entity.Pos;
+        if (player?.Entity?.Pos is not { } position) return [];
         const int range = SceneDescriptionBlockEntity.MaxEditDistance;
         const int size = GlobalConstants.ChunkSize;
         var candidates = new List<SceneDescriptionBlockEntity>();
@@ -101,14 +103,25 @@ public sealed partial class SceneDescriptionSystem
     private static double Distance(SceneDescriptionBlockEntity marker, IPlayer player) =>
         player.Entity.Pos.XYZ.DistanceTo(marker.Pos.ToVec3d().Add(0.5, 0.5, 0.5));
 
+    private bool AcceptNearbyRequest(IServerPlayer player, SceneNearbyAction action) =>
+        _nearbyRequestGate.Accept(player.PlayerUID + ":" + action, _nearbyServer.World.ElapsedMilliseconds, NearbyRequestCooldownMs);
+
+    private void OpenNearbyIfAllowed(IServerPlayer player)
+    {
+        if (player?.Entity?.Pos != null && AcceptNearbyRequest(player, SceneNearbyAction.Open))
+            ShowNearby(player, open: true);
+    }
+
     private void HandleNearby(IServerPlayer player, SceneNearbyRequest request)
     {
-        if (!SceneMarkersEnabled(_nearbyServer) || !player.HasPrivilege(Privilege.chat)) return;
-        if (request.Action == SceneNearbyAction.Open) { ShowNearby(player, open: true); return; }
+        if (request == null || player?.Entity?.Pos == null || !SceneMarkersEnabled(_nearbyServer) || !player.HasPrivilege(Privilege.chat)) return;
+        if (request.Action == SceneNearbyAction.Open) { OpenNearbyIfAllowed(player); return; }
         if (!_nearbySnapshots.TryGetValue(player.PlayerUID, out var snapshot) || snapshot.Id != request.Snapshot) return;
         if (request.Action == SceneNearbyAction.SetFilter)
         {
-            ShowNearby(player, open: false, showAll: request.ShowAll);
+            if (player.HasPrivilege(Privilege.controlserver) && request.ShowAll != snapshot.ShowAll &&
+                AcceptNearbyRequest(player, SceneNearbyAction.SetFilter))
+                ShowNearby(player, open: false, showAll: request.ShowAll);
             return;
         }
         if (request.Row < 0 || request.Row >= snapshot.Markers.Length) return;
@@ -162,6 +175,7 @@ public sealed partial class SceneDescriptionSystem
         _nearbyDialog = null;
         _nearbyClient?.Dispose();
         _nearbySnapshots.Clear();
+        _nearbyRequestGate.Clear();
     }
 }
 

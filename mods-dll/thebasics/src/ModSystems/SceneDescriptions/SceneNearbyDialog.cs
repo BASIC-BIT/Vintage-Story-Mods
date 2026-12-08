@@ -71,7 +71,11 @@ internal sealed class SceneNearbyDialog : GuiDialog
         if (_result.CanShowAll)
         {
             composer.AddInteractiveElement(new GuiElementSetupToggle(capi, _result.ShowAll,
-                showAll => Send(SceneNearbyAction.SetFilter, showAll: showAll), ElementBounds.Fixed(width - 280, footer - 3, 280, 36))
+                showAll =>
+                {
+                    ((GuiElementSetupToggle)composer["show-all"]).SetValue(_result.ShowAll);
+                    Send(SceneNearbyAction.SetFilter, showAll: showAll);
+                }, ElementBounds.Fixed(width - 280, footer - 3, 280, 36))
             {
                 Caption = Lang.Get("thebasics:scene-nearby-show-all")
             }, "show-all");

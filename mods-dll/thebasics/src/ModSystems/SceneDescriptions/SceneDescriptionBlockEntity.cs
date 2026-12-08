@@ -43,7 +43,8 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
     }
 
     // Returning true suppresses the default terrain mesh, including its shadows.
-    public override bool OnTesselation(ITerrainMeshPool mesher, ITesselatorAPI tesselator) => !Data.ShowBase;
+    public override bool OnTesselation(ITerrainMeshPool mesher, ITesselatorAPI tesselator) =>
+        !Data.ShowBase && SceneDescriptionSystem.SceneMarkersEnabled(Api);
 
     // Client-only damage presentation, retained while cracks heal after looking away.
     internal bool BreakingSymbol { get; set; }

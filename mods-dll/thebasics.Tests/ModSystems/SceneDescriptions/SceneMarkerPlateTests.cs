@@ -135,6 +135,22 @@ public class SceneMarkerPlateTests
     }
 
     [Theory]
+    [InlineData(EnumAppSide.Client)]
+    [InlineData(EnumAppSide.Server)]
+    public void DisabledMarkersFallBackToAVisibleSelectablePlate(EnumAppSide side)
+    {
+        var (block, marker, api, world) = CreateMarker();
+        marker.Data.ShowBase = false;
+        api.ModLoader.GetModSystem<SceneDescriptionSystem>().SetRuntimeEnabled(false);
+        api.Side.Returns(side);
+
+        marker.OnTesselation(null, null).Should().BeFalse();
+        block.GetSelectionBoxes(world.BlockAccessor, marker.Pos).Should().Equal(block.SelectionBoxes);
+        block.SelectedBox(new BlockSelection { Position = marker.Pos, SelectionBoxIndex = 0 })
+            .Should().BeSameAs(block.SelectionBoxes[0]);
+    }
+
+    [Theory]
     [InlineData(0, 0f, 0.0625f)]
     [InlineData(1, 1.748f, 2.552f)]
     public void OutlineFollowsTheSelectedPart(int part, float bottom, float top)

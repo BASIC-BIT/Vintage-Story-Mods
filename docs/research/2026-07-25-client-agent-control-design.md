@@ -1033,7 +1033,7 @@ Operational risks still matter:
 
 - disabled by default and explicitly enabled in game;
 - named pipe restricted to the current OS user;
-- random per-enable session secret, never logged;
+- a random per-enable token from `hello` to reject stale requests, kept out of logs;
 - conspicuous enabled/connected/active HUD state;
 - in-game kill switch that cancels cooperative work and releases owned input;
 - immediate input release on transport loss, session expiry or world unload;
@@ -1359,7 +1359,7 @@ click layer or normal Computer Use.
 
 - separate client-only mod;
 - in-game enable/disable, HUD indicator and kill switch;
-- current-user named pipe plus random per-enable bearer;
+- current-user named pipe with a per-enable token returned to callers of `hello`;
 - version handshake, server identity/acknowledgment and one execution lease;
 - player/inventory/chat observations;
 - look, timed control states, select slot, send, wait/wait-for;

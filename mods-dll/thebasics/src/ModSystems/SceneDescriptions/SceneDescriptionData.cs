@@ -332,7 +332,7 @@ public sealed class SceneDescriptionData
             CustomColorHex = attributes.GetString("sceneCustomColor", string.Empty),
             Effect = (SceneMarkerEffect)attributes.GetInt("sceneEffect"),
             IdleBobbing = attributes.GetBool("sceneIdleBobbing", true),
-            ShowBase = attributes.GetBool("sceneShowBase"),
+            ShowBase = attributes.GetBool("sceneShowBase", attributes.HasAttribute(TitleAttribute)),
             ShowBodyInBubble = attributes.GetBool("sceneShowBodyInBubble"),
             BubbleScale = attributes.GetFloat("sceneBubbleScale", 1),
             TitleIcon = attributes.GetInt("sceneTitleIcon"),

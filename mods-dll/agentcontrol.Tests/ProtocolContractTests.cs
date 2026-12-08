@@ -47,7 +47,7 @@ public sealed class ProtocolContractTests
         using var parameters = JsonDocument.Parse("""{"actions":[]}""");
         var request = new RpcRequest("1", "execute", parameters.RootElement, "original-session");
         var pending = (Task<RpcResponse>)controllerType.GetMethod("HandleRequest", privateInstance)!
-            .Invoke(controller, [request])!;
+            .Invoke(controller, [request, CancellationToken.None])!;
         pending.IsCompleted.Should().BeFalse();
 
         controllerType.GetField("_enabled", privateInstance)!.SetValue(controller, enabled);
@@ -65,7 +65,7 @@ public sealed class ProtocolContractTests
     public async Task NamedPipeServer_RejectsOversizedRequests()
     {
         var pipeName = $"agentcontrol-test-{Guid.NewGuid():n}";
-        await using var server = new NamedPipeRpcServer(pipeName, 128, request =>
+        await using var server = new NamedPipeRpcServer(pipeName, 128, (request, _) =>
             Task.FromResult(new RpcResponse(request.Id, true, new { accepted = true })));
         server.Start();
         await using var client = new System.IO.Pipes.NamedPipeClientStream(".", pipeName, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous);
@@ -81,31 +81,44 @@ public sealed class ProtocolContractTests
         response.Error.Message.Should().Contain("maximum size");
     }
 
-    [Fact]
-    public async Task NamedPipeServer_DisconnectInvokesImmediateCancellationHook()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NamedPipeServer_CancelsTheRequestOnDisconnectOrUnexpectedInput(bool sendExtraInput)
     {
         var pipeName = $"agentcontrol-disconnect-{Guid.NewGuid():n}";
-        var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var handlerRelease = new TaskCompletionSource<RpcResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var server = new NamedPipeRpcServer(
             pipeName,
             4096,
-            _ => handlerRelease.Task,
-            () =>
+            async (request, token) =>
             {
-                disconnected.TrySetResult();
-                handlerRelease.TrySetResult(new RpcResponse("1", true));
+                started.SetResult();
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }
+                catch (OperationCanceledException) { cancelled.SetResult(); }
+                return new RpcResponse(request.Id, true);
             });
         server.Start();
 
+        var ct = TestContext.Current.CancellationToken;
         await using (var client = new System.IO.Pipes.NamedPipeClientStream(".", pipeName, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous))
         {
-            await client.ConnectAsync(5_000, TestContext.Current.CancellationToken);
+            await client.ConnectAsync(5_000, ct);
             var request = Encoding.UTF8.GetBytes("""{"id":"1","method":"execute","params":{"actions":[]}}""" + "\n");
-            await client.WriteAsync(request, TestContext.Current.CancellationToken);
-            await client.FlushAsync(TestContext.Current.CancellationToken);
+            await client.WriteAsync(request, ct);
+            await client.FlushAsync(ct);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            if (sendExtraInput)
+            {
+                await client.WriteAsync(Encoding.UTF8.GetBytes("{}\n"), ct);
+                await client.FlushAsync(ct);
+                using var reader = new StreamReader(client, Encoding.UTF8, leaveOpen: true);
+                var response = await reader.ReadLineAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(5), ct);
+                JsonSerializer.Deserialize<RpcResponse>(response!, Protocol.Json)!.Error!.Code.Should().Be("invalid_request");
+            }
         }
 
-        await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
     }
 }

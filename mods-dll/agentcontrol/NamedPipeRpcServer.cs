@@ -9,8 +9,7 @@ internal sealed class NamedPipeRpcServer : IAsyncDisposable
 {
     private readonly string _pipeName;
     private readonly int _maxRequestBytes;
-    private readonly Func<RpcRequest, Task<RpcResponse>> _handler;
-    private readonly Action _onClientDisconnect;
+    private readonly Func<RpcRequest, CancellationToken, Task<RpcResponse>> _handler;
     private readonly Action<Exception> _onFailure;
     private readonly CancellationTokenSource _shutdown = new();
     private Task? _acceptLoop;
@@ -18,14 +17,12 @@ internal sealed class NamedPipeRpcServer : IAsyncDisposable
     public NamedPipeRpcServer(
         string pipeName,
         int maxRequestBytes,
-        Func<RpcRequest, Task<RpcResponse>> handler,
-        Action? onClientDisconnect = null,
+        Func<RpcRequest, CancellationToken, Task<RpcResponse>> handler,
         Action<Exception>? onFailure = null)
     {
         _pipeName = pipeName;
         _maxRequestBytes = maxRequestBytes;
         _handler = handler;
-        _onClientDisconnect = onClientDisconnect ?? (() => { });
         _onFailure = onFailure ?? (_ => { });
     }
 
@@ -80,17 +77,16 @@ internal sealed class NamedPipeRpcServer : IAsyncDisposable
                 var request = JsonSerializer.Deserialize<RpcRequest>(line, Protocol.Json)
                     ?? throw new JsonException("Request was empty.");
                 using var connectionCancellation = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
-                var handlerTask = _handler(request);
-                var disconnectProbe = new byte[1];
-                var disconnectTask = pipe.ReadAsync(disconnectProbe, connectionCancellation.Token).AsTask();
-                var completed = await Task.WhenAny(handlerTask, disconnectTask).ConfigureAwait(false);
-                if (completed == disconnectTask)
+                var handlerTask = _handler(request, connectionCancellation.Token);
+                var trailingInput = reader.ReadAsync(new char[1], connectionCancellation.Token).AsTask();
+                var completed = await Task.WhenAny(handlerTask, trailingInput).ConfigureAwait(false);
+                await connectionCancellation.CancelAsync().ConfigureAwait(false);
+                if (completed == trailingInput)
                 {
-                    _onClientDisconnect();
-                }
-                else
-                {
-                    connectionCancellation.Cancel();
+                    var count = await trailingInput.ConfigureAwait(false);
+                    await handlerTask.ConfigureAwait(false);
+                    if (count == 0) return;
+                    throw new InvalidDataException("Only one request is allowed per connection.");
                 }
                 response = await handlerTask.ConfigureAwait(false);
             }
@@ -130,6 +126,8 @@ internal sealed class NamedPipeRpcServer : IAsyncDisposable
             builder.Append(buffer, 0, take);
             if (newline >= 0)
             {
+                if (newline != read - 1)
+                    throw new InvalidDataException("Only one request is allowed per connection.");
                 return builder.ToString().TrimEnd('\r');
             }
         }

@@ -57,7 +57,7 @@ public sealed class ExecutionEngine : IDisposable
     public bool IsActive => _active is not null;
     public int QueuedCount => Volatile.Read(ref _queued);
 
-    public Task<ExecutionReceipt> Enqueue(string executionId, IReadOnlyList<JsonElement> actions)
+    public Task<ExecutionReceipt> Enqueue(string executionId, IReadOnlyList<JsonElement> actions, CancellationToken cancellationToken = default)
     {
         if (_disposed)
         {
@@ -76,7 +76,8 @@ public sealed class ExecutionEngine : IDisposable
         }
 
         var completion = new TaskCompletionSource<ExecutionReceipt>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _queue.Enqueue(new ExecutionRequest(executionId, actions, completion, new CancellationTokenSource()));
+        _queue.Enqueue(new ExecutionRequest(executionId, actions, completion,
+            CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)));
         return completion.Task;
     }
 

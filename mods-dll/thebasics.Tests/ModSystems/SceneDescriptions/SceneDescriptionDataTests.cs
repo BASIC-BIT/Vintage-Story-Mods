@@ -23,6 +23,17 @@ public class SceneDescriptionDataTests
     }
 
     [Fact]
+    public void SavedMarkersWithoutABasePreferenceKeepTheirVisibleBase()
+    {
+        var attributes = new TreeAttribute();
+        attributes.SetString(SceneDescriptionData.TitleAttribute, "");
+        SceneDescriptionData.ReadFrom(attributes).ShowBase.Should().BeTrue();
+
+        new SceneDescriptionData().WriteTo(attributes);
+        SceneDescriptionData.ReadFrom(attributes).ShowBase.Should().BeFalse();
+    }
+
+    [Fact]
     public void ClearingMigratedTitleIconDoesNotRestoreLegacySelection()
     {
         var data = new SceneDescriptionData { TitleIcon = 6 }.Normalize();

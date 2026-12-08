@@ -78,6 +78,29 @@ public sealed class ExecutionEngineTests
     }
 
     [Fact]
+    public async Task ConnectionCancellationReleasesOnlyItsExecution()
+    {
+        var game = new FakeGame();
+        using var engine = Create(game, new FakeClock());
+        using var disconnected = new CancellationTokenSource();
+        var active = engine.Enqueue("disconnected", Actions(
+            """{"type":"control","controls":{"forward":true},"durationMs":5000}"""), disconnected.Token);
+        var next = engine.Enqueue("still-connected", Actions("""{"type":"select_slot","slot":2}"""));
+        engine.Tick();
+        game.Controls["forward"].Should().BeTrue();
+
+        disconnected.Cancel();
+        engine.Tick();
+        (await active).Status.Should().Be("cancelled");
+        game.Controls["forward"].Should().BeFalse();
+
+        engine.Tick();
+        engine.Tick();
+        (await next).Status.Should().Be("completed");
+        game.SelectedSlot.Should().Be(2);
+    }
+
+    [Fact]
     public async Task Timeout_ReleasesInputAndReturnsTimedOutOrFailedReceipt()
     {
         var clock = new FakeClock();

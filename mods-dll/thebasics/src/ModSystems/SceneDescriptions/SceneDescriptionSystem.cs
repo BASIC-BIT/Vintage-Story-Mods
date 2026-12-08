@@ -56,8 +56,8 @@ public sealed partial class SceneDescriptionSystem : ModSystem
     public override void StartClientSide(ICoreClientAPI api)
     {
         _clientApi = api;
-        StartNearbyClient(api);
         Analytics.StartClient(api);
+        StartNearbyClient(api);
         foreach (var symbol in System.Enum.GetValues<SceneMarkerSymbol>())
         {
             var shape = SceneMarkerVisuals.LoadShape(api, symbol);

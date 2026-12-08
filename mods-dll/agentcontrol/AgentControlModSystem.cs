@@ -100,14 +100,7 @@ public sealed class AgentControlModSystem : ModSystem
             return;
         }
         _sessionSecret = NamedPipeRpcServer.CreateSessionSecret();
-        _server = new NamedPipeRpcServer(_config.PipeName, _config.MaxRequestBytes, HandleRequest, () =>
-        {
-            Observe(_dispatcher?.Invoke(() =>
-            {
-                Kill();
-                return true;
-            }));
-        }, OnServerFailed);
+        _server = new NamedPipeRpcServer(_config.PipeName, _config.MaxRequestBytes, HandleRequest, OnServerFailed);
         _server.Start();
         _enabled = true;
         _game?.Audit("session.enabled", new { pipe = _config.PipeName, mutationGranted = _config.GrantMutationOnEnable });
@@ -163,7 +156,7 @@ public sealed class AgentControlModSystem : ModSystem
         _game?.Audit("session.disabled", new { reason });
     }
 
-    private async Task<RpcResponse> HandleRequest(RpcRequest request)
+    private async Task<RpcResponse> HandleRequest(RpcRequest request, CancellationToken connectionToken)
     {
         var cancellationGeneration = Volatile.Read(ref _cancellationGeneration);
         try
@@ -196,7 +189,7 @@ public sealed class AgentControlModSystem : ModSystem
                 "observe" => new RpcResponse(request.Id, true, await _dispatcher!.Invoke(() => _game!.Observe()).ConfigureAwait(false)),
                 "screenshot" => new RpcResponse(request.Id, true, await _screenshots!.CaptureAsync().ConfigureAwait(false)),
                 "extensions.list" => new RpcResponse(request.Id, true, await _dispatcher!.Invoke(() => _extensions!.List()).ConfigureAwait(false)),
-                "execute" => await Execute(request, cancellationGeneration).ConfigureAwait(false),
+                "execute" => await Execute(request, cancellationGeneration, connectionToken).ConfigureAwait(false),
                 "cancel" => new RpcResponse(request.Id, true, new
                 {
                     cancelled = await _dispatcher!.Invoke(() => _engine!.Cancel(ReadExecutionId(request.Params))).ConfigureAwait(false)
@@ -211,7 +204,7 @@ public sealed class AgentControlModSystem : ModSystem
         }
     }
 
-    private async Task<RpcResponse> Execute(RpcRequest request, int cancellationGeneration)
+    private async Task<RpcResponse> Execute(RpcRequest request, int cancellationGeneration, CancellationToken connectionToken)
     {
         var parameters = request.Params ?? throw new InvalidOperationException("execute params are required.");
         var executionId = parameters.TryGetProperty("executionId", out var id)
@@ -222,12 +215,12 @@ public sealed class AgentControlModSystem : ModSystem
         {
             if (!_enabled || !IsCurrentSession(request.Session))
                 return Error(request.Id, "unauthorized", "The session ended before execution could start.");
-            if (cancellationGeneration != _cancellationGeneration)
+            if (cancellationGeneration != _cancellationGeneration || connectionToken.IsCancellationRequested)
                 return Error(request.Id, "cancelled", "Execution was cancelled before it could start.");
             if (!_config.GrantMutationOnEnable && actions.Any(IsMutatingAction))
                 return Error(request.Id, "mutation_denied", "This session has no mutation grant.");
 
-            var receipt = await _engine!.Enqueue(executionId, actions).ConfigureAwait(false);
+            var receipt = await _engine!.Enqueue(executionId, actions, connectionToken).ConfigureAwait(false);
             return new RpcResponse(request.Id, true, receipt);
         }).ConfigureAwait(false);
         return await execution.ConfigureAwait(false);

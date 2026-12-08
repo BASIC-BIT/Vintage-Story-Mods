@@ -70,6 +70,13 @@ public partial class SceneDescriptionServerTests
         SceneDescriptionBlock.BreakRefused(acrossChunkEdge, player).Should().BeTrue();
     }
 
+    [Fact]
+    public void NearbyScanReturnsNoMarkersBeforeThePlayerEntityLoads()
+    {
+        var player = new FakeServerPlayer();
+        SceneDescriptionSystem.FindNearby(null!, player).Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
