@@ -23,7 +23,7 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
     private const int ClearReadPacketId = 1006;
     internal const int SetAppearanceDefaultsPacketId = 1007;
     private const int AppearanceDefaultsSavedPacketId = 1008;
-    private const double MaxEditDistance = 8;
+    internal const int MaxEditDistance = 8;
     private const string AppearancePreferencesKey = "thebasics-scene-appearance";
 
     private SceneDescriptionDialog _dialog;
@@ -42,8 +42,9 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
         if (Api is ICoreClientAPI client) client.ModLoader.GetModSystem<SceneDescriptionSystem>().Register(this);
     }
 
-    // Keep the physical plate in the terrain mesh independently of the floating overlays.
-    public override bool OnTesselation(ITerrainMeshPool mesher, ITesselatorAPI tesselator) => false;
+    // Returning true suppresses the default terrain mesh, including its shadows.
+    public override bool OnTesselation(ITerrainMeshPool mesher, ITesselatorAPI tesselator) =>
+        !Data.ShowBase && SceneDescriptionSystem.SceneMarkersEnabled(Api);
 
     // Client-only damage presentation, retained while cracks heal after looking away.
     internal bool BreakingSymbol { get; set; }
@@ -211,7 +212,7 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
             return;
         }
         var previousData = Data.Clone();
-        Data.ApplyText(FromPacket(packet));
+        Data.ApplyText(FromPacket(packet, Data.ShowBase));
         // Edited text is new content, so existing read marks no longer apply.
         Data.Stamp();
         if (packet?.LockAfterSave == true) Data.LockItemCode = "ui";
@@ -289,7 +290,7 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
         }
 
         _dialog?.TryCloseWithoutPrompt();
-        _dialog = new SceneDescriptionDialog(clientApi, FromPacket(packet), packet.CanManageLock, (saved, lockAfterSave) =>
+        var actions = new SceneDescriptionDialogActions((saved, lockAfterSave) =>
         {
             var savedPacket = ToPacket(saved);
             savedPacket.LockAfterSave = lockAfterSave;
@@ -298,7 +299,9 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
         }, () => clientApi.Network.SendBlockEntityPacket(Pos, UnlockPacketId),
             () => clientApi.Network.SendBlockEntityPacket(Pos, ClearReadPacketId), () => _dialog = null,
             defaults => clientApi.Network.SendBlockEntityPacket(Pos, SetAppearanceDefaultsPacketId,
-                SerializerUtil.Serialize(ToPacket(defaults.AppearanceDefaults()))));
+                SerializerUtil.Serialize(ToPacket(defaults.AppearanceDefaults()))),
+            () => clientApi.ModLoader.GetModSystem<SceneDescriptionSystem>().RequestNearbyMarkers());
+        _dialog = new SceneDescriptionDialog(clientApi, FromPacket(packet, Data.ShowBase), packet.CanManageLock, actions);
         _dialog.TryOpen();
     }
 
@@ -393,6 +396,11 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
     private bool HasClaimAccess(IPlayer player) =>
         player != null && Api.World.Claims.TryAccess(player, Pos, EnumBlockAccessFlags.BuildOrBreak);
 
+    internal bool CanManageNearby(IPlayer player, bool showAll) =>
+        IsWithinEditDistance(player) &&
+        (player.PlayerUID == Data.AuthorUid || (showAll && IsAdmin(player))) &&
+        HasClaimAccess(player);
+
     private static bool IsAdmin(IPlayer player) => player?.HasPrivilege(Privilege.controlserver) == true;
 
     private bool IsWithinEditDistance(IPlayer player)
@@ -428,6 +436,7 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
             CustomColorHex = data.CustomColorHex,
             Effect = (int)data.Effect,
             IdleBobbing = data.IdleBobbing,
+            ShowBase = data.ShowBase,
             ShowBodyInBubble = data.ShowBodyInBubble,
             BubbleScale = data.BubbleScale,
             TitleIcon = data.TitleIcon,
@@ -436,7 +445,7 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
         };
     }
 
-    private static SceneDescriptionData FromPacket(SceneDescriptionEditPacket packet)
+    private static SceneDescriptionData FromPacket(SceneDescriptionEditPacket packet, bool defaultShowBase = false)
     {
         packet ??= new SceneDescriptionEditPacket();
         return new SceneDescriptionData
@@ -458,6 +467,7 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
             CustomColorHex = packet.CustomColorHex,
             Effect = (SceneMarkerEffect)packet.Effect,
             IdleBobbing = packet.IdleBobbing,
+            ShowBase = packet.ShowBase ?? defaultShowBase,
             ShowBodyInBubble = packet.ShowBodyInBubble,
             BubbleScale = packet.BubbleScale,
             TitleIcon = packet.TitleIcon,

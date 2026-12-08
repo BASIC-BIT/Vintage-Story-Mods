@@ -48,7 +48,8 @@ internal sealed class SceneMarkerSelection : IDisposable
         var player = _api.World.Player?.Entity;
         // Invisible floating symbols must not intercept clicks. Gated per pick for the same reason the
         // renderer is: the synced config is not available when this patch is installed.
-        if (player == null || !SceneDescriptionSystem.SceneMarkersEnabled(_api)) return;
+        if (player?.LocalEyePos == null || !SceneDescriptionSystem.SceneMarkersEnabled(_api)) return;
+        var eye = player.Pos.XYZ.AddCopy(player.LocalEyePos);
         var nearest = (double)range;
         if (result != null)
             nearest = Math.Min(nearest, ray.origin.DistanceTo(result.Position.ToVec3d().Add(result.HitPosition)));
@@ -56,7 +57,7 @@ internal sealed class SceneMarkerSelection : IDisposable
         {
             if (marker.Pos.dimension != player.Pos.Dimension || (filter != null && !filter(marker.Pos, marker.Block))) continue;
             var center = marker.Pos.ToVec3d().Add(0.5, 0.65 + marker.Data.HeightOffset, 0.5);
-            if (marker.Data.GetIconOpacity(player.Pos.XYZ.DistanceTo(marker.Pos.ToVec3d().Add(0.5, 0.65, 0.5))) <= 0) continue;
+            if (marker.Data.GetIconOpacity(marker.Data.SymbolDistance(eye, center)) <= 0) continue;
             var hit = IntersectBox(ray, center, nearest, marker.Data.SelectionHalfExtent);
             if (hit == null) continue;
             nearest = ray.origin.DistanceTo(hit);
@@ -66,7 +67,7 @@ internal sealed class SceneMarkerSelection : IDisposable
                 Block = marker.Block,
                 Face = BlockFacing.UP,
                 HitPosition = hit.SubCopy(marker.Pos.ToVec3d()),
-                SelectionBoxIndex = SceneDescriptionBlock.SymbolSelectionIndex
+                SelectionBoxIndex = SceneDescriptionBlock.SymbolIndex(marker.Data)
             };
         }
     }
