@@ -121,4 +121,44 @@ public sealed class ProtocolContractTests
 
         await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
     }
+
+    [Fact]
+    public async Task NamedPipeServer_ReturnsTheShutdownReceiptAfterStoppingTheListener()
+    {
+        var pipeName = $"agentcontrol-shutdown-{Guid.NewGuid():n}";
+        var requestStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var shutdownRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ct = TestContext.Current.CancellationToken;
+        NamedPipeRpcServer server = null!;
+        Task? shutdown = null;
+        server = new NamedPipeRpcServer(pipeName, 4096, async (request, _) =>
+        {
+            requestStarted.SetResult();
+            await shutdownRequested.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            shutdown = server.DisposeAsync().AsTask();
+            await shutdown;
+            return new RpcResponse(request.Id, true, new { shutdown = true });
+        });
+        server.Start();
+        try
+        {
+            await using var client = new System.IO.Pipes.NamedPipeClientStream(".", pipeName,
+                System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous);
+            await client.ConnectAsync(5_000, ct);
+            await client.WriteAsync(Encoding.UTF8.GetBytes("""{"id":"shutdown","method":"shutdownSession"}""" + "\n"), ct);
+            await requestStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            shutdownRequested.SetResult();
+
+            using var reader = new StreamReader(client, Encoding.UTF8, leaveOpen: true);
+            var line = await reader.ReadLineAsync(ct).AsTask().WaitAsync(TimeSpan.FromSeconds(5), ct);
+            var receipt = JsonSerializer.Deserialize<RpcResponse>(line!, Protocol.Json);
+            receipt!.Id.Should().Be("shutdown");
+            receipt.Ok.Should().BeTrue();
+            ((JsonElement)receipt.Result!).GetProperty("shutdown").GetBoolean().Should().BeTrue();
+        }
+        finally
+        {
+            await (shutdown ?? server.DisposeAsync().AsTask());
+        }
+    }
 }

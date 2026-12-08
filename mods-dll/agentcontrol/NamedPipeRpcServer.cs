@@ -81,7 +81,8 @@ internal sealed class NamedPipeRpcServer : IAsyncDisposable
                 var trailingInput = reader.ReadAsync(new char[1], connectionCancellation.Token).AsTask();
                 var completed = await Task.WhenAny(handlerTask, trailingInput).ConfigureAwait(false);
                 await connectionCancellation.CancelAsync().ConfigureAwait(false);
-                if (completed == trailingInput)
+                // A shutdown request closes the listener before returning its own receipt.
+                if (completed == trailingInput && !trailingInput.IsCanceled)
                 {
                     var count = await trailingInput.ConfigureAwait(false);
                     await handlerTask.ConfigureAwait(false);
