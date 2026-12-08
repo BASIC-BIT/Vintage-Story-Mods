@@ -29,7 +29,11 @@ try
         _ => throw new InvalidOperationException($"Unknown command '{parsed.Command}'.")
     };
     Console.WriteLine(JsonSerializer.Serialize(response, new JsonSerializerOptions { WriteIndented = true }));
-    return response.GetProperty("ok").GetBoolean() ? 0 : 2;
+    if (!response.GetProperty("ok").GetBoolean())
+        return 2;
+    if (parsed.Command == "execute" && response.GetProperty("result").GetProperty("status").GetString() != "completed")
+        return 2;
+    return 0;
 }
 catch (Exception ex)
 {

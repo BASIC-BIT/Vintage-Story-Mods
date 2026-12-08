@@ -183,10 +183,7 @@ public sealed class AgentControlModSystem : ModSystem
                 });
             }
 
-            if (string.IsNullOrEmpty(_sessionSecret) ||
-                !CryptographicOperations.FixedTimeEquals(
-                    System.Text.Encoding.UTF8.GetBytes(request.Session ?? string.Empty),
-                    System.Text.Encoding.UTF8.GetBytes(_sessionSecret)))
+            if (!IsCurrentSession(request.Session))
             {
                 return Error(request.Id, "unauthorized", "A valid session secret is required.");
             }
@@ -218,13 +215,24 @@ public sealed class AgentControlModSystem : ModSystem
             ? id.GetString() ?? Guid.NewGuid().ToString("n")
             : Guid.NewGuid().ToString("n");
         var actions = parameters.GetProperty("actions").EnumerateArray().Select(action => action.Clone()).ToArray();
-        if (!_config.GrantMutationOnEnable && await _dispatcher!.Invoke(() => actions.Any(IsMutatingAction)).ConfigureAwait(false))
+        var execution = await _dispatcher!.Invoke(async () =>
         {
-            return Error(request.Id, "mutation_denied", "This session has no mutation grant.");
-        }
-        var task = await _dispatcher!.Invoke(() => _engine!.Enqueue(executionId, actions)).ConfigureAwait(false);
-        var receipt = await task.ConfigureAwait(false);
-        return new RpcResponse(request.Id, true, receipt);
+            if (!_enabled || !IsCurrentSession(request.Session))
+                return Error(request.Id, "unauthorized", "The session ended before execution could start.");
+            if (!_config.GrantMutationOnEnable && actions.Any(IsMutatingAction))
+                return Error(request.Id, "mutation_denied", "This session has no mutation grant.");
+
+            var receipt = await _engine!.Enqueue(executionId, actions).ConfigureAwait(false);
+            return new RpcResponse(request.Id, true, receipt);
+        }).ConfigureAwait(false);
+        return await execution.ConfigureAwait(false);
+    }
+
+    private bool IsCurrentSession(string? supplied)
+    {
+        var current = Volatile.Read(ref _sessionSecret);
+        return current is not null && supplied is not null && CryptographicOperations.FixedTimeEquals(
+            System.Text.Encoding.UTF8.GetBytes(supplied), System.Text.Encoding.UTF8.GetBytes(current));
     }
 
     private bool IsMutatingAction(JsonElement action)

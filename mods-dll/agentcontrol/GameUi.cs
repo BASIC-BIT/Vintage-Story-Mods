@@ -162,39 +162,39 @@ internal sealed class GameUi(ICoreClientAPI api) : IDisposable
         switch (kind)
         {
             case "key":
-            {
-                var name = args.GetProperty("key").GetString();
-                if (!Enum.TryParse<GlKeys>(name, true, out var key) || key is GlKeys.Unknown or GlKeys.LastKey
-                    || !Enum.IsDefined(key)
-                    || !string.Equals(key.ToString(), name, StringComparison.OrdinalIgnoreCase))
-                    throw new ArgumentException("Use a named game key.");
-                bool ctrl = args.TryGetProperty("ctrl", out var modifier) && modifier.GetBoolean();
-                bool shift = args.TryGetProperty("shift", out modifier) && modifier.GetBoolean();
-                var e = new KeyEvent { KeyCode = (int)key, CtrlPressed = ctrl, ShiftPressed = shift };
-                var started = Stopwatch.GetTimestamp();
-                try { game.OnKeyDown(e); }
-                finally { game.OnKeyUp(new KeyEvent { KeyCode = (int)key, CtrlPressed = ctrl, ShiftPressed = shift }); }
-                handled = e.Handled;
-                RecordKey(context.CallId, started);
-                break;
-            }
-            case "text":
-            {
-                var value = args.GetProperty("text").GetString() ?? "";
-                if (value.Length is < 1 or > 256 || value.Any(c => char.IsControl(c) || char.IsSurrogate(c)))
-                    throw new ArgumentException("Enter 1-256 printable BMP characters. Use key for Enter or Tab.");
-                var started = Stopwatch.GetTimestamp();
-                handled = true;
-                foreach (var c in value)
                 {
-                    context.CancellationToken.ThrowIfCancellationRequested();
-                    var e = new KeyEvent { KeyChar = c };
-                    game.OnKeyPress(e);
-                    handled &= e.Handled;
+                    var name = args.GetProperty("key").GetString();
+                    if (!Enum.TryParse<GlKeys>(name, true, out var key) || key is GlKeys.Unknown or GlKeys.LastKey
+                        || !Enum.IsDefined(key)
+                        || !string.Equals(key.ToString(), name, StringComparison.OrdinalIgnoreCase))
+                        throw new ArgumentException("Use a named game key.");
+                    bool ctrl = args.TryGetProperty("ctrl", out var modifier) && modifier.GetBoolean();
+                    bool shift = args.TryGetProperty("shift", out modifier) && modifier.GetBoolean();
+                    var e = new KeyEvent { KeyCode = (int)key, CtrlPressed = ctrl, ShiftPressed = shift };
+                    var started = Stopwatch.GetTimestamp();
+                    try { game.OnKeyDown(e); }
+                    finally { game.OnKeyUp(new KeyEvent { KeyCode = (int)key, CtrlPressed = ctrl, ShiftPressed = shift }); }
+                    handled = e.Handled;
+                    RecordKey(context.CallId, started);
+                    break;
                 }
-                if (value.Length == 1) RecordKey(context.CallId, started);
-                break;
-            }
+            case "text":
+                {
+                    var value = args.GetProperty("text").GetString() ?? "";
+                    if (value.Length is < 1 or > 256 || value.Any(c => char.IsControl(c) || char.IsSurrogate(c)))
+                        throw new ArgumentException("Enter 1-256 printable BMP characters. Use key for Enter or Tab.");
+                    var started = Stopwatch.GetTimestamp();
+                    handled = true;
+                    foreach (var c in value)
+                    {
+                        context.CancellationToken.ThrowIfCancellationRequested();
+                        var e = new KeyEvent { KeyChar = c };
+                        game.OnKeyPress(e);
+                        handled &= e.Handled;
+                    }
+                    if (value.Length == 1) RecordKey(context.CallId, started);
+                    break;
+                }
             case "click":
             case "wheel":
             case "drag":

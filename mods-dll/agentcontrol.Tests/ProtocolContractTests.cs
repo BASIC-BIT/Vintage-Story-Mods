@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using FluentAssertions;
@@ -26,6 +27,34 @@ public sealed class ProtocolContractTests
             """{"Id":"1","Method":"observe"}""",
             Protocol.Json);
         wrongCase!.Method.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, "replacement-session")]
+    public async Task Execute_RejectsQueuedWorkWhenItsSessionEnds(bool enabled, string? currentSecret)
+    {
+        const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+        var controller = new AgentControlModSystem();
+        var dispatcher = new GameThreadDispatcher();
+        var controllerType = typeof(AgentControlModSystem);
+        controllerType.GetField("_dispatcher", privateInstance)!.SetValue(controller, dispatcher);
+        controllerType.GetField("_enabled", privateInstance)!.SetValue(controller, true);
+        controllerType.GetField("_sessionSecret", privateInstance)!.SetValue(controller, "original-session");
+
+        using var parameters = JsonDocument.Parse("""{"actions":[]}""");
+        var request = new RpcRequest("1", "execute", parameters.RootElement, "original-session");
+        var pending = (Task<RpcResponse>)controllerType.GetMethod("HandleRequest", privateInstance)!
+            .Invoke(controller, [request])!;
+        pending.IsCompleted.Should().BeFalse();
+
+        controllerType.GetField("_enabled", privateInstance)!.SetValue(controller, enabled);
+        controllerType.GetField("_sessionSecret", privateInstance)!.SetValue(controller, currentSecret);
+        dispatcher.Drain();
+
+        var response = await pending.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        response.Ok.Should().BeFalse();
+        response.Error!.Code.Should().Be("unauthorized");
     }
 
     [Fact]
