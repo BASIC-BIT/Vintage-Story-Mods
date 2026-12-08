@@ -12,13 +12,20 @@ using Vintagestory.API.MathTools;
 
 namespace thebasics.ModSystems.SceneDescriptions;
 
+internal sealed record SceneDescriptionDialogActions(
+    Action<SceneDescriptionData, bool> Save,
+    Action Unlock,
+    Action ClearRead,
+    Action Close,
+    Action<SceneDescriptionData> SetDefaults,
+    Action OpenNearby = null);
+
 internal sealed class SceneDescriptionDialog : GuiDialog
 {
     private const double DialogWidth = 520;
     private const double BodyHeight = 260;
     private const double ButtonHeight = 30;
-    private readonly Action<SceneDescriptionData, bool> _onSave;
-    private readonly Action _onClose;
+    private readonly SceneDescriptionDialogActions _actions;
     private SceneTitleIconDialog _iconPicker;
     private SceneTitleIconDialog _symbolIconPicker;
     private GuiDialogConfirm _clearReadConfirm;
@@ -35,25 +42,16 @@ internal sealed class SceneDescriptionDialog : GuiDialog
     private bool _nearbyLayout;
     private bool _compactLayout;
     private readonly bool _canManageLock;
-    private readonly Action _onUnlock;
-    private readonly Action _onClearRead;
-    private readonly Action<SceneDescriptionData> _onSetDefaults;
-    private readonly Action _onNearby;
     private readonly SceneDescriptionData _appearance;
     private readonly Shape[] _symbolShapes;
 
     public SceneDescriptionDialog(ICoreClientAPI capi, SceneDescriptionData data, bool canManageLock, Action<SceneDescriptionData, bool> onSave, Action onUnlock, Action onClearRead, Action onClose, Action<SceneDescriptionData> onSetDefaults)
-        : this(capi, data, canManageLock, onSave, onUnlock, onClearRead, onClose, onSetDefaults, null) { }
+        : this(capi, data, canManageLock, new SceneDescriptionDialogActions(onSave, onUnlock, onClearRead, onClose, onSetDefaults)) { }
 
-    internal SceneDescriptionDialog(ICoreClientAPI capi, SceneDescriptionData data, bool canManageLock, Action<SceneDescriptionData, bool> onSave, Action onUnlock, Action onClearRead, Action onClose, Action<SceneDescriptionData> onSetDefaults, Action onNearby) : base(capi)
+    internal SceneDescriptionDialog(ICoreClientAPI capi, SceneDescriptionData data, bool canManageLock, SceneDescriptionDialogActions actions) : base(capi)
     {
-        _onSave = onSave;
-        _onUnlock = onUnlock;
-        _onClearRead = onClearRead;
-        _onSetDefaults = onSetDefaults;
-        _onNearby = onNearby;
+        _actions = actions;
         _canManageLock = canManageLock;
-        _onClose = onClose;
         _appearance = (data ?? new SceneDescriptionData()).Clone().Normalize();
         _originalColor = _appearance.Color;
         _originalCustomColorHex = _appearance.CustomColorHex;
@@ -97,7 +95,7 @@ internal sealed class SceneDescriptionDialog : GuiDialog
         if (closed && !_closing)
         {
             _closing = true;
-            _onClose?.Invoke();
+            _actions.Close?.Invoke();
         }
 
         return closed;
@@ -228,7 +226,8 @@ internal sealed class SceneDescriptionDialog : GuiDialog
                 RefreshColorControls();
                 RefreshPreview();
             }
-        }) { Enabled = !data.IsLocked, OnRestoreOriginal = RestoreOriginalColor };
+        })
+        { Enabled = !data.IsLocked, OnRestoreOriginal = RestoreOriginalColor };
         _colorPicker.SetValue(SceneMarkerVisuals.ColorHex(data));
         SingleComposer.AddInteractiveElement(_colorPicker, "custom-color-picker")
             .AddSmallButton(Lang.Get("thebasics:scene-color-custom"), OpenCustomColor, ElementBounds.Fixed(714, top + 320 - reduction, 76, 28), key: "color-custom")
@@ -281,15 +280,15 @@ internal sealed class SceneDescriptionDialog : GuiDialog
             .AddSceneDrawing(ElementBounds.Fixed(756, top + 4, 24, 24), DrawLock, "lockart")
             .AddHoverText(Lang.Get(data.IsLocked ? "thebasics:scene-unlock" : "thebasics:scene-lock-on-save"), CairoFont.WhiteSmallText(), 250, ElementBounds.Fixed(750, top, 36, 32))
             ;
-        if (_onNearby != null)
+        if (_actions.OpenNearby != null)
             SingleComposer.AddSmallButton(Lang.Get("thebasics:scene-nearby"), OpenNearby, ElementBounds.Fixed(352, buttonY, 156, ButtonHeight), key: "nearby");
     }
 
     private bool OpenNearby()
     {
         if (!_appearance.IsLocked && Snapshot() != _loadedSnapshot)
-            ConfirmCloseWithUnsavedChanges(_onNearby);
-        else if (TryClose()) _onNearby?.Invoke();
+            ConfirmCloseWithUnsavedChanges(_actions.OpenNearby);
+        else if (TryClose()) _actions.OpenNearby?.Invoke();
         return true;
     }
 
@@ -640,7 +639,7 @@ internal sealed class SceneDescriptionDialog : GuiDialog
     {
         if (_appearance.IsLocked) return false;
         _clearReadConfirm = new GuiDialogConfirm(capi, Lang.Get("thebasics:scene-clear-read-confirm"),
-            confirmed => { _clearReadConfirm = null; if (confirmed) _onClearRead?.Invoke(); });
+            confirmed => { _clearReadConfirm = null; if (confirmed) _actions.ClearRead?.Invoke(); });
         _clearReadConfirm.TryOpen();
         return true;
     }
@@ -667,7 +666,7 @@ internal sealed class SceneDescriptionDialog : GuiDialog
         }
         _closing = true;
         base.TryClose();
-        _onUnlock?.Invoke();
+        _actions.Unlock?.Invoke();
         return true;
     }
 
@@ -689,14 +688,14 @@ internal sealed class SceneDescriptionDialog : GuiDialog
         if (_appearance.IsLocked || !TryBuildValidatedDraft(out var data)) return false;
         _closing = true;
         base.TryClose();
-        _onSave?.Invoke(data, _lockAfterSave);
+        _actions.Save?.Invoke(data, _lockAfterSave);
         return true;
     }
 
     private bool OnSetDefaults()
     {
         if (_appearance.IsLocked || !TryBuildValidatedDraft(out var data)) return false;
-        _onSetDefaults?.Invoke(data.AppearanceDefaults());
+        _actions.SetDefaults?.Invoke(data.AppearanceDefaults());
         return true;
     }
 

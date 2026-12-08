@@ -289,7 +289,7 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
         }
 
         _dialog?.TryCloseWithoutPrompt();
-        _dialog = new SceneDescriptionDialog(clientApi, FromPacket(packet), packet.CanManageLock, (saved, lockAfterSave) =>
+        var actions = new SceneDescriptionDialogActions((saved, lockAfterSave) =>
         {
             var savedPacket = ToPacket(saved);
             savedPacket.LockAfterSave = lockAfterSave;
@@ -300,6 +300,7 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
             defaults => clientApi.Network.SendBlockEntityPacket(Pos, SetAppearanceDefaultsPacketId,
                 SerializerUtil.Serialize(ToPacket(defaults.AppearanceDefaults()))),
             () => clientApi.ModLoader.GetModSystem<SceneDescriptionSystem>().RequestNearbyMarkers());
+        _dialog = new SceneDescriptionDialog(clientApi, FromPacket(packet), packet.CanManageLock, actions);
         _dialog.TryOpen();
     }
 
