@@ -30,9 +30,11 @@ public sealed class ProtocolContractTests
     }
 
     [Theory]
-    [InlineData(false, null)]
-    [InlineData(true, "replacement-session")]
-    public async Task Execute_RejectsQueuedWorkWhenItsSessionEnds(bool enabled, string? currentSecret)
+    [InlineData(false, null, false, "unauthorized")]
+    [InlineData(true, "replacement-session", false, "unauthorized")]
+    [InlineData(true, "original-session", true, "cancelled")]
+    public async Task Execute_RejectsQueuedWorkAfterDisableOrCancellation(
+        bool enabled, string? currentSecret, bool kill, string expectedError)
     {
         const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
         var controller = new AgentControlModSystem();
@@ -50,11 +52,13 @@ public sealed class ProtocolContractTests
 
         controllerType.GetField("_enabled", privateInstance)!.SetValue(controller, enabled);
         controllerType.GetField("_sessionSecret", privateInstance)!.SetValue(controller, currentSecret);
+        if (kill)
+            controllerType.GetMethod("Kill", privateInstance)!.Invoke(controller, null);
         dispatcher.Drain();
 
         var response = await pending.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         response.Ok.Should().BeFalse();
-        response.Error!.Code.Should().Be("unauthorized");
+        response.Error!.Code.Should().Be(expectedError);
     }
 
     [Fact]

@@ -22,6 +22,7 @@ public sealed class AgentControlModSystem : ModSystem
     private GameUi? _ui;
     private NamedPipeRpcServer? _server;
     private string? _sessionSecret;
+    private int _cancellationGeneration;
     private long _tickListener;
     private bool _enabled;
     private bool _enableOnStartupPending;
@@ -130,6 +131,7 @@ public sealed class AgentControlModSystem : ModSystem
 
     private void Kill()
     {
+        Interlocked.Increment(ref _cancellationGeneration);
         _enableOnStartupPending = false;
         _ui?.EndCursorIsolation();
         _ui?.ResetTiming();
@@ -163,6 +165,7 @@ public sealed class AgentControlModSystem : ModSystem
 
     private async Task<RpcResponse> HandleRequest(RpcRequest request)
     {
+        var cancellationGeneration = Volatile.Read(ref _cancellationGeneration);
         try
         {
             if (!Protocol.Methods.Contains(request.Method))
@@ -193,7 +196,7 @@ public sealed class AgentControlModSystem : ModSystem
                 "observe" => new RpcResponse(request.Id, true, await _dispatcher!.Invoke(() => _game!.Observe()).ConfigureAwait(false)),
                 "screenshot" => new RpcResponse(request.Id, true, await _screenshots!.CaptureAsync().ConfigureAwait(false)),
                 "extensions.list" => new RpcResponse(request.Id, true, await _dispatcher!.Invoke(() => _extensions!.List()).ConfigureAwait(false)),
-                "execute" => await Execute(request).ConfigureAwait(false),
+                "execute" => await Execute(request, cancellationGeneration).ConfigureAwait(false),
                 "cancel" => new RpcResponse(request.Id, true, new
                 {
                     cancelled = await _dispatcher!.Invoke(() => _engine!.Cancel(ReadExecutionId(request.Params))).ConfigureAwait(false)
@@ -208,7 +211,7 @@ public sealed class AgentControlModSystem : ModSystem
         }
     }
 
-    private async Task<RpcResponse> Execute(RpcRequest request)
+    private async Task<RpcResponse> Execute(RpcRequest request, int cancellationGeneration)
     {
         var parameters = request.Params ?? throw new InvalidOperationException("execute params are required.");
         var executionId = parameters.TryGetProperty("executionId", out var id)
@@ -219,6 +222,8 @@ public sealed class AgentControlModSystem : ModSystem
         {
             if (!_enabled || !IsCurrentSession(request.Session))
                 return Error(request.Id, "unauthorized", "The session ended before execution could start.");
+            if (cancellationGeneration != _cancellationGeneration)
+                return Error(request.Id, "cancelled", "Execution was cancelled before it could start.");
             if (!_config.GrantMutationOnEnable && actions.Any(IsMutatingAction))
                 return Error(request.Id, "mutation_denied", "This session has no mutation grant.");
 
