@@ -81,6 +81,25 @@ public sealed class ExecutionEngineTests
         game.ReleaseCalls.Should().BeGreaterThanOrEqualTo(2);
     }
 
+    [Theory]
+    [InlineData("""{"type":"wait","durationMs":10000}""")]
+    [InlineData("""{"type":"control","controls":{"forward":true},"durationMs":10000}""")]
+    public async Task FullBudgetTimedActionsCompleteOnTheFirstTickAfterTheDeadline(string action)
+    {
+        var clock = new FakeClock();
+        var game = new FakeGame();
+        using var engine = Create(game, clock, maxActionMs: 10_000);
+        var execution = engine.Enqueue("full-budget", Actions(action), TestContext.Current.CancellationToken);
+
+        engine.Tick();
+        clock.Advance(10_020);
+        engine.Tick();
+        engine.Tick();
+
+        (await execution).Status.Should().Be("completed");
+        game.Controls.Values.Should().OnlyContain(pressed => !pressed);
+    }
+
     [Fact]
     public async Task Cancel_ReleasesAssertedInputAndReturnsCancelled()
     {

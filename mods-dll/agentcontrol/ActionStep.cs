@@ -111,6 +111,8 @@ internal sealed class DelayStep : ActionStep
         _durationMs = Math.Max(0, durationMs);
     }
 
+    protected override bool HasTimedOut(long nowMs) => _durationMs > TimeoutMs && base.HasTimedOut(nowMs);
+
     protected override bool OnTick(long nowMs, CancellationToken cancellationToken, out ActionReceipt? receipt)
     {
         if (nowMs - StartedMs < _durationMs)
@@ -145,10 +147,9 @@ internal sealed class TimedControlStep : ActionStep
 
     protected override bool HasTimedOut(long nowMs)
     {
-        if (!_shiftClick) return base.HasTimedOut(nowMs);
         if (_pressedAt is long pressedAt)
             return _durationMs > TimeoutMs && nowMs - pressedAt > TimeoutMs;
-        return nowMs - StartedMs > (long)TimeoutMs + ShiftClickLeadInMs;
+        return nowMs - StartedMs > (long)TimeoutMs + (_shiftClick ? ShiftClickLeadInMs : 0);
     }
 
     protected override bool OnTick(long nowMs, CancellationToken cancellationToken, out ActionReceipt? receipt)
