@@ -132,6 +132,6 @@ internal sealed class SceneNearbyDialog : GuiDialog
         _confirm?.TryClose();
         _confirm = null;
         base.OnGuiClosed();
-        Dispose();
+        capi.Event.EnqueueMainThreadTask(Dispose, "thebasics-scene-nearby-dispose");
     }
 }

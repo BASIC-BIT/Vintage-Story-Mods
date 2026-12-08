@@ -38,7 +38,7 @@ public sealed class AgentControlModSystem : ModSystem
         _extensions = new ExtensionRegistry();
         _ui = new GameUi(api);
         _ui.Register(_extensions);
-        if (_config.IsolateCursorOnStartup && _config.GrantMutationOnEnable)
+        if (_config.EnableOnStartup && _config.IsolateCursorOnStartup && _config.GrantMutationOnEnable)
         {
             try { _ui.BeginCursorIsolation(); }
             catch (Exception error) { api.Logger.Warning("Agent Control cursor isolation could not start: {0}", error.Message); }
@@ -60,7 +60,7 @@ public sealed class AgentControlModSystem : ModSystem
         api.Event.ChatMessage += OnChatMessage;
         api.Event.LeaveWorld += OnLeaveWorld;
         _tickListener = api.Event.RegisterGameTickListener(OnTick, 20);
-        _hud.SetState(false, false, _config.GrantMutationOnEnable);
+        _hud.SetState(false, false, _config.GrantMutationOnEnable, _ui.IsCursorIsolated);
     }
 
     private void OnTick(float deltaTime)
@@ -72,7 +72,7 @@ public sealed class AgentControlModSystem : ModSystem
             Enable();
         }
         _engine?.Tick();
-        _hud?.SetState(_enabled, _engine?.IsActive == true, _config.GrantMutationOnEnable);
+        _hud?.SetState(_enabled, _engine?.IsActive == true, _config.GrantMutationOnEnable, _ui?.IsCursorIsolated == true);
     }
 
     private void OnChatMessage(int groupId, string message, EnumChatType chatType, string data) =>

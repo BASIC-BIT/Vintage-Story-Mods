@@ -205,6 +205,23 @@ public partial class SceneDescriptionServerTests
     }
 
     [Theory]
+    [InlineData(true, null, true)]
+    [InlineData(false, null, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, true)]
+    public void SavePreservesBaseVisibilityWhenTheClientOmitsIt(bool stored, bool? sent, bool expected)
+    {
+        var (marker, player, _) = CreateMarker();
+        marker.Data.ShowBase = stored;
+        var packet = new SceneDescriptionEditPacket { Title = "Updated title", ShowBase = sent };
+
+        marker.OnReceivedClientPacket(player, 1002, SerializerUtil.Serialize(packet));
+
+        marker.Data.Title.Should().Be("Updated title");
+        marker.Data.ShowBase.Should().Be(expected);
+    }
+
+    [Theory]
     [InlineData(0.24f, true)]
     [InlineData(3.01f, true)]
     [InlineData(1.5f, false)]

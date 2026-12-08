@@ -20,6 +20,8 @@ internal sealed class GameUi(ICoreClientAPI api) : IDisposable
     private (string Id, long Started, double DispatchMs)? _pendingKey;
     private object? _lastKeyTiming;
 
+    internal bool IsCursorIsolated => api.World is ClientMain game && ReferenceEquals(_isolatedPlatform, game.Platform);
+
     internal void Register(ExtensionRegistry registry)
     {
         registry.Register(new("agentcontrol.ui", "1", "ui.input",

@@ -212,7 +212,7 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
             return;
         }
         var previousData = Data.Clone();
-        Data.ApplyText(FromPacket(packet));
+        Data.ApplyText(FromPacket(packet, Data.ShowBase));
         // Edited text is new content, so existing read marks no longer apply.
         Data.Stamp();
         if (packet?.LockAfterSave == true) Data.LockItemCode = "ui";
@@ -301,7 +301,7 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
             defaults => clientApi.Network.SendBlockEntityPacket(Pos, SetAppearanceDefaultsPacketId,
                 SerializerUtil.Serialize(ToPacket(defaults.AppearanceDefaults()))),
             () => clientApi.ModLoader.GetModSystem<SceneDescriptionSystem>().RequestNearbyMarkers());
-        _dialog = new SceneDescriptionDialog(clientApi, FromPacket(packet), packet.CanManageLock, actions);
+        _dialog = new SceneDescriptionDialog(clientApi, FromPacket(packet, Data.ShowBase), packet.CanManageLock, actions);
         _dialog.TryOpen();
     }
 
@@ -445,7 +445,7 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
         };
     }
 
-    private static SceneDescriptionData FromPacket(SceneDescriptionEditPacket packet)
+    private static SceneDescriptionData FromPacket(SceneDescriptionEditPacket packet, bool defaultShowBase = false)
     {
         packet ??= new SceneDescriptionEditPacket();
         return new SceneDescriptionData
@@ -467,7 +467,7 @@ public sealed class SceneDescriptionBlockEntity : BlockEntity
             CustomColorHex = packet.CustomColorHex,
             Effect = (SceneMarkerEffect)packet.Effect,
             IdleBobbing = packet.IdleBobbing,
-            ShowBase = packet.ShowBase,
+            ShowBase = packet.ShowBase ?? defaultShowBase,
             ShowBodyInBubble = packet.ShowBodyInBubble,
             BubbleScale = packet.BubbleScale,
             TitleIcon = packet.TitleIcon,
