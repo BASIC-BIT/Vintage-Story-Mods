@@ -12,7 +12,7 @@ The controller starts disabled. Press `Ctrl+Alt+F8` in game to create a session 
 
 Windows restricts the pipe to the current user while Agent Control is enabled. Any eligible process can use `hello` to get the current session token, which ties later requests to that enablement. The CLI keeps the token in memory and redacts it from output. Use one newline-delimited JSON request per connection. The server cancels the caller's execution if the connection drops or sends extra input while the execution is pending.
 
-`GrantMutationOnEnable` controls whether an enabled session can change game state. The Vintage Story audit log records chat and command sends with redacted content by default.
+`GrantMutationOnEnable` controls whether an enabled session can change game state. The Vintage Story audit log records direct `send` actions with redacted content by default and logs simulated UI input as an extension call.
 
 ## Extensions
 

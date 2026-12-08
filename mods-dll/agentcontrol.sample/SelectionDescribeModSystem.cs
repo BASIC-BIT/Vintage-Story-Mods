@@ -16,7 +16,8 @@ public sealed class SelectionDescribeModSystem : ModSystem
         if (!api.ObjectCache.TryGetValue(AgentControlContract.RegistryObjectCacheKey, out var value) ||
             value is not IAgentExtensionRegistry registry)
         {
-            throw new InvalidOperationException("Agent Control extension registry is unavailable.");
+            api.Logger.Warning("Agent Control sample skipped registration because the extension registry is unavailable.");
+            return;
         }
 
         _registration = registry.Register(

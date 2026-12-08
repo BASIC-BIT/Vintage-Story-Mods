@@ -34,7 +34,8 @@ internal sealed class SceneNearbyDialog : GuiDialog
         var area = ElementBounds.Fixed(0, 0, width, footer + 36).WithFixedPadding(GuiStyle.ElementToDialogPadding);
         var composer = capi.Gui.CreateCompo("thebasics-scene-nearby", ElementStdBounds.AutosizedMainDialog.WithAlignment(EnumDialogArea.CenterMiddle))
             .AddShadedDialogBG(area)
-            .AddDialogTitleBar(Lang.Get("thebasics:scene-nearby"), () => TryClose())
+            .AddDialogTitleBar(Lang.Get("thebasics:scene-nearby"),
+                () => capi.Event.EnqueueMainThreadTask(() => TryClose(), "thebasics-scene-nearby-close"))
             .BeginChildElements(area);
         if (_result.Rows.Count == 0)
             Text(composer, Lang.Get("thebasics:scene-nearby-empty"), 44, width);
