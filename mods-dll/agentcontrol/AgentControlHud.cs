@@ -33,7 +33,7 @@ internal sealed class AgentControlHud : HudElement
             return;
         }
 
-        var text = $"AGENT CONTROL: {(active ? "ACTIVE" : "READY")}\nMUTATION: {(mutationGranted ? "GRANTED" : "DENIED")}\nKill: Ctrl+Alt+F9";
+        var text = $"AGENT CONTROL: {(active ? "ACTIVE" : "READY")}\nMUTATION: {(mutationGranted ? "GRANTED" : "DENIED")}\nCancel work: Ctrl+Alt+F9\nDisable: Ctrl+Alt+F8";
         if (text != _text)
         {
             _text = text;

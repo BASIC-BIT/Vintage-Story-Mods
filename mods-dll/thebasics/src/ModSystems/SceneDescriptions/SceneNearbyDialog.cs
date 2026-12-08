@@ -56,11 +56,8 @@ internal sealed class SceneNearbyDialog : GuiDialog
                     : Shorten(SingleLine(row.OwnerName));
                 Text(composer, Lang.Get("thebasics:scene-nearby-owner", owner), y + 43, 302, "owner-" + index);
             }
-            composer.AddSmallButton(Lang.Get("thebasics:scene-nearby-edit"), () =>
-            {
-                if (TryClose()) Send(SceneNearbyAction.Edit, selected);
-                return true;
-            }, ElementBounds.Fixed(310, y + 5, 85, 30), key: "edit-" + index);
+            composer.AddSmallButton(Lang.Get("thebasics:scene-nearby-edit"), () => Edit(selected),
+                ElementBounds.Fixed(310, y + 5, 85, 30), key: "edit-" + index);
             composer.AddSmallButton(Lang.Get("thebasics:scene-nearby-pick-up"), () => ConfirmPickUp(selected, row),
                 ElementBounds.Fixed(405, y + 5, 115, 30), key: "pickup-" + index);
             composer.GetButton("pickup-" + index).Enabled = !row.Locked;
@@ -105,6 +102,15 @@ internal sealed class SceneNearbyDialog : GuiDialog
             _page += delta;
             Compose();
         }, "thebasics-scene-nearby-page");
+        return true;
+    }
+
+    private bool Edit(int index)
+    {
+        capi.Event.EnqueueMainThreadTask(() =>
+        {
+            if (IsOpened() && TryClose()) Send(SceneNearbyAction.Edit, index);
+        }, "thebasics-scene-nearby-edit");
         return true;
     }
 

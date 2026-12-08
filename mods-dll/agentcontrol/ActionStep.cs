@@ -200,7 +200,7 @@ internal sealed class ExtensionStep : ActionStep
     private readonly string _operation;
     private readonly string _callId;
     private readonly JsonElement _arguments;
-    private ValueTask<JsonElement>? _pending;
+    private Task<JsonElement>? _pending;
 
     public ExtensionStep(int index, IAgentGame game, IMonotonicClock clock, int timeoutMs, string executionId, JsonElement action)
         : base(index, "extension.invoke", game, clock, timeoutMs)
@@ -214,14 +214,14 @@ internal sealed class ExtensionStep : ActionStep
 
     protected override bool OnTick(long nowMs, CancellationToken cancellationToken, out ActionReceipt? receipt)
     {
-        _pending ??= Game.InvokeExtension(_operation, _callId, _arguments, cancellationToken);
-        if (!_pending.Value.IsCompleted)
+        _pending ??= Game.InvokeExtension(_operation, _callId, _arguments, cancellationToken).AsTask();
+        if (!_pending.IsCompleted)
         {
             receipt = null;
             return false;
         }
 
-        receipt = Complete(nowMs, _pending.Value.GetAwaiter().GetResult());
+        receipt = Complete(nowMs, _pending.GetAwaiter().GetResult());
         return true;
     }
 }

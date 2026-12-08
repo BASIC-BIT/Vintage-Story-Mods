@@ -55,7 +55,7 @@ public sealed class AgentControlModSystem : ModSystem
 
         api.Input.RegisterHotKey(ToggleHotkey, "Toggle Agent Control", GlKeys.F8, HotkeyType.HelpAndOverlays, altPressed: true, ctrlPressed: true);
         api.Input.SetHotKeyHandler(ToggleHotkey, _ => { Toggle(); return true; });
-        api.Input.RegisterHotKey(KillHotkey, "Kill Agent Control", GlKeys.F9, HotkeyType.HelpAndOverlays, altPressed: true, ctrlPressed: true);
+        api.Input.RegisterHotKey(KillHotkey, "Cancel Agent Control work", GlKeys.F9, HotkeyType.HelpAndOverlays, altPressed: true, ctrlPressed: true);
         api.Input.SetHotKeyHandler(KillHotkey, _ => { Kill(); return true; });
         api.Event.ChatMessage += OnChatMessage;
         api.Event.LeaveWorld += OnLeaveWorld;
@@ -104,7 +104,7 @@ public sealed class AgentControlModSystem : ModSystem
         _server.Start();
         _enabled = true;
         _game?.Audit("session.enabled", new { pipe = _config.PipeName, mutationGranted = _config.GrantMutationOnEnable });
-        _api.ShowChatMessage("Agent Control enabled. Ctrl+Alt+F9 cancels and releases input.");
+        _api.ShowChatMessage("Agent Control enabled. Ctrl+Alt+F9 cancels work. Ctrl+Alt+F8 disables the session.");
     }
 
     private void OnServerFailed(Exception error)

@@ -77,6 +77,21 @@ public partial class SceneDescriptionServerTests
         SceneDescriptionSystem.FindNearby(null!, player).Should().BeEmpty();
     }
 
+    [Fact]
+    public void NearbyScanUsesLocalChunkHeightInThePlayersDimension()
+    {
+        var (marker, player, world) = CreateMarker();
+        player.Entity.Pos.Dimension = 1;
+        marker.Pos = new BlockPos(0, 0, 0, 1);
+        world.Claims.TryAccess(player, marker.Pos, EnumBlockAccessFlags.BuildOrBreak).Returns(true);
+        var chunk = Substitute.For<IWorldChunk>();
+        chunk.BlockEntities.Returns(new Dictionary<BlockPos, BlockEntity> { [marker.Pos] = marker });
+        world.BlockAccessor.GetChunkAtBlockPos(new BlockPos(0, 0, 0, 1)).Returns(chunk);
+
+        SceneDescriptionSystem.FindNearby(world.BlockAccessor, player).Should().Equal(marker);
+        world.BlockAccessor.DidNotReceive().GetChunkAtBlockPos(Arg.Is<BlockPos>(pos => pos.dimension != 1 || pos.Y != 0));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

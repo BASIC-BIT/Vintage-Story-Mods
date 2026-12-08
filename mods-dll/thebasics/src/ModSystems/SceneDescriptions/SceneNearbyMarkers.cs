@@ -90,7 +90,7 @@ public sealed partial class SceneDescriptionSystem
         const int size = GlobalConstants.ChunkSize;
         var candidates = new List<SceneDescriptionBlockEntity>();
         for (var x = ChunkCoordinate(position.X - range); x <= ChunkCoordinate(position.X + range); x++)
-        for (var y = ChunkCoordinate(position.Y - range); y <= ChunkCoordinate(position.Y + range); y++)
+        for (var y = Math.Max(0, ChunkCoordinate(position.Y - range)); y <= ChunkCoordinate(position.Y + range); y++)
         for (var z = ChunkCoordinate(position.Z - range); z <= ChunkCoordinate(position.Z + range); z++)
         {
             var chunk = blocks.GetChunkAtBlockPos(new BlockPos(x * size, y * size, z * size, position.Dimension));
@@ -117,10 +117,11 @@ public sealed partial class SceneDescriptionSystem
         if (request == null || player?.Entity?.Pos == null || !SceneMarkersEnabled(_nearbyServer) || !player.HasPrivilege(Privilege.chat)) return;
         if (request.Action == SceneNearbyAction.Open) { OpenNearbyIfAllowed(player); return; }
         if (!_nearbySnapshots.TryGetValue(player.PlayerUID, out var snapshot) || snapshot.Id != request.Snapshot) return;
+        if (request.Action is not (SceneNearbyAction.SetFilter or SceneNearbyAction.Edit or SceneNearbyAction.PickUp) ||
+            !AcceptNearbyRequest(player, request.Action)) return;
         if (request.Action == SceneNearbyAction.SetFilter)
         {
-            if (player.HasPrivilege(Privilege.controlserver) && request.ShowAll != snapshot.ShowAll &&
-                AcceptNearbyRequest(player, SceneNearbyAction.SetFilter))
+            if (player.HasPrivilege(Privilege.controlserver) && request.ShowAll != snapshot.ShowAll)
                 ShowNearby(player, open: false, showAll: request.ShowAll);
             return;
         }
