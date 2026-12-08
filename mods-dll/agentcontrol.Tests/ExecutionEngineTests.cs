@@ -28,6 +28,28 @@ public sealed class ExecutionEngineTests
     }
 
     [Fact]
+    public async Task ShiftClickCanHoldForTheFullActionBudgetAfterItsLeadIn()
+    {
+        var clock = new FakeClock();
+        var game = new FakeGame();
+        using var engine = Create(game, clock, maxActionMs: 10_000);
+        var execution = engine.Enqueue("full-budget-shift-click", Actions(
+            """{"type":"control","controls":{"secondary":true,"shift":true},"durationMs":10000}"""),
+            TestContext.Current.CancellationToken);
+
+        engine.Tick();
+        clock.Advance(120);
+        engine.Tick();
+        game.Controls["secondary"].Should().BeTrue();
+        clock.Advance(10_020);
+        engine.Tick();
+        engine.Tick();
+
+        (await execution).Status.Should().Be("completed");
+        game.Controls.Values.Should().OnlyContain(pressed => !pressed);
+    }
+
+    [Fact]
     public async Task SequentialBatch_UsesMonotonicTicksAndProducesReceipts()
     {
         var clock = new FakeClock();

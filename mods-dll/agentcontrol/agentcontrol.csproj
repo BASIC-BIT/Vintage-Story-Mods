@@ -32,17 +32,13 @@
       <HintPath>$(VINTAGE_STORY)\Lib\0Harmony.dll</HintPath>
       <Private>False</Private>
     </Reference>
-    <Reference Include="SkiaSharp" Condition="Exists('$(VINTAGE_STORY)\Lib\SkiaSharp.dll')">
-      <HintPath>$(VINTAGE_STORY)\Lib\SkiaSharp.dll</HintPath>
-      <Private>False</Private>
-    </Reference>
     <Reference Include="protobuf-net">
       <HintPath>$(VINTAGE_STORY)\Lib\protobuf-net.dll</HintPath>
       <Private>False</Private>
     </Reference>
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="SkiaSharp" Version="3.119.1" Condition="!Exists('$(VINTAGE_STORY)\Lib\SkiaSharp.dll')" />
+    <PackageReference Include="SkiaSharp" Version="3.119.1" IncludeAssets="compile" />
   </ItemGroup>
   <ItemGroup>
     <Content Include="modinfo.json" />

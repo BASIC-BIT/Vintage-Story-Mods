@@ -88,6 +88,8 @@ World clicks use a bounded `control` action with `primary` or `secondary`.
 Aim with `look` first, close any dialog and start cursor isolation. The click targets
 the center of the viewport through the game's world input. Include `shift` to
 Shift-click. For example, `{"type":"control","controls":{"shift":true,"secondary":true},"durationMs":250}`.
+Shift-click holds Shift for at least 100 ms before pressing the mouse button.
+The action timeout applies to the mouse hold. The batch deadline covers both.
 
 Discover `ui.input`, `ui.chat`, `ui.key_timing`, and `ui.cursor.*` with `vsctl extensions`.
 Invoke them in an execution batch using `extension.invoke` and the operation name.
@@ -95,9 +97,9 @@ Invoke them in an execution batch using `extension.invoke` and the operation nam
 Windows game's cursor-grab transitions while QA runs, including when a delayed
 server reply opens or closes a dialog. End the lease with `ui.cursor.end`
 or the Agent Control kill switch. Ending the lease does not reposition the cursor.
-For unattended QA, set `IsolateCursorOnStartup` in the authorized test profile
-to attempt isolation before the game first grabs the cursor. Leave it off for
-normal play. Confirm the lease before sending input even when using this option.
+For unattended QA, use `EnableOnStartup`, `GrantMutationOnEnable`, and
+`IsolateCursorOnStartup` together to attempt isolation before the game first
+grabs the cursor. Confirm that the HUD shows `CURSOR: ISOLATED` before sending input.
 `ui.input` requires a mutation grant and uses the normal game keyboard and GUI
 mouse handlers. Coordinates are viewport pixels measured from the top left.
 Examples of `arguments` for `ui.input`:

@@ -8,7 +8,7 @@ internal abstract class ActionStep
     protected readonly string Type;
     protected readonly IAgentGame Game;
     protected readonly long StartedMs;
-    private readonly int _timeoutMs;
+    protected readonly int TimeoutMs;
 
     protected ActionStep(int index, string type, IAgentGame game, IMonotonicClock clock, int timeoutMs)
     {
@@ -16,19 +16,21 @@ internal abstract class ActionStep
         Type = type;
         Game = game;
         StartedMs = clock.Milliseconds;
-        _timeoutMs = timeoutMs;
+        TimeoutMs = timeoutMs;
     }
 
     public bool Tick(long nowMs, CancellationToken cancellationToken, out ActionReceipt? receipt)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (nowMs - StartedMs > _timeoutMs)
+        if (HasTimedOut(nowMs))
         {
-            throw new TimeoutException($"Action {Index} ({Type}) exceeded {_timeoutMs}ms.");
+            throw new TimeoutException($"Action {Index} ({Type}) exceeded {TimeoutMs}ms.");
         }
 
         return OnTick(nowMs, cancellationToken, out receipt);
     }
+
+    protected virtual bool HasTimedOut(long nowMs) => nowMs - StartedMs > TimeoutMs;
 
     protected abstract bool OnTick(long nowMs, CancellationToken cancellationToken, out ActionReceipt? receipt);
 
@@ -124,6 +126,7 @@ internal sealed class DelayStep : ActionStep
 
 internal sealed class TimedControlStep : ActionStep
 {
+    private const int ShiftClickLeadInMs = 100;
     private readonly IReadOnlyDictionary<string, bool> _controls;
     private readonly int _durationMs;
     private readonly bool _shiftClick;
@@ -140,6 +143,14 @@ internal sealed class TimedControlStep : ActionStep
             (_controls.GetValueOrDefault("primary") || _controls.GetValueOrDefault("secondary"));
     }
 
+    protected override bool HasTimedOut(long nowMs)
+    {
+        if (!_shiftClick) return base.HasTimedOut(nowMs);
+        if (_pressedAt is long pressedAt)
+            return _durationMs > TimeoutMs && nowMs - pressedAt > TimeoutMs;
+        return nowMs - StartedMs > (long)TimeoutMs + ShiftClickLeadInMs;
+    }
+
     protected override bool OnTick(long nowMs, CancellationToken cancellationToken, out ActionReceipt? receipt)
     {
         if (_shiftClick && !_shiftStarted)
@@ -148,7 +159,7 @@ internal sealed class TimedControlStep : ActionStep
             _shiftStarted = true;
         }
         // Let native player control send the modifier to the server before the click.
-        if (_shiftClick && nowMs - StartedMs < 100)
+        if (_shiftClick && nowMs - StartedMs < ShiftClickLeadInMs)
         {
             receipt = null;
             return false;
