@@ -16,7 +16,7 @@ To pin a mod, add its ID to `PinnedMods` in `ModConfig/moddbupdater.json`, for e
 
 Keep a restorable backup of the world, configs and mod data before a trial. If the server fails to start, stop restart attempts. In `ModConfig/moddbupdater/pending.json`, look up `CandidatePath` and `OriginalPath`. Move the candidate out of every mod search folder. If the original has already been archived, move `<trial ID without hyphens>/original.zip` from the updater state directory back to `OriginalPath`. Restore the world backup if the trial has changed persistent data. Start the server normally.
 
-The first milestone supports existing ZIP updates on stock Linux dedicated servers running 1.22.7. Archive checks verify structure, internal checksums, expected metadata, and file identity. ModDB does not supply a publisher signature. Self-updates, the ModDB catalog, new installs, and unattended activation come after the existing-ZIP milestone.
+The first milestone supports existing ZIP updates on stock Linux dedicated servers running 1.22.7. Arming requires atomic no-overwrite moves on the same filesystem. Hosts that cannot make that move can still verify downloads outside the mod folders. Archive checks verify structure, internal checksums, expected metadata, and file identity. ModDB does not supply a publisher signature. Self-updates, the ModDB catalog, new installs, and unattended activation come after the existing-ZIP milestone.
 
 ## Build
 

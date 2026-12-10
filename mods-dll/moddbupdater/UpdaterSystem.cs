@@ -20,6 +20,13 @@ public sealed class UpdateRequest
 }
 
 [ProtoContract]
+public sealed class InstalledModEntry
+{
+    [ProtoMember(1)] public string Id { get; set; } = "";
+    [ProtoMember(2)] public string Label { get; set; } = "";
+}
+
+[ProtoContract]
 public sealed class UpdateResponse
 {
     [ProtoMember(1)] public bool Allowed { get; set; }
@@ -29,6 +36,7 @@ public sealed class UpdateResponse
     [ProtoMember(5)] public string TrialId { get; set; } = "";
     [ProtoMember(6)] public string Action { get; set; } = "";
     [ProtoMember(7)] public int Sequence { get; set; }
+    [ProtoMember(8)] public InstalledModEntry[] InstalledMods { get; set; } = [];
 }
 
 public sealed class UpdaterSystem : ModSystem
@@ -97,7 +105,7 @@ public sealed class UpdaterSystem : ModSystem
             {
                 Allowed = true, Text = result.Text, Actions = result.Actions ?? [],
                 ReleaseId = result.ReleaseId, TrialId = result.TrialId == default ? "" : result.TrialId.ToString("N"),
-                Action = request.Action, Sequence = request.Sequence
+                Action = request.Action, Sequence = request.Sequence, InstalledMods = result.InstalledMods ?? []
             }, player);
         });
     }
@@ -128,7 +136,7 @@ public sealed class UpdaterSystem : ModSystem
                 + (result.TrialId == default ? "" : $"\nTrial ID: {result.TrialId:N}")
                 + (result.Actions is { Length: > 0 } ? $"\nAvailable actions: {string.Join(", ", result.Actions)}" : "");
             if (player is null) server?.Logger.Notification("[ModDB Updater] {0}", message);
-            else player.SendMessage(GlobalConstants.GeneralChatGroup, message, EnumChatType.CommandSuccess);
+            else player.SendMessage(GlobalConstants.GeneralChatGroup, System.Net.WebUtility.HtmlEncode(message), EnumChatType.CommandSuccess);
         });
         return TextCommandResult.Success("ModDB Updater is checking the request.");
     }
@@ -192,10 +200,13 @@ public sealed class UpdaterSystem : ModSystem
     {
         if (api.ModLoader is not ModLoader loader || api.World is not ServerMain world)
             throw new InvalidOperationException("The server mod loader does not expose its active search paths.");
-        var enabled = loader.Mods.Select(mod => new Installed(mod.Info.ModID, mod.Info.Name ?? mod.Info.ModID,
+        var loaded = loader.Mods.ToArray();
+        var enabled = loaded.Where(mod => mod?.Info is { ModID.Length: > 0, Version.Length: > 0 })
+            .Select(mod => new Installed(mod.Info.ModID, mod.Info.Name ?? mod.Info.ModID,
             mod.Info.Version, mod.Info.Side.ToString().ToLowerInvariant(),
             string.IsNullOrWhiteSpace(mod.SourcePath) ? "" : Path.GetFullPath(mod.SourcePath),
-            mod.Info.Dependencies.ToDictionary(dependency => dependency.ModID, dependency => dependency.Version),
+            mod.Info.Dependencies?.Where(dependency => dependency is { ModID.Length: > 0 })
+                .Select(dependency => new KeyValuePair<string, string>(dependency.ModID, dependency.Version ?? "")).ToArray() ?? [],
             mod is ModContainer { Error: null }
                 && mod.Systems.All(system => !system.ShouldLoad(api) || loader.Systems.Contains(system))))
             .ToArray();
@@ -205,9 +216,11 @@ public sealed class UpdaterSystem : ModSystem
         var disabledField = typeof(StartServerArgs).GetField("DisabledMods", BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("The server does not expose its effective disabled mod list.");
         var disabled = disabledField.GetValue(world.Config.WorldConfig) as IEnumerable<string>;
-        return new Inventory(enabled, loader.ModSearchPaths.Select(Path.GetFullPath).Distinct().ToArray(),
+        var roots = loader.ModSearchPaths.Select(path => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return new Inventory(enabled, roots,
             disabled?.ToArray() ?? [], options.PinnedMods ?? [],
-            Path.GetFullPath(GamePaths.DataPath), version, worldTicked);
+            Path.GetFullPath(GamePaths.DataPath), version, worldTicked, loaded.Length - enabled.Length);
     }
 
     public override void Dispose()

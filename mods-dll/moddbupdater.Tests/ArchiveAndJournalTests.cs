@@ -62,7 +62,7 @@ public sealed class ArchiveAndJournalTests : IDisposable
         var rollback = store.Transition(accepted, TrialPhase.RollingBack, accepted.Boot);
         Assert.Equal(TrialPhase.RollbackAwaitingRestart, rollback.Phase);
         Assert.True(store.OriginalRestored(rollback));
-        Assert.Equal(rollback, store.Reconcile(store.Read()!));
+        Assert.Equal(rollback, store.Reconcile(store.Read()!, rollback.Boot));
     }
 
     [Fact]
@@ -106,6 +106,77 @@ public sealed class ArchiveAndJournalTests : IDisposable
         trial = store.Transition(trial, TrialPhase.RollingBack, trial.Boot);
         Assert.True(store.OriginalRestored(trial));
         Assert.Equal(trial.CandidateHash, Archive.Hash(store.Staged(trial)));
+    }
+
+    [Fact]
+    public void LinuxResumeArmRecordsWhenTheCandidateActuallyBecameActive()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var (store, trial) = MakeTrial();
+        store.Begin(trial);
+        var interrupted = trial with { Phase = TrialPhase.Arming };
+        var restarted = Guid.NewGuid();
+        var resumed = store.Reconcile(interrupted, restarted);
+        Assert.Equal(TrialPhase.Armed, resumed.Phase);
+        Assert.Equal(restarted, resumed.Boot);
+        Assert.True(File.Exists(resumed.CandidatePath));
+    }
+
+    [Fact]
+    public void LinuxResumeCancellationRequiresRestartIfCandidateWasStillActiveAtBoot()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var (store, trial) = MakeTrial();
+        store.Begin(trial);
+        var armed = store.Transition(trial, TrialPhase.Arming, trial.Boot);
+        var restarted = Guid.NewGuid();
+        var resumed = store.Reconcile(armed with { Phase = TrialPhase.Cancelling }, restarted);
+        Assert.Equal(TrialPhase.RollbackAwaitingRestart, resumed.Phase);
+        Assert.Equal(restarted, resumed.Boot);
+        Assert.True(store.OriginalRestored(resumed));
+    }
+
+    [Fact]
+    public void ResumeAfterCompletedArmPreservesTheBootThatCouldHaveLoadedTheCandidate()
+    {
+        var (store, trial) = MakeTrial();
+        store.Begin(trial);
+        File.Move(store.Staged(trial), trial.CandidatePath);
+        var resumed = store.Reconcile(trial with { Phase = TrialPhase.Arming }, Guid.NewGuid());
+        Assert.Equal(TrialPhase.Armed, resumed.Phase);
+        Assert.Equal(trial.Boot, resumed.Boot);
+    }
+
+    [Fact]
+    public void RemovingACompletedTrialDirectoryDoesNotPreventAnotherTrial()
+    {
+        var (store, trial) = MakeTrial();
+        store.Begin(trial);
+        store.Transition(trial, TrialPhase.Cancelled, trial.Boot);
+        Directory.Move(store.TrialDirectory(trial.Id), Path.Combine(folder, "outside"));
+        var newId = Guid.NewGuid();
+        var next = trial with
+        {
+            Id = newId,
+            CandidatePath = Path.Combine(Path.GetDirectoryName(trial.CandidatePath)!, $"moddb-trial-{newId:N}.zip")
+        };
+        Directory.CreateDirectory(store.TrialDirectory(newId));
+        File.Copy(Path.Combine(folder, "outside", "candidate.zip"), store.Staged(next));
+        store.Begin(next);
+        Assert.Equal(next, store.Read());
+    }
+
+    [Fact]
+    public void LinuxAtomicRenameRefusesToOverwriteAnExistingFile()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var source = Path.Combine(folder, "first");
+        var target = Path.Combine(folder, "second");
+        File.WriteAllText(source, "first");
+        File.WriteAllText(target, "second");
+        Assert.Throws<IOException>(() => Paths.MoveNoReplace(source, target));
+        Assert.Equal("first", File.ReadAllText(source));
+        Assert.Equal("second", File.ReadAllText(target));
     }
 
     private string MakeZip(string entry)

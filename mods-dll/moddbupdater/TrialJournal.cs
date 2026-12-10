@@ -55,11 +55,11 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
             TrialPhase.Accepted or TrialPhase.Cancelled or TrialPhase.Restored))
             throw new InvalidOperationException("Finish the pending trial before starting another.");
 
-        if (previous is not null)
-            SaveTo(previous, Path.Combine(TrialDirectory(previous.Id), "history.json"));
         Expect(Staged(trial), trial.CandidateHash);
         Expect(trial.OriginalPath, trial.OriginalHash);
         ExpectAbsent(trial.CandidatePath);
+        if (previous is not null && Directory.Exists(TrialDirectory(previous.Id)))
+            SaveTo(previous, Path.Combine(TrialDirectory(previous.Id), "history.json"));
         Save(trial);
     }
 
@@ -67,22 +67,25 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
     {
         var pending = trial with { Phase = phase, Boot = boot };
         Save(pending);
-        return Reconcile(pending);
+        return Reconcile(pending, boot);
     }
 
-    internal Trial Reconcile(Trial trial)
+    internal Trial Reconcile(Trial trial, Guid boot)
     {
         Validate(trial);
         switch (trial.Phase)
         {
             case TrialPhase.Arming:
                 Expect(trial.OriginalPath, trial.OriginalHash);
+                var candidateWasStaged = Paths.Exists(Staged(trial));
                 MoveOnce(Staged(trial), trial.CandidatePath, trial.CandidateHash);
-                return Record(trial, TrialPhase.Armed);
+                return Record(candidateWasStaged ? trial with { Boot = boot } : trial, TrialPhase.Armed);
             case TrialPhase.Cancelling:
                 Expect(trial.OriginalPath, trial.OriginalHash);
+                var withdrewDuringThisBoot = Paths.Exists(trial.CandidatePath);
                 MoveOnce(trial.CandidatePath, Staged(trial), trial.CandidateHash);
-                return Record(trial, TrialPhase.Cancelled);
+                if (trial.Boot == boot) return Record(trial, TrialPhase.Cancelled);
+                return Record(withdrewDuringThisBoot ? trial with { Boot = boot } : trial, TrialPhase.RollbackAwaitingRestart);
             case TrialPhase.Accepting:
                 Expect(trial.CandidatePath, trial.CandidateHash);
                 MoveOnce(trial.OriginalPath, Archived(trial), trial.OriginalHash);
@@ -96,9 +99,10 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
                 }
                 else
                     Expect(trial.OriginalPath, trial.OriginalHash);
+                var changedDuringThisBoot = hasArchive || Paths.Exists(trial.CandidatePath);
                 MoveOnce(trial.CandidatePath, Staged(trial), trial.CandidateHash);
                 if (hasArchive) MoveOnce(Archived(trial), trial.OriginalPath, trial.OriginalHash);
-                return Record(trial, TrialPhase.RollbackAwaitingRestart);
+                return Record(changedDuringThisBoot ? trial with { Boot = boot } : trial, TrialPhase.RollbackAwaitingRestart);
             default:
                 return trial;
         }

@@ -5,10 +5,10 @@ using ProperVersion;
 namespace ModDbUpdater;
 
 internal sealed record Installed(string Id, string Name, string Version, string Side, string Path,
-    Dictionary<string, string> Dependencies, bool Ready);
+    KeyValuePair<string, string>[] Dependencies, bool Ready);
 
 internal sealed record Inventory(Installed[] Mods, string[] Roots, string[] Disabled, string[] Pins,
-    string DataPath, string Game, bool Ready)
+    string DataPath, string Game, bool Ready, int SkippedEntries)
 {
     internal Installed? Find(string id) => Mods.SingleOrDefault(mod => mod.Id == id);
     internal bool InRoots(string path) => Roots.Any(root =>
@@ -16,7 +16,8 @@ internal sealed record Inventory(Installed[] Mods, string[] Roots, string[] Disa
             StringComparison.Ordinal));
 }
 
-internal sealed record UpdaterResult(string Text, string[]? Actions = null, int ReleaseId = 0, Guid TrialId = default);
+internal sealed record UpdaterResult(string Text, string[]? Actions = null, int ReleaseId = 0,
+    Guid TrialId = default, InstalledModEntry[]? InstalledMods = null);
 
 internal sealed class UpdaterService : IDisposable
 {
@@ -45,9 +46,16 @@ internal sealed class UpdaterService : IDisposable
             {
                 var items = inventory.Mods.Where(item => item.Id is not ("game" or "survival" or "creative" or ModId))
                     .OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
-                    .Select(item => $"{item.Name} [{item.Id}] {item.Version}"
-                        + (inventory.Pins.Contains(item.Id) ? " (pinned)" : ""));
-                return new UpdaterResult(string.Join('\n', items));
+                    .Select(item => new InstalledModEntry
+                    {
+                        Id = item.Id,
+                        Label = $"{item.Name} [{item.Id}] {item.Version}"
+                            + (inventory.Pins.Contains(item.Id) ? " (pinned)" : "")
+                    }).ToArray();
+                var summary = string.Join('\n', items.Select(item => item.Label));
+                if (inventory.SkippedEntries > 0)
+                    summary += $"\n{inventory.SkippedEntries} loader entries had incomplete metadata. Check the server log.";
+                return new UpdaterResult(summary, InstalledMods: items);
             }
             if (action == "review")
             {
@@ -106,7 +114,7 @@ internal sealed class UpdaterService : IDisposable
             if (action == "observe")
             {
                 if (!OperatingSystem.IsLinux()) return Status(inventory, journal, trial);
-                trial = journal.Reconcile(trial);
+                trial = journal.Reconcile(trial, boot);
                 if (trial.Phase is TrialPhase.Armed or TrialPhase.Accepted or TrialPhase.RollbackAwaitingRestart
                     && trial.Boot != boot && Matches(inventory, trial.ModId, trial.OriginalVersion, trial.OriginalPath)
                     && !Paths.Exists(trial.CandidatePath) && journal.OriginalRestored(trial))
@@ -141,7 +149,7 @@ internal sealed class UpdaterService : IDisposable
                 trial = journal.Transition(trial, TrialPhase.RollingBack, boot);
             else if (action == "resume" && trial.Phase is TrialPhase.Arming or TrialPhase.Cancelling
                 or TrialPhase.Accepting or TrialPhase.RollingBack)
-                trial = journal.Reconcile(trial);
+                trial = journal.Reconcile(trial, boot);
             else
                 return new("That action is unavailable in the current trial state.");
             return Status(inventory, journal, trial);
@@ -257,12 +265,10 @@ internal sealed class UpdaterService : IDisposable
             if (dependency == local.Id || !Satisfies(dependency == "game" ? inventory.Game : inventory.Find(dependency)?.Version, requirement))
                 throw new InvalidOperationException($"Candidate requires {dependency} {requirement}. Resolve the dependency before arming.");
         }
-        foreach (var dependent in inventory.Mods)
-        {
-            if (dependent.Id != local.Id && dependent.Dependencies.TryGetValue(local.Id, out var requirement)
-                && !Satisfies(version, requirement))
-                throw new InvalidOperationException($"{dependent.Name} requires {local.Id} {requirement}.");
-        }
+        foreach (var dependent in inventory.Mods.Where(mod => mod.Id != local.Id))
+            foreach (var (id, requirement) in dependent.Dependencies)
+                if (id == local.Id && !Satisfies(version, requirement))
+                    throw new InvalidOperationException($"{dependent.Name} requires {local.Id} {requirement}.");
     }
 
     internal static bool Satisfies(string? installed, string requirement) => installed is not null

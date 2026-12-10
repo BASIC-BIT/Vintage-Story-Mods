@@ -120,6 +120,30 @@ jobs:
             sys.exit(1)
         PY
 
+  moddbupdater-linux:
+    name: Test ModDB updater on Linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: 10.0.x
+    - name: Install the pinned game assemblies
+      env:
+        VS_LINUX_SERVER_SHA256: a7d4a520604590a96de812ee6c6baf4404d43d86cf1ec4fbac1b3a580b52c847
+      run: |
+        archive="$RUNNER_TEMP/vs-server-linux.tar.gz"
+        curl --fail --silent --show-error --location --retry 3 \
+          "https://cdn.vintagestory.at/gamefiles/stable/vs_server_linux-x64_$VS_VERSION.tar.gz" --output "$archive"
+        echo "$VS_LINUX_SERVER_SHA256  $archive" | sha256sum --check
+        vs_path="$RUNNER_TEMP/vs-server-linux"
+        mkdir -p "$vs_path"
+        tar --extract --gzip --file "$archive" --directory "$vs_path"
+        echo "VINTAGE_STORY=$vs_path" >> "$GITHUB_ENV"
+    - run: dotnet test mods-dll/moddbupdater.Tests/moddbupdater.Tests.csproj -c Release --nologo
+
   build:
     needs: validate-architecture
     if: ${{ always() }}

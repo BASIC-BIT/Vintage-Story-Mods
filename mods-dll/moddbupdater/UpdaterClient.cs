@@ -92,7 +92,7 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
     };
 
     private UpdateResponse result = new();
-    private string[] installed = [];
+    private InstalledModEntry[] installed = [];
     private string selected = "";
     private int page;
     private GuiDialogConfirm? confirmation;
@@ -120,9 +120,9 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
         result = packet;
         if (packet.Action == "installed")
         {
-            installed = packet.Text.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            if (!installed.Select(GetId).Contains(selected))
-                selected = installed.Length == 0 ? "" : GetId(installed[0]);
+            installed = packet.InstalledMods ?? [];
+            if (!installed.Any(item => item.Id == selected))
+                selected = installed.FirstOrDefault()?.Id ?? "";
         }
         Busy = false;
         page = 0;
@@ -145,13 +145,14 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
         SingleComposer = capi.Gui.CreateCompo("moddbupdater-dialog", ElementStdBounds.AutosizedMainDialog)
             .AddShadedDialogBG(background).AddDialogTitleBar("Server Mods", () => TryClose())
             .BeginChildElements(background)
-            .AddSmallButton("Installed", () => Send("installed"), ElementBounds.Fixed(0, 0, 110, 30))
-            .AddSmallButton("Pending trial", () => Send("status"), ElementBounds.Fixed(120, 0, 120, 30));
+            .AddSmallButton("Installed", () => Send("installed"), ElementBounds.Fixed(0, 18, 110, 30))
+            .AddSmallButton("Pending trial", () => Send("status"), ElementBounds.Fixed(120, 18, 120, 30));
 
         if (installed.Length > 0)
         {
-            var ids = installed.Select(GetId).ToArray();
-            SingleComposer.AddDropDown(ids, installed, Array.IndexOf(ids, selected), (id, _) => selected = id,
+            var ids = installed.Select(item => item.Id).ToArray();
+            SingleComposer.AddDropDown(ids, installed.Select(item => item.Label).ToArray(), Array.IndexOf(ids, selected),
+                    (id, _) => selected = id,
                     ElementBounds.Fixed(0, 52, 455, 34))
                 .AddSmallButton("Review release", () => Send("review"), ElementBounds.Fixed(470, 52, 166, 34));
         }
@@ -212,13 +213,6 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
         page += step;
         capi.Event.EnqueueMainThreadTask(Compose, "moddbupdater-page");
         return true;
-    }
-
-    private static string GetId(string row)
-    {
-        var end = row.LastIndexOf(']');
-        var start = end < 0 ? -1 : row.LastIndexOf('[', end);
-        return start < 0 ? "" : row[(start + 1)..end];
     }
 
     private static string[] Paginate(string text)
