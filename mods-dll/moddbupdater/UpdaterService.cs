@@ -229,7 +229,8 @@ internal sealed partial class UpdaterService : IDisposable
             if (trial.Id != trialId) return new("The pending trial changed. Refresh and try again.");
             if (action == "recheck")
             {
-                await Recheck(inventory, journal, trial, cancel);
+                await RecheckRelease(inventory, trial, cancel);
+                CheckTrialFiles(inventory, journal, trial);
                 return Status(inventory, journal, trial) with { Text = "Candidate revalidated.\n" + Status(inventory, journal, trial).Text };
             }
             if (action == "close-recovery" && trial.Phase == TrialPhase.RollbackAwaitingRestart
@@ -250,8 +251,9 @@ internal sealed partial class UpdaterService : IDisposable
                 return new("Moving trial ZIPs requires a supported Linux server.");
             if (action == "arm" && trial.Phase == TrialPhase.Verified)
             {
-                await Recheck(inventory, journal, trial, cancel);
+                await RecheckRelease(inventory, trial, cancel);
                 if (!await mayMutate()) return new("Server control permission is required.");
+                CheckTrialFiles(inventory, journal, trial);
                 VerifyAtomicMove(journal, trial);
                 trial = journal.Transition(trial, TrialPhase.Arming, boot);
                 return Status(inventory, journal, trial);
@@ -284,7 +286,7 @@ internal sealed partial class UpdaterService : IDisposable
             ?? throw new InvalidOperationException("The reviewed release is no longer eligible. Review again.");
     }
 
-    private async Task Recheck(Inventory inventory, TrialJournal journal, Trial trial, CancellationToken cancel)
+    private async Task RecheckRelease(Inventory inventory, Trial trial, CancellationToken cancel)
     {
         if (trial.Phase is not (TrialPhase.Verified or TrialPhase.Armed))
             throw new InvalidOperationException("Revalidation is available before and during an armed trial.");
@@ -292,6 +294,10 @@ internal sealed partial class UpdaterService : IDisposable
         if (release.Version != trial.CandidateVersion || trial.FileId > 0 && trial.FileId != release.FileId)
             throw new InvalidOperationException("ModDB changed the exact approved release or file. Review it again.");
         await modDb.Resolve(trial.ModId, release, cancel);
+    }
+
+    private static void CheckTrialFiles(Inventory inventory, TrialJournal journal, Trial trial)
+    {
         var candidate = trial.Phase == TrialPhase.Verified ? journal.Staged(trial) : trial.CandidatePath;
         TrialJournal.Expect(candidate, trial.CandidateHash);
         journal.ExpectOriginal(trial);

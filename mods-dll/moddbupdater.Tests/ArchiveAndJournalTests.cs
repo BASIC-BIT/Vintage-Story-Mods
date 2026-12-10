@@ -353,6 +353,22 @@ public sealed class ArchiveAndJournalTests : IDisposable
             UpdaterService.CheckPackage(inventory, installed, trial.CandidateVersion, reverse)).Message);
     }
 
+    [Fact]
+    public void NewInstallRejectsAProviderZipThatDiffersFromTheRunningVersion()
+    {
+        var path = MakeZip("assets/probe/content.txt");
+        var provider = new Installed("probe", "Probe", "2.0.0", "server", path, [], true);
+        var inventory = new Inventory([provider], [folder], [], [], folder, "1.22.7", true, 0);
+        var package = new Package("example", "1.0.0", "server", new() { ["probe"] = "2.0.0" });
+        UpdaterService.CheckInstallPackage(inventory, "example", "1.0.0", package);
+
+        var changed = inventory with { Mods = [provider with { Version = "3.0.0" }] };
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            UpdaterService.CheckInstallPackage(changed, "example", "1.0.0", package));
+        Assert.Contains(path, error.Message);
+    }
+
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

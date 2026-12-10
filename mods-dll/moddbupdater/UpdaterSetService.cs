@@ -75,6 +75,7 @@ internal sealed partial class UpdaterService
                 });
             }
 
+            if (!await mayMutate()) return new("Server control permission is required.");
             CheckPlanDiskInventory(inventory);
             foreach (var entry in members)
             {
@@ -86,7 +87,6 @@ internal sealed partial class UpdaterService
                 }
                 TrialJournal.ExpectAbsent(entry.CandidatePath);
             }
-            if (!await mayMutate()) return new("Server control permission is required.");
             Paths.SyncDirectory(work);
             return SetStatus(inventory, journal, journal.Begin(id, members, root, boot));
         }
@@ -217,6 +217,7 @@ internal sealed partial class UpdaterService
                 && inventory.Ready => TrialPhase.RecoveryClosed,
             _ => (TrialPhase?)null
         };
+        if (next == TrialPhase.Arming) CheckPlanDiskInventory(inventory);
         if (next is not null) trial = journal.Transition(trial, next.Value, boot);
         else if (action == "resume" && trial.Phase is TrialPhase.Arming or TrialPhase.Cancelling or TrialPhase.RollingBack)
             trial = journal.Reconcile(trial, boot);

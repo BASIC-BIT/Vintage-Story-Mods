@@ -82,11 +82,21 @@ internal sealed partial class UpdaterService
         return root;
     }
 
-    private static void CheckInstallPackage(Inventory inventory, string id, string version, Package package)
+    internal static void CheckInstallPackage(Inventory inventory, string id, string version, Package package)
     {
         if (package.Side == "client")
             throw new InvalidDataException("Client-only mods cannot be installed on this server.");
         CheckPackage(inventory, new Installed(id, id, version, package.Side, "", [], false), version, package);
+        foreach (var dependency in package.Dependencies.Keys)
+        {
+            if (dependency == "game" || inventory.Find(dependency) is not { } provider
+                || !provider.Path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) continue;
+            Paths.RequireUnlinked(provider.Path);
+            var current = ReadArchiveMetadata(provider.Path);
+            if (current.Id != provider.Id || current.Version != provider.Version || current.Side != provider.Side)
+                throw new InvalidOperationException($"The dependency ZIP changed since startup. Restart or review {provider.Path}.");
+            ScanForDuplicates(inventory, provider.Id, provider.Path, null);
+        }
     }
 
     private static bool OriginalLoaded(Inventory inventory, Trial trial) => trial.IsInstall
