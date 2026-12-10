@@ -1,3 +1,4 @@
+using System.Globalization;
 using Vintagestory.API.Client;
 using Vintagestory.API.Common;
 
@@ -274,7 +275,8 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
         if (selected is null) return restore;
 
         top = AddText(composer, selected.Label, CairoFont.WhiteSmallText().WithColor(Accent), x, top, panelWidth, 57);
-        var lastCheck = selected.CheckedAt.Length > 0 ? $" · Checked {selected.CheckedAt}" : "";
+        var lastCheck = DateTimeOffset.TryParseExact(selected.CheckedAt, "O", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var timestamp) ? $" · Checked {timestamp.ToLocalTime():g}" : "";
         top = AddText(composer, Status(selected) + lastCheck, CairoFont.WhiteDetailText(), x, top, panelWidth, 43);
         if (selected.CheckDetail.Length > 0)
             top = AddText(composer, selected.CheckDetail, CairoFont.WhiteDetailText().WithColor(Muted), x, top, panelWidth, 47);
