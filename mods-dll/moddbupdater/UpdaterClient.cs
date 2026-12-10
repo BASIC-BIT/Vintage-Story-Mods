@@ -97,6 +97,8 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
     private InstalledModEntry[] installed = [];
     private string selected = "";
     private bool trialView;
+    private float installedScroll;
+    private ElementBounds? installedRows;
     private GuiDialogConfirm? confirmation;
 
     public override string ToggleKeyCombinationCode => null!;
@@ -108,6 +110,8 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
         installed = [];
         selected = "";
         trialView = false;
+        installedScroll = 0;
+        installedRows = null;
         Busy = false;
     }
 
@@ -123,9 +127,12 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
         if (packet.Action == "installed")
         {
             trialView = false;
-            installed = packet.InstalledMods ?? [];
+            installed = (packet.InstalledMods ?? []).DistinctBy(item => item.Id).ToArray();
             if (!installed.Any(item => item.Id == selected))
+            {
                 selected = installed.FirstOrDefault()?.Id ?? "";
+                installedScroll = 0;
+            }
         }
         else if (packet.Action == "status" || !string.IsNullOrEmpty(packet.TrialId))
         {
@@ -148,7 +155,10 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
         if (!IsOpened()) return;
 
         SingleComposer?.Dispose();
-        var width = Math.Clamp(capi.Render.FrameWidth / GuiElement.scaled(1d) - 56, 460, 620);
+        var showInstalled = !trialView && installed.Length > 0;
+        var viewHeight = capi.Render.FrameHeight / GuiElement.scaled(1d);
+        var width = Math.Clamp(capi.Render.FrameWidth / GuiElement.scaled(1d) - 56, 460, showInstalled ? 780 : 620);
+        installedRows = null;
         var body = ElementStdBounds.DialogBackground().WithFixedPadding(GuiStyle.ElementToDialogPadding);
         var composer = capi.Gui.CreateCompo("moddbupdater-dialog", ElementStdBounds.AutosizedMainDialog)
             .AddShadedDialogBG(body).AddDialogTitleBar("Server Mods", () => TryClose())
@@ -172,36 +182,39 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
                 ElementBounds.Fixed(width - 98, 26, 98, 32));
         }
 
-        var top = 70d;
-        if (!trialView && installed.Length > 0)
+        const double topOfPanel = 70;
+        var top = topOfPanel;
+        var x = 0d;
+        var panelWidth = width;
+        var listHeight = 0d;
+        Action? restoreInstalledScroll = null;
+        if (showInstalled)
         {
-            var ids = installed.Select(item => item.Id).ToArray();
-            composer.AddDropDown(ids, installed.Select(item => item.Label).ToArray(), Array.IndexOf(ids, selected),
-                    SelectMod, ElementBounds.Fixed(0, top, width - 156, 34), "mod-picker")
-                .AddSmallButton("Check for update", () => Send("review"),
-                    ElementBounds.Fixed(width - 144, top, 144, 34), key: "check");
-            composer.GetDropDown("mod-picker").Enabled = !Busy;
-            composer.GetButton("check").Enabled = !Busy;
-            top += 48;
+            var listWidth = Math.Clamp(width * .32, 146, 248);
+            var maximumHeight = Math.Clamp(viewHeight - 185, 184, 310);
+            listHeight = Math.Clamp(installed.Length * 36d + 16, 184, maximumHeight);
+            restoreInstalledScroll = AddInstalledList(composer, listWidth, topOfPanel, listHeight);
+            x = listWidth + 16;
+            panelWidth = width - x;
         }
 
         var presentation = result.Presentation ?? Summary();
         var mainFont = CairoFont.WhiteSmallText();
         var headingFont = CairoFont.WhiteMediumText().WithFontSize(21).WithColor(Accent);
-        var textWidth = width - 32;
+        var textWidth = panelWidth - 32;
         var headingHeight = Measure(headingFont, presentation.Heading, textWidth);
         var contextHeight = string.IsNullOrEmpty(presentation.Context) ? 0
             : Measure(mainFont, presentation.Context, textWidth) + 4;
         var summaryHeight = Measure(mainFont, presentation.Summary, textWidth);
         var cardHeight = 26 + headingHeight + contextHeight + summaryHeight;
-        composer.AddInset(ElementBounds.Fixed(0, top, width, cardHeight), 2)
-            .AddStaticText(presentation.Heading, headingFont, ElementBounds.Fixed(16, top + 12, textWidth, headingHeight));
+        composer.AddInset(ElementBounds.Fixed(x, top, panelWidth, cardHeight), 2)
+            .AddStaticText(presentation.Heading, headingFont, ElementBounds.Fixed(x + 16, top + 12, textWidth, headingHeight));
         var textTop = top + 14 + headingHeight;
         if (contextHeight > 0)
             composer.AddStaticText(presentation.Context, CairoFont.WhiteSmallText().WithColor(Muted),
-                ElementBounds.Fixed(16, textTop, textWidth, contextHeight));
+                ElementBounds.Fixed(x + 16, textTop, textWidth, contextHeight));
         composer.AddStaticText(presentation.Summary, mainFont,
-            ElementBounds.Fixed(16, textTop + contextHeight, textWidth, summaryHeight));
+            ElementBounds.Fixed(x + 16, textTop + contextHeight, textWidth, summaryHeight));
 
         top += cardHeight + 14;
         var details = presentation.Details;
@@ -210,10 +223,10 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
         if (!string.IsNullOrWhiteSpace(details))
         {
             composer.AddStaticText(presentation.DetailsLabel, CairoFont.WhiteSmallText().WithColor(Accent),
-                ElementBounds.Fixed(2, top, textWidth, 24));
+                ElementBounds.Fixed(x + 2, top, textWidth, 24));
             top += 26;
             var detailsFont = CairoFont.WhiteSmallText().WithLineHeightMultiplier(1.16);
-            var detailsWidth = width - 54;
+            var detailsWidth = panelWidth - 54;
             var textDraw = new TextDrawUtil();
             details = string.Join('\n', details.Split('\n').SelectMany(line =>
                 line.StartsWith('/') || line.Contains(":\\", StringComparison.Ordinal)
@@ -221,23 +234,19 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
                         .Select(wrapped => wrapped.Text)
                     : [line]));
             var measuredHeight = Measure(detailsFont, details, detailsWidth);
-            var available = capi.Render.FrameHeight / GuiElement.scaled(1d) - top - 90;
+            var available = viewHeight - top - 90;
             detailsHeight = Math.Min(measuredHeight, Math.Clamp(available, 74, 185));
-            composer.AddInset(ElementBounds.Fixed(0, top, width, detailsHeight + 20), 2);
+            composer.AddInset(ElementBounds.Fixed(x, top, panelWidth, detailsHeight + 20), 2);
 
-            var clip = ElementBounds.Fixed(12, top + 10, width - 42, detailsHeight);
+            var clip = ElementBounds.Fixed(x + 12, top + 10, panelWidth - 42, detailsHeight);
             detailsText = new GuiElementRichtext(capi, [new RichTextComponent(capi, details, detailsFont)],
-                ElementBounds.Fixed(0, 0, width - 54, measuredHeight));
+                ElementBounds.Fixed(0, 0, detailsWidth, measuredHeight));
             var scrolledBounds = detailsText.Bounds;
             composer.BeginClip(clip).AddInteractiveElement(detailsText, "details").EndClip();
             if (measuredHeight > detailsHeight)
             {
-                composer.AddVerticalScrollbar(offset =>
-                {
-                    scrolledBounds.fixedY = -offset;
-                    scrolledBounds.MarkDirtyRecursive();
-                    scrolledBounds.CalcWorldBounds();
-                }, ElementBounds.Fixed(width - 25, top + 10, 13, detailsHeight), "details-scroll");
+                composer.AddInteractiveElement(new PanelScrollbar(capi, offset => Scroll(scrolledBounds, offset),
+                    ElementBounds.Fixed(width - 25, top + 10, 13, detailsHeight), clip), "details-scroll");
             }
             top += detailsHeight + 34;
         }
@@ -249,7 +258,7 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
             {
                 var secondary = actions[index];
                 composer.AddSmallButton(Labels[secondary], () => Confirm(secondary),
-                    ElementBounds.Fixed((index - 1) * 137, top, 129, 34), key: secondary);
+                    ElementBounds.Fixed(x + (index - 1) * 137, top, 129, 34), key: secondary);
                 composer.GetButton(secondary).Enabled = !Busy;
             }
             var primary = actions[0];
@@ -258,33 +267,144 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
             composer.GetButton(primary).Enabled = !Busy;
         }
 
+        if (showInstalled)
+        {
+            var hasReview = actions.Contains("download");
+            var checkBounds = hasReview
+                ? ElementBounds.Fixed(x, top, 106, 34)
+                : ElementBounds.Fixed(width - 149, Math.Max(top, topOfPanel + listHeight - 34), 149, 34);
+            composer.AddSmallButton(hasReview ? "Check again" : "Check for update", () => Send("review"), checkBounds, key: "check");
+            composer.GetButton("check").Enabled = !Busy;
+        }
+
         SingleComposer = composer.EndChildElements().Compose(focusFirstElement: false);
+        restoreInstalledScroll?.Invoke();
         SingleComposer.GetHorizontalTabs("sections").SetValue(trialView ? 1 : 0, false);
         if (detailsText is not null && SingleComposer.GetScrollbar("details-scroll") is { } scrollbar)
             scrollbar.SetHeights((float)detailsHeight, (float)detailsText.Bounds.fixedHeight);
     }
 
+    private Action? AddInstalledList(GuiComposer composer, double width, double top, double height)
+    {
+        const int rowHeight = 36;
+        var contentHeight = installed.Length * (double)rowHeight;
+        var viewportHeight = height - 16;
+        var canScroll = contentHeight > viewportHeight;
+        var rowWidth = width - (canScroll ? 35 : 16);
+        var clip = ElementBounds.Fixed(8, top + 8, rowWidth, viewportHeight);
+        var rows = ElementBounds.Fixed(0, 0, rowWidth, contentHeight);
+        installedRows = rows;
+        composer.AddInset(ElementBounds.Fixed(0, top, width, height), 2)
+            .BeginClip(clip).BeginChildElements(rows);
+
+        var y = 0d;
+        var textDraw = new TextDrawUtil();
+        foreach (var entry in installed)
+        {
+            var label = entry.Label.ReplaceLineEndings(" ");
+            var isSelected = entry.Id == selected;
+            var font = CairoFont.WhiteSmallText().WithFontSize(14).WithOrientation(EnumTextOrientation.Left);
+            if (isSelected) font.WithColor(Accent);
+            var lines = textDraw.Lineize(font, label, GuiElement.scaled(rowWidth - 18), EnumLinebreakBehavior.AfterCharacter);
+            if (lines.Length > 1) label = lines[0].Text.TrimEnd() + "…";
+            var button = new GuiElementTextButton(capi, " " + label, font,
+                font.Clone().WithColor(GuiStyle.ActiveButtonTextColor), () => SelectMod(entry.Id),
+                ElementBounds.Fixed(0, y, rowWidth, rowHeight - 4), EnumButtonStyle.Small);
+            button.SetOrientation(EnumTextOrientation.Left);
+            button.SetActive(isSelected);
+            button.Enabled = !Busy;
+            composer.AddInteractiveElement(button, "mod-" + entry.Id);
+            y += rowHeight;
+        }
+        composer.EndChildElements().EndClip();
+
+        if (!canScroll)
+        {
+            installedScroll = 0;
+            return null;
+        }
+
+        var scrollbar = new PanelScrollbar(capi, offset =>
+        {
+            installedScroll = offset;
+            Scroll(rows, offset);
+        }, ElementBounds.Fixed(width - 21, top + 8, 13, viewportHeight), clip);
+        composer.AddInteractiveElement(scrollbar, "installed-scroll");
+        var previous = Math.Clamp(installedScroll, 0, (float)(contentHeight - viewportHeight));
+        return () =>
+        {
+            scrollbar.SetHeights((float)viewportHeight, (float)contentHeight);
+            scrollbar.CurrentYPosition = previous;
+            scrollbar.TriggerChanged();
+        };
+    }
+
+    public override void OnKeyDown(KeyEvent args)
+    {
+        base.OnKeyDown(args);
+        if (installedRows is null || SingleComposer?.CurrentTabIndexElement?.Bounds is not { } focused
+            || focused.ParentBounds != installedRows || SingleComposer.GetScrollbar("installed-scroll") is not { } scrollbar)
+            return;
+
+        var windowHeight = scrollbar.Bounds.fixedHeight;
+        var top = focused.fixedY;
+        var bottom = top + focused.fixedHeight;
+        if (top >= installedScroll && bottom <= installedScroll + windowHeight) return;
+        scrollbar.CurrentYPosition = (float)(top < installedScroll ? top : bottom - windowHeight);
+        scrollbar.TriggerChanged();
+    }
+
+    private static void Scroll(ElementBounds bounds, float offset)
+    {
+        bounds.fixedY = -offset;
+        bounds.MarkDirtyRecursive();
+        bounds.CalcWorldBounds();
+    }
+
+    private sealed class PanelScrollbar(ICoreClientAPI api, Action<float> scroll, ElementBounds track, ElementBounds viewport)
+        : GuiElementScrollbar(api, scroll, track)
+    {
+        public override void OnMouseWheel(ICoreClientAPI api, MouseWheelEventArgs args)
+        {
+            if (viewport.PointInside(api.Input.MouseX, api.Input.MouseY) || IsPositionInside(api.Input.MouseX, api.Input.MouseY))
+                base.OnMouseWheel(api, args);
+        }
+    }
+
     private UpdatePresentation Summary()
     {
+        var mod = installed.FirstOrDefault(entry => entry.Id == selected);
         if (result.Action == "installed")
-            return installed.Length == 0
+            return mod is null
                 ? new() { Heading = "No installed mods to review", Summary = result.Text.Trim() }
-                : new() { Heading = "Check an installed mod", Summary = "Choose a mod to look for a stable release that supports this server’s game version." };
+                : new() { Heading = "Installed mod", Context = mod.Label, Summary = "Check ModDB for a stable release for this game version." };
         if (trialView && result.Text == "No pending update.")
             return new() { Heading = "No update trial", Summary = "A verified download will appear here." };
-        return new() { Heading = trialView ? "Update trial" : "Release check", Summary = result.Text };
+        return new()
+        {
+            Heading = trialView ? "Update trial" : "Release check",
+            Context = trialView ? "" : mod?.Label ?? "",
+            Summary = result.Text
+        };
     }
 
     private static double Measure(CairoFont font, string text, double width) =>
         string.IsNullOrEmpty(text) ? 0 : Math.Ceiling(new TextDrawUtil().GetMultilineTextHeight(
             font, text, GuiElement.scaled(width), EnumLinebreakBehavior.AfterWord) / GuiElement.scaled(1d)) + 3;
 
-    private void SelectMod(string id, bool selectedNow)
+    private bool SelectMod(string id)
     {
-        if (!selectedNow || Busy || id == selected) return;
+        if (Busy) return false;
+        if (id == selected) return true;
         selected = id;
         result = new() { Action = "installed" };
-        capi.Event.EnqueueMainThreadTask(Compose, "moddbupdater-selection");
+        capi.Event.EnqueueMainThreadTask(() =>
+        {
+            Compose();
+            if (SingleComposer?.GetButton("mod-" + selected) is { } row)
+                SingleComposer.FocusElement(row.TabIndex);
+        }, "moddbupdater-selection");
+        return true;
     }
 
     private bool Send(string action)
