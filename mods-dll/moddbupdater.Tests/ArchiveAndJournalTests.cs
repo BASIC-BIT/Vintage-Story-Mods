@@ -179,6 +179,89 @@ public sealed class ArchiveAndJournalTests : IDisposable
         Assert.Equal("second", File.ReadAllText(target));
     }
 
+    [Fact]
+    public void TrialStatusUsesTheOnlyRunningCopyAndWithholdsAcceptanceOnAmbiguity()
+    {
+        var (journal, trial) = MakeTrial();
+        trial = trial with { Phase = TrialPhase.Armed };
+        var old = InstalledCopy(trial, trial.OriginalVersion, trial.OriginalPath, false);
+        var updated = InstalledCopy(trial, trial.CandidateVersion, trial.CandidatePath, true);
+        var inventory = RuntimeInventory(trial, [old, updated]);
+        using var updater = new UpdaterService();
+
+        var confirmed = updater.Status(inventory, journal, trial);
+        Assert.Contains("expected ZIP loaded", confirmed.Text);
+        Assert.Contains("accept", confirmed.Actions!);
+
+        var ambiguous = updater.Status(inventory with { Mods = [old with { Ready = true }, updated] }, journal, trial);
+        Assert.Contains("did not confirm", ambiguous.Text);
+        Assert.Contains(trial.CandidatePath, ambiguous.Text);
+        Assert.DoesNotContain("accept", ambiguous.Actions!);
+    }
+
+    [Fact]
+    public async Task VerifiedDownloadCanBeDiscardedWithoutAnAtomicMove()
+    {
+        var (journal, trial) = MakeTrial();
+        journal.Begin(trial);
+        var inventory = RuntimeInventory(trial, []);
+        using var updater = new UpdaterService();
+        var result = await updater.Execute(inventory, "discard", "", 0, trial.Id, () => Task.FromResult(true));
+        Assert.Contains("Trial withdrawn", result.Text);
+        Assert.Equal(TrialPhase.Cancelled, journal.Read()!.Phase);
+        Assert.True(File.Exists(journal.Staged(trial)));
+    }
+
+    [Fact]
+    public async Task LinuxCanReadRecoveryStatusThroughLinkedDataParent()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var (journal, trial) = MakeTrial();
+        journal.Begin(trial);
+        var real = Directory.CreateDirectory(Path.Combine(folder, "real")).FullName;
+        var alias = Path.Combine(folder, "alias");
+        Directory.Move(Path.Combine(folder, "ModConfig"), Path.Combine(real, "ModConfig"));
+        Directory.CreateSymbolicLink(alias, real);
+
+        var inventory = RuntimeInventory(trial, []) with { DataPath = alias };
+        using var updater = new UpdaterService();
+        var info = await updater.Execute(inventory, "status", "", 0, trial.Id, () => Task.FromResult(true));
+        Assert.Contains(trial.CandidatePath, info.Text);
+        await Assert.ThrowsAsync<IOException>(() =>
+            updater.Execute(inventory, "discard", "", 0, trial.Id, () => Task.FromResult(true)));
+    }
+
+    [Fact]
+    public void UnreadableArchiveErrorNamesTheOffendingPath()
+    {
+        var path = Path.Combine(folder, "unrelated-backup.zip");
+        File.WriteAllText(path, "invalid ZIP");
+        var error = Assert.Throws<InvalidOperationException>(() => UpdaterService.ReadArchiveMetadata(path));
+        Assert.Contains(path, error.Message);
+    }
+
+    [Fact]
+    public void CandidateMustSatisfyDirectAndReverseDependencies()
+    {
+        var (_, trial) = MakeTrial();
+        var installed = InstalledCopy(trial, trial.OriginalVersion, trial.OriginalPath, true);
+        var dependent = new Installed("consumer", "Consumer", "1.0.0", "server", "",
+            [new(trial.ModId, "3.0.0")], true);
+        var inventory = RuntimeInventory(trial, [installed, dependent]);
+        var direct = new Package(trial.ModId, trial.CandidateVersion, "server", new() { ["absent"] = "1.0.0" });
+        Assert.Contains("Candidate requires absent", Assert.Throws<InvalidOperationException>(() =>
+            UpdaterService.CheckPackage(inventory, installed, trial.CandidateVersion, direct)).Message);
+        var reverse = direct with { Dependencies = new() { ["game"] = "1.22.7" } };
+        Assert.Contains("Consumer requires", Assert.Throws<InvalidOperationException>(() =>
+            UpdaterService.CheckPackage(inventory, installed, trial.CandidateVersion, reverse)).Message);
+    }
+
+    private Inventory RuntimeInventory(Trial trial, Installed[] mods) =>
+        new(mods, [Path.GetDirectoryName(trial.OriginalPath)!], [], [], folder, "1.22.7", true, 0);
+
+    private static Installed InstalledCopy(Trial trial, string version, string path, bool ready) =>
+        new(trial.ModId, "Probe", version, "server", path, [], ready);
+
     private string MakeZip(string entry)
     {
         var name = Path.Combine(folder, "fixture.zip");
@@ -193,7 +276,7 @@ public sealed class ArchiveAndJournalTests : IDisposable
     private (TrialJournal, Trial) MakeTrial()
     {
         var active = Directory.CreateDirectory(Path.Combine(folder, "Mods")).FullName;
-        var store = new TrialJournal(Path.Combine(folder, "trials"),
+        var store = new TrialJournal(Path.Combine(folder, "ModConfig", "moddbupdater"),
             path => path == active || path.StartsWith(active + Path.DirectorySeparatorChar, StringComparison.Ordinal));
         var id = Guid.NewGuid();
         var original = Path.Combine(active, "probe-old.zip");

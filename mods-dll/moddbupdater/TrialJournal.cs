@@ -38,7 +38,7 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
 
     internal Trial? Read()
     {
-        Paths.RequireUnlinked(JournalPath);
+        Paths.RequireUnlinked(JournalPath, directory);
         if (!File.Exists(JournalPath)) return null;
         using var input = File.OpenRead(JournalPath);
         if (input.Length > 32768) throw new IOException("Pending record exceeds the size limit.");
@@ -72,7 +72,10 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
 
     internal Trial Reconcile(Trial trial, Guid boot)
     {
+        if (trial.Phase is not (TrialPhase.Arming or TrialPhase.Cancelling or TrialPhase.Accepting or TrialPhase.RollingBack))
+            return trial;
         Validate(trial);
+        GuardTrialPaths(trial);
         switch (trial.Phase)
         {
             case TrialPhase.Arming:
@@ -126,6 +129,7 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
     private void Save(Trial trial)
     {
         Validate(trial);
+        GuardTrialPaths(trial);
         SaveTo(trial, JournalPath);
     }
 
@@ -159,6 +163,10 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
             || trial.OriginalPath == trial.CandidatePath || inModRoots(directory)
             || inModRoots(Staged(trial)) || inModRoots(Archived(trial)))
             throw new IOException("Pending record has unexpected paths or state. Inspect pending.json.");
+    }
+
+    private void GuardTrialPaths(Trial trial)
+    {
         Paths.RequireUnlinked(trial.OriginalPath);
         Paths.RequireUnlinked(trial.CandidatePath);
         Paths.RequireUnlinked(Staged(trial));
@@ -196,7 +204,7 @@ internal static partial class Paths
     internal static bool Exists(string path) => File.Exists(path) || Directory.Exists(path)
         || new FileInfo(path).LinkTarget is not null;
 
-    internal static void RequireUnlinked(string path)
+    internal static void RequireUnlinked(string path, string? through = null)
     {
         for (var ancestor = Path.GetFullPath(path); ancestor is not null; ancestor = Path.GetDirectoryName(ancestor))
         {
@@ -204,6 +212,7 @@ internal static partial class Paths
                 || (File.Exists(ancestor) || Directory.Exists(ancestor)) &&
                 File.GetAttributes(ancestor).HasFlag(FileAttributes.ReparsePoint))
                 throw new IOException($"Linked paths are ineligible. Check {ancestor}");
+            if (ancestor == through) break;
         }
     }
 

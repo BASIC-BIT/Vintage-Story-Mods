@@ -215,11 +215,16 @@ public sealed class UpdaterSystem : ModSystem
             ?? throw new InvalidOperationException("Unable to read the running game patch.");
         var disabledField = typeof(StartServerArgs).GetField("DisabledMods", BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("The server does not expose its effective disabled mod list.");
-        var disabled = disabledField.GetValue(world.Config.WorldConfig) as IEnumerable<string>;
+        var disabled = disabledField.GetValue(world.Config.WorldConfig) switch
+        {
+            null => Array.Empty<string>(),
+            IEnumerable<string> entries => entries.ToArray(),
+            _ => throw new InvalidOperationException("The server's disabled mod list has an unsupported format.")
+        };
         var roots = loader.ModSearchPaths.Select(path => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         return new Inventory(enabled, roots,
-            disabled?.ToArray() ?? [], options.PinnedMods ?? [],
+            disabled, options.PinnedMods ?? [],
             Path.GetFullPath(GamePaths.DataPath), version, worldTicked, loaded.Length - enabled.Length);
     }
 

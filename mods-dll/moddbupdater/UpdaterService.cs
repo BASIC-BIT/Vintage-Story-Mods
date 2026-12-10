@@ -10,10 +10,16 @@ internal sealed record Installed(string Id, string Name, string Version, string 
 internal sealed record Inventory(Installed[] Mods, string[] Roots, string[] Disabled, string[] Pins,
     string DataPath, string Game, bool Ready, int SkippedEntries)
 {
-    internal Installed? Find(string id) => Mods.SingleOrDefault(mod => mod.Id == id);
+    internal Installed? Find(string id)
+    {
+        var matching = Mods.Where(mod => mod.Id == id).ToArray();
+        if (matching.Length <= 1) return matching.FirstOrDefault();
+        var running = matching.Where(mod => mod.Ready).ToArray();
+        return running.Length == 1 ? running[0] : null;
+    }
     internal bool InRoots(string path) => Roots.Any(root =>
-        path == root || path.StartsWith(Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar,
-            StringComparison.Ordinal));
+        path == root || path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
 }
 
 internal sealed record UpdaterResult(string Text, string[]? Actions = null, int ReleaseId = 0,
@@ -40,8 +46,6 @@ internal sealed class UpdaterService : IDisposable
             if (inventory.InRoots(directory))
                 return new($"The updater state directory is inside a mod search path. Check {directory}");
 
-            var journal = new TrialJournal(directory, inventory.InRoots);
-            var trial = journal.Read();
             if (action == "installed")
             {
                 var items = inventory.Mods.Where(item => item.Id is not ("game" or "survival" or "creative" or ModId))
@@ -59,7 +63,7 @@ internal sealed class UpdaterService : IDisposable
             }
             if (action == "review")
             {
-                var local = inventory.Find(id) ?? throw new InvalidOperationException("That mod is not enabled on the server.");
+                var local = inventory.Find(id) ?? throw new InvalidOperationException("The enabled mod is absent or has an ambiguous loaded source.");
                 var (options, advisory) = await modDb.Releases(id, local.Version, inventory.Game, cancel);
                 var selected = releaseId == 0 ? options.FirstOrDefault() : options.SingleOrDefault(x => x.Id == releaseId);
                 if (selected is null)
@@ -79,11 +83,13 @@ internal sealed class UpdaterService : IDisposable
                 return new($"{summary}\n\nThe updater checks ZIP metadata and dependencies after download.",
                     ["download"], selected.Id);
             }
+            var journal = new TrialJournal(directory, inventory.InRoots);
+            var trial = journal.Read();
             if (action == "download")
             {
                 if (trial is not null && trial.Phase is not (TrialPhase.Accepted or TrialPhase.Cancelled or TrialPhase.Restored))
                     return new("Finish the pending trial before downloading another candidate.");
-                var local = inventory.Find(id) ?? throw new InvalidOperationException("That mod is not enabled on the server.");
+                var local = inventory.Find(id) ?? throw new InvalidOperationException("The enabled mod is absent or has an ambiguous loaded source.");
                 CheckOriginal(inventory, local);
                 var release = await Select(inventory, id, local.Version, releaseId, cancel);
                 var uri = await modDb.Resolve(id, release, cancel);
@@ -127,6 +133,12 @@ internal sealed class UpdaterService : IDisposable
                 await Recheck(inventory, journal, trial, cancel);
                 return Status(inventory, journal, trial) with { Text = "Candidate revalidated.\n" + Status(inventory, journal, trial).Text };
             }
+            if (action == "discard" && trial.Phase == TrialPhase.Verified)
+            {
+                if (!await mayMutate()) return new("Server control permission is required.");
+                trial = journal.Transition(trial, TrialPhase.Cancelled, boot);
+                return Status(inventory, journal, trial);
+            }
             if (!OperatingSystem.IsLinux())
                 return new("Moving trial ZIPs requires a supported Linux server.");
             if (action == "arm" && trial.Phase == TrialPhase.Verified)
@@ -140,8 +152,6 @@ internal sealed class UpdaterService : IDisposable
             if (!await mayMutate()) return new("Server control permission is required.");
             if (action == "cancel" && trial.Phase == TrialPhase.Armed && trial.Boot == boot)
                 trial = journal.Transition(trial, TrialPhase.Cancelling, boot);
-            else if (action == "discard" && trial.Phase == TrialPhase.Verified)
-                trial = journal.Transition(trial, TrialPhase.Cancelled, boot);
             else if (action == "accept" && trial.Phase == TrialPhase.Armed && trial.Boot != boot
                 && Matches(inventory, trial.ModId, trial.CandidateVersion, trial.CandidatePath))
                 trial = journal.Transition(trial, TrialPhase.Accepting, boot);
@@ -239,8 +249,7 @@ internal sealed class UpdaterService : IDisposable
                 }
                 else if (extension == ".zip")
                 {
-                    using var zip = ZipFile.OpenRead(entry);
-                    id = Archive.ReadMetadata(zip).Id;
+                    id = ReadArchiveMetadata(entry).Id;
                 }
                 else
                     throw new InvalidOperationException($"Loose mod ID could not be established: {entry}");
@@ -249,13 +258,26 @@ internal sealed class UpdaterService : IDisposable
             }
         }
         if (!File.Exists(original)) throw new InvalidOperationException("The original ZIP is missing.");
-        using var originalZip = ZipFile.OpenRead(original);
-        var metadataAtOriginal = Archive.ReadMetadata(originalZip);
+        var metadataAtOriginal = ReadArchiveMetadata(original);
         if (metadataAtOriginal.Id != local.Id || metadataAtOriginal.Version != (trial?.OriginalVersion ?? local.Version))
             throw new InvalidOperationException("The original ZIP differs from the loaded version.");
     }
 
-    private static void CheckPackage(Inventory inventory, Installed local, string version, Package candidate)
+    internal static Package ReadArchiveMetadata(string path)
+    {
+        try
+        {
+            using var zip = ZipFile.OpenRead(path);
+            return Archive.ReadMetadata(zip);
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+            or JsonException or ArgumentException or KeyNotFoundException or InvalidOperationException)
+        {
+            throw new InvalidOperationException($"Could not read mod metadata in {path}. {error.Message}", error);
+        }
+    }
+
+    internal static void CheckPackage(Inventory inventory, Installed local, string version, Package candidate)
     {
         if (candidate.Id != local.Id || candidate.Version != version || candidate.Side != local.Side)
             throw new InvalidDataException("ZIP ID, version or side differs from the approved update.");
@@ -275,7 +297,7 @@ internal sealed class UpdaterService : IDisposable
         && (requirement is "" or "*" || SemVer.TryParse(installed, out var provided)
             && SemVer.TryParse(requirement, out var requested) && provided.CompareTo(requested) >= 0);
 
-    private UpdaterResult Status(Inventory inventory, TrialJournal journal, Trial trial)
+    internal UpdaterResult Status(Inventory inventory, TrialJournal journal, Trial trial)
     {
         var title = $"{trial.ModId} {trial.OriginalVersion} → {trial.CandidateVersion}";
         var candidateLoaded = trial.Boot != boot
@@ -295,7 +317,7 @@ internal sealed class UpdaterService : IDisposable
         if (!OperatingSystem.IsLinux() && trial.Phase == TrialPhase.Verified)
         {
             state += " Arming is available on Linux.";
-            actions = ["recheck"];
+            actions = ["recheck", "discard"];
         }
         var recovery = $"\n\nBefore restarting, have a restorable world backup and know how to access host files."
             + $"\nIf the server cannot start, stop it and move the candidate outside all mod roots:"
