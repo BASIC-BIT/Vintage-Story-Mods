@@ -1,0 +1,215 @@
+using System.Text.Json.Nodes;
+using Xunit;
+
+namespace ModDbUpdater.Tests;
+
+public sealed class ModSetJournalTests : IDisposable
+{
+    public static bool IsLinux => OperatingSystem.IsLinux();
+
+    private readonly string folder = Directory.CreateTempSubdirectory("modset-journal-").FullName;
+    private readonly Guid boot = Guid.NewGuid();
+    private string Active => Path.Combine(folder, "Mods");
+    private string State => Path.Combine(folder, "updater");
+    private string[] Roots => [Active];
+    private ModSetJournal Journal => new(State, Roots);
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void DowngradeAndInstallShareATrialAndRestoreThePriorSet()
+    {
+        var trial = Prepare();
+        Assert.Equal(ModSetState.Original, Journal.Inspect(trial));
+        Assert.Throws<InvalidOperationException>(() => Prepare());
+        var original = trial.Members[0];
+        var install = trial.Members[1];
+        var armed = Journal.Transition(Journal.Read()!, TrialPhase.Arming, boot);
+        Assert.Equal(original.CandidateHash, Archive.Hash(original.CandidatePath));
+        Assert.Equal(install.CandidateHash, Archive.Hash(install.CandidatePath));
+        Assert.Throws<InvalidOperationException>(() => Journal.Transition(armed, TrialPhase.Accepted, boot));
+
+        var candidateBoot = Guid.NewGuid();
+        var accepted = Journal.Transition(armed, TrialPhase.Accepted, candidateBoot);
+        Assert.Equal(original.OriginalHash, Archive.Hash(Path.Combine(accepted.Evidence.ReplacementRoot, "existing.zip")));
+        var pending = Journal.Transition(accepted, TrialPhase.RollingBack, candidateBoot);
+
+        Assert.Equal(TrialPhase.RollbackAwaitingRestart, pending.Phase);
+        Assert.Equal(original.OriginalHash, Archive.Hash(original.OriginalPath!));
+        Assert.False(File.Exists(install.CandidatePath));
+        Assert.Throws<InvalidOperationException>(() => Journal.Transition(pending, TrialPhase.Restored, candidateBoot));
+        var restored = Journal.Transition(pending, TrialPhase.Restored, Guid.NewGuid());
+        Assert.Equal(TrialPhase.Restored, restored.Phase);
+        Assert.Equal(install.CandidateHash, Archive.Hash(Path.Combine(restored.Evidence.ReplacementRoot, "added.zip")));
+    }
+
+    [Theory(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void InterruptedActivationUsesTheBootThatActuallyPublishedTheSet(bool exchangeCompleted)
+    {
+        var trial = Prepare();
+        WriteIntent(TrialPhase.Arming);
+        if (exchangeCompleted) Paths.ExchangeDirectories(Active, trial.Evidence.ReplacementRoot);
+
+        var restarting = Guid.NewGuid();
+        var armed = Journal.Reconcile(Journal.Read()!, restarting);
+
+        Assert.Equal(TrialPhase.Armed, armed.Phase);
+        Assert.Equal(exchangeCompleted ? boot : restarting, armed.Boot);
+        Assert.Equal(ModSetState.Activated, Journal.Inspect(armed));
+    }
+
+    [Theory(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void InterruptedRollbackUsesTheBootThatActuallyRestoredTheSet(bool exchangeCompleted)
+    {
+        var armed = Journal.Transition(Prepare(), TrialPhase.Arming, boot);
+        WriteIntent(TrialPhase.RollingBack);
+        if (exchangeCompleted) Paths.ExchangeDirectories(Active, armed.Evidence.ReplacementRoot);
+
+        var restarting = Guid.NewGuid();
+        var restoredFiles = Journal.Reconcile(Journal.Read()!, restarting);
+
+        Assert.Equal(TrialPhase.RollbackAwaitingRestart, restoredFiles.Phase);
+        Assert.Equal(exchangeCompleted ? boot : restarting, restoredFiles.Boot);
+        Assert.Equal(ModSetState.Original, Journal.Inspect(restoredFiles));
+        Assert.False(File.Exists(armed.Members[1].CandidatePath));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void AnInterruptedCancellationAfterARebootStillNeedsARestart()
+    {
+        var armed = Journal.Transition(Prepare(), TrialPhase.Arming, boot);
+        WriteIntent(TrialPhase.Cancelling);
+
+        var restarting = Guid.NewGuid();
+        var restoredFiles = Journal.Reconcile(Journal.Read()!, restarting);
+
+        Assert.Equal(TrialPhase.RollbackAwaitingRestart, restoredFiles.Phase);
+        Assert.Equal(restarting, restoredFiles.Boot);
+        Assert.Equal(ModSetState.Original, Journal.Inspect(restoredFiles));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void ConflictingRollbackPreservesBothTreesAndLeavesTheIntentForRecovery()
+    {
+        var activated = Journal.Transition(Prepare(), TrialPhase.Arming, boot);
+        WriteIntent(TrialPhase.RollingBack);
+        var saved = Path.Combine(activated.Evidence.ReplacementRoot, "existing.zip");
+        File.WriteAllText(saved, "changed by host operator");
+
+        Assert.Throws<IOException>(() => Journal.Reconcile(Journal.Read()!, Guid.NewGuid()));
+
+        Assert.Equal(TrialPhase.RollingBack, Journal.Read()!.Phase);
+        Assert.Equal("changed by host operator", File.ReadAllText(saved));
+        Assert.Equal("older version", File.ReadAllText(activated.Members[0].CandidatePath));
+        Assert.Equal("fresh install", File.ReadAllText(activated.Members[1].CandidatePath));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void OfflineFileManagerRenamesLeaveTheRecordedTreesReconcilable()
+    {
+        var armed = Journal.Transition(Prepare(), TrialPhase.Arming, boot);
+        var other = armed.Evidence.ReplacementRoot;
+        var temporary = Path.Combine(folder, "offline-recovery-temp");
+        Directory.Move(Active, temporary);
+        Directory.Move(other, Active);
+        Directory.Move(temporary, other);
+
+        var recoveryBoot = Guid.NewGuid();
+        var pending = Journal.Transition(armed, TrialPhase.RollingBack, recoveryBoot);
+
+        Assert.Equal(boot, pending.Boot);
+        Assert.Equal(TrialPhase.Restored, Journal.Transition(pending, TrialPhase.Restored, recoveryBoot).Phase);
+        Assert.Equal("latest version", File.ReadAllText(armed.Members[0].OriginalPath!));
+        Assert.Equal("older version", File.ReadAllText(Path.Combine(other, "existing.zip")));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void ANewTrialRetainsTheAcceptedRecordAndRejectsStaleActions()
+    {
+        var armed = Journal.Transition(Prepare(), TrialPhase.Arming, boot);
+        var accepted = Journal.Transition(armed, TrialPhase.Accepted, Guid.NewGuid());
+        var next = Prepare(hasInstalledDependency: true);
+
+        var history = Path.Combine(Journal.TrialDirectory(accepted.Id), "history.json");
+        Assert.Contains("Accepted", File.ReadAllText(history), StringComparison.Ordinal);
+        Assert.Equal("latest version", File.ReadAllText(Path.Combine(accepted.Evidence.ReplacementRoot, "existing.zip")));
+        Assert.Equal(next.Id, Journal.Read()!.Id);
+        Assert.Throws<IOException>(() => Journal.Transition(accepted, TrialPhase.RollingBack, Guid.NewGuid()));
+        Assert.Equal(ModSetState.Original, Journal.Inspect(next));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void ANewTrialRefusesToOverwriteMismatchedHistory()
+    {
+        var trial = Journal.Transition(Prepare(), TrialPhase.Cancelled, boot);
+        var history = Path.Combine(Journal.TrialDirectory(trial.Id), "history.json");
+        var mismatched = JsonNode.Parse(File.ReadAllText(Journal.JournalPath))!.AsObject();
+        mismatched["Phase"] = nameof(TrialPhase.Restored);
+        File.WriteAllText(history, mismatched.ToJsonString());
+
+        Assert.Throws<IOException>(() => Prepare());
+
+        Assert.Equal(TrialPhase.Cancelled, Journal.Read()!.Phase);
+        Assert.Equal(mismatched.ToJsonString(), File.ReadAllText(history));
+        Assert.Equal(ModSetState.Original, Journal.Inspect(trial));
+    }
+
+    [Fact]
+    public void UnsupportedSchemaFailsClosedAndLeavesTheRecord()
+    {
+        Directory.CreateDirectory(State);
+        const string unsupported = """{"SchemaVersion":42}""";
+        File.WriteAllText(Journal.JournalPath, unsupported);
+
+        Assert.Throws<IOException>(() => Journal.Read());
+
+        Assert.Equal(unsupported, File.ReadAllText(Journal.JournalPath));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void AChangeToAnUninvolvedSearchRootBlocksActivation()
+    {
+        var trial = Prepare();
+        var next = new ModSetJournal(State, [Active, Path.Combine(folder, "OtherMods")]);
+
+        Assert.Throws<IOException>(() => next.Transition(trial, TrialPhase.Arming, boot));
+
+        Assert.Equal(TrialPhase.Verified, Journal.Read()!.Phase);
+        Assert.Equal(ModSetState.Original, Journal.Inspect(trial));
+    }
+
+    private ModSetTrial Prepare(bool hasInstalledDependency = false)
+    {
+        Directory.CreateDirectory(Active);
+        var original = Path.Combine(Active, "existing.zip");
+        if (!File.Exists(original)) File.WriteAllText(original, "latest version");
+        var id = Guid.NewGuid();
+        Directory.CreateDirectory(Journal.TrialDirectory(id));
+
+        var version = hasInstalledDependency ? "3.0.0" : "1.0.0";
+        var staged = Journal.Staged(id, "existing");
+        var dependency = Journal.Staged(id, "added");
+        var added = Path.Combine(Active, "added.zip");
+        File.WriteAllText(staged, hasInstalledDependency ? "later version" : "older version");
+        File.WriteAllText(dependency, "fresh install");
+        var members = new List<ModSetMember>
+        {
+            new("existing", hasInstalledDependency ? "1.0.0" : "2.0.0", original, Archive.Hash(original),
+                version, original, Archive.Hash(staged), 101)
+        };
+        if (!hasInstalledDependency)
+            members.Add(new("added", null, null, null, "1.0.0", added, Archive.Hash(dependency), 102));
+        return Journal.Begin(id, members, Active, boot);
+    }
+
+    private void WriteIntent(TrialPhase phase)
+    {
+        var pending = JsonNode.Parse(File.ReadAllText(Journal.JournalPath))!.AsObject();
+        pending["Phase"] = phase.ToString();
+        File.WriteAllText(Journal.JournalPath, pending.ToJsonString());
+    }
+
+    public void Dispose() => Directory.Delete(folder, recursive: true);
+}

@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace ModDbUpdater;
 
@@ -22,20 +23,22 @@ internal enum TrialPhase
 internal sealed record Trial(
     Guid Id, string ModId, string OriginalVersion, string CandidateVersion, int ReleaseId,
     string OriginalPath, string OriginalHash, string CandidatePath, string CandidateHash,
-    TrialPhase Phase, Guid Boot);
+    TrialPhase Phase, Guid Boot,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool IsInstall = false, int FileId = 0);
 
 internal sealed class TrialJournal(string directory, Func<string, bool> inModRoots)
 {
     private static readonly JsonSerializerOptions Json = new()
     {
         WriteIndented = true,
-        Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() }
+        Converters = { new JsonStringEnumConverter() }
     };
 
     private string JournalPath => Path.Combine(directory, "pending.json");
     internal string TrialDirectory(Guid id) => Path.Combine(directory, id.ToString("N"));
     internal string Staged(Trial trial) => Path.Combine(TrialDirectory(trial.Id), "candidate.zip");
     internal string Archived(Trial trial) => Path.Combine(TrialDirectory(trial.Id), "original.zip");
+    internal static string InstallOriginalPath(string root, Guid id) => Path.Combine(root, $"moddb-absent-{id:N}");
 
     internal Trial? Read()
     {
@@ -61,7 +64,7 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
             throw new InvalidOperationException("Finish the pending trial before starting another.");
 
         Expect(Staged(trial), trial.CandidateHash);
-        Expect(trial.OriginalPath, trial.OriginalHash);
+        ExpectOriginal(trial);
         ExpectAbsent(trial.CandidatePath);
         if (previous is not null && Directory.Exists(TrialDirectory(previous.Id)))
             SaveTo(previous, Path.Combine(TrialDirectory(previous.Id), "history.json"));
@@ -75,6 +78,7 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
         var staged = Staged(trial);
         Expect(staged, trial.CandidateHash);
         ExpectAbsent(trial.CandidatePath);
+        if (trial.IsInstall) ExpectOriginal(trial);
         var cancelled = Transition(trial, TrialPhase.Cancelled, boot);
         File.Delete(staged);
         Paths.SyncDirectory(TrialDirectory(trial.Id));
@@ -97,12 +101,12 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
         switch (trial.Phase)
         {
             case TrialPhase.Arming:
-                Expect(trial.OriginalPath, trial.OriginalHash);
+                ExpectOriginal(trial);
                 var candidateWasStaged = Paths.Exists(Staged(trial));
                 MoveOnce(Staged(trial), trial.CandidatePath, trial.CandidateHash);
                 return Record(candidateWasStaged ? trial with { Boot = boot } : trial, TrialPhase.Armed);
             case TrialPhase.Cancelling:
-                Expect(trial.OriginalPath, trial.OriginalHash);
+                ExpectOriginal(trial);
                 var withdrewDuringThisBoot = Paths.Exists(trial.CandidatePath);
                 EnsureTrialDirectory(trial);
                 MoveOnce(trial.CandidatePath, Staged(trial), trial.CandidateHash);
@@ -110,18 +114,23 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
                 return Record(withdrewDuringThisBoot ? trial with { Boot = boot } : trial, TrialPhase.RollbackAwaitingRestart);
             case TrialPhase.Accepting:
                 Expect(trial.CandidatePath, trial.CandidateHash);
-                EnsureTrialDirectory(trial);
-                MoveOnce(trial.OriginalPath, Archived(trial), trial.OriginalHash);
+                if (trial.IsInstall)
+                    ExpectOriginal(trial);
+                else
+                {
+                    EnsureTrialDirectory(trial);
+                    MoveOnce(trial.OriginalPath, Archived(trial), trial.OriginalHash);
+                }
                 return Record(trial, TrialPhase.Accepted);
             case TrialPhase.RollingBack:
-                var hasArchive = Paths.Exists(Archived(trial));
+                var hasArchive = !trial.IsInstall && Paths.Exists(Archived(trial));
                 if (hasArchive)
                 {
                     ExpectAbsent(trial.OriginalPath);
                     Expect(Archived(trial), trial.OriginalHash);
                 }
                 else
-                    Expect(trial.OriginalPath, trial.OriginalHash);
+                    ExpectOriginal(trial);
                 var changedDuringThisBoot = hasArchive || Paths.Exists(trial.CandidatePath);
                 EnsureTrialDirectory(trial);
                 MoveOnce(trial.CandidatePath, Staged(trial), trial.CandidateHash);
@@ -134,10 +143,23 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
 
     internal bool OriginalRestored(Trial trial)
     {
-        Expect(trial.OriginalPath, trial.OriginalHash);
+        ExpectOriginal(trial);
         ExpectAbsent(trial.CandidatePath);
-        ExpectAbsent(Archived(trial));
+        if (!trial.IsInstall) ExpectAbsent(Archived(trial));
         return true;
+    }
+
+    internal void ExpectOriginal(Trial trial)
+    {
+        if (trial.IsInstall)
+        {
+            Paths.RequireUnlinked(trial.OriginalPath);
+            Paths.RequireUnlinked(Archived(trial));
+            ExpectAbsent(trial.OriginalPath);
+            ExpectAbsent(Archived(trial));
+        }
+        else
+            Expect(trial.OriginalPath, trial.OriginalHash);
     }
 
     private Trial Record(Trial trial, TrialPhase phase)
@@ -189,7 +211,9 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
             || trial.CandidatePath != Path.GetFullPath(trial.CandidatePath)
             || Path.GetDirectoryName(trial.OriginalPath) != Path.GetDirectoryName(trial.CandidatePath)
             || trial.CandidatePath != Path.Combine(Path.GetDirectoryName(trial.OriginalPath)!, $"moddb-trial-{trial.Id:N}.zip")
-            || trial.OriginalPath == trial.CandidatePath)
+            || trial.OriginalPath == trial.CandidatePath
+            || (trial.IsInstall && (trial.OriginalVersion != "" || trial.OriginalHash != ""
+                || trial.OriginalPath != InstallOriginalPath(Path.GetDirectoryName(trial.CandidatePath)!, trial.Id))))
             throw new IOException("Pending record has unexpected paths or state. Inspect pending.json.");
     }
 

@@ -47,6 +47,9 @@ public sealed class ArchiveAndJournalTests : IDisposable
     {
         var (store, trial) = MakeTrial();
         store.Begin(trial);
+        var pending = Path.Combine(Path.GetDirectoryName(store.TrialDirectory(trial.Id))!, "pending.json");
+        Assert.DoesNotContain("IsInstall", File.ReadAllText(pending));
+        Assert.Equal(trial, store.Read());
         File.Move(store.Staged(trial), trial.CandidatePath);
         var armed = store.Transition(trial, TrialPhase.Arming, trial.Boot);
         Assert.Equal(TrialPhase.Armed, armed.Phase);
@@ -63,6 +66,98 @@ public sealed class ArchiveAndJournalTests : IDisposable
         Assert.Equal(TrialPhase.RollbackAwaitingRestart, rollback.Phase);
         Assert.True(store.OriginalRestored(rollback));
         Assert.Equal(rollback, store.Reconcile(store.Read()!, rollback.Boot));
+    }
+
+    [Fact]
+    public void InstallCanBeAcceptedAndResumedBackToAbsence()
+    {
+        var (store, trial) = MakeTrial(isInstall: true);
+        store.Begin(trial);
+        Assert.Equal(trial, store.Read());
+        Assert.True(store.OriginalRestored(trial));
+
+        File.Move(store.Staged(trial), trial.CandidatePath);
+        var acceptingBoot = Guid.NewGuid();
+        var armed = store.Reconcile(trial with { Phase = TrialPhase.Arming }, acceptingBoot);
+        Assert.Equal(TrialPhase.Armed, armed.Phase);
+        Assert.Equal(trial.Boot, armed.Boot);
+        var accepted = store.Transition(armed, TrialPhase.Accepting, acceptingBoot);
+        Assert.Equal(TrialPhase.Accepted, accepted.Phase);
+        Assert.Equal(accepted.CandidateHash, Archive.Hash(accepted.CandidatePath));
+        Assert.False(File.Exists(store.Archived(accepted)));
+
+        File.Move(accepted.CandidatePath, store.Staged(accepted));
+        var restored = store.Reconcile(accepted with { Phase = TrialPhase.RollingBack }, Guid.NewGuid());
+        Assert.Equal(TrialPhase.RollbackAwaitingRestart, restored.Phase);
+        Assert.Equal(acceptingBoot, restored.Boot);
+        Assert.True(store.OriginalRestored(restored));
+        Assert.Equal(restored.CandidateHash, Archive.Hash(store.Staged(restored)));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(restored.CandidatePath)!));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LinuxWithdrawsNewInstallAndLeavesUnmanagedFilesInPlace(bool cancel)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var (store, trial) = MakeTrial(isInstall: true);
+        var unmanagedPath = Path.Combine(Path.GetDirectoryName(trial.CandidatePath)!, "unmanaged.zip");
+        File.WriteAllText(unmanagedPath, "unmanaged");
+        store.Begin(trial);
+
+        var armed = store.Transition(trial, TrialPhase.Arming, trial.Boot);
+        Assert.Equal(TrialPhase.Armed, armed.Phase);
+        var withdrawalBoot = cancel ? trial.Boot : Guid.NewGuid();
+        var withdrawn = store.Transition(armed, cancel ? TrialPhase.Cancelling : TrialPhase.RollingBack, withdrawalBoot);
+        Assert.Equal(cancel ? TrialPhase.Cancelled : TrialPhase.RollbackAwaitingRestart, withdrawn.Phase);
+        Assert.Equal(withdrawalBoot, withdrawn.Boot);
+        Assert.True(store.OriginalRestored(withdrawn));
+        Assert.Equal(trial.CandidateHash, Archive.Hash(store.Staged(withdrawn)));
+        Assert.Equal("unmanaged", File.ReadAllText(unmanagedPath));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void InstallRollbackPreservesAnUnexpectedOriginalSlotOrArchive(bool activeSlot)
+    {
+        var (store, trial) = MakeTrial(isInstall: true);
+        store.Begin(trial);
+        File.Move(store.Staged(trial), trial.CandidatePath);
+        var armed = store.Transition(trial, TrialPhase.Arming, trial.Boot);
+        var unmanagedPath = activeSlot ? trial.OriginalPath : store.Archived(trial);
+        File.WriteAllText(unmanagedPath, "unmanaged");
+        Assert.Throws<IOException>(() => store.Transition(armed, TrialPhase.RollingBack, trial.Boot));
+        Assert.Equal(TrialPhase.RollingBack, store.Read()!.Phase);
+        Assert.Equal("unmanaged", File.ReadAllText(unmanagedPath));
+        Assert.Equal(trial.CandidateHash, Archive.Hash(trial.CandidatePath));
+    }
+
+    [Fact]
+    public void VerifiedInstallCanBeDiscardedWithNoOriginal()
+    {
+        var (store, trial) = MakeTrial(isInstall: true);
+        store.Begin(trial);
+        var discarded = store.DiscardDownload(trial, trial.Boot);
+        Assert.Equal(TrialPhase.Cancelled, discarded.Phase);
+        Assert.True(store.OriginalRestored(discarded));
+        Assert.False(File.Exists(store.Staged(discarded)));
+    }
+
+    [Fact]
+    public void InstallRollbackLeavesAReplacedCandidateInPlace()
+    {
+        var (store, trial) = MakeTrial(isInstall: true);
+        store.Begin(trial);
+        File.Move(store.Staged(trial), trial.CandidatePath);
+        var armed = store.Transition(trial, TrialPhase.Arming, trial.Boot);
+        File.WriteAllText(trial.CandidatePath, "replacement bytes");
+
+        Assert.Throws<IOException>(() => store.Transition(armed, TrialPhase.RollingBack, trial.Boot));
+        Assert.Equal(TrialPhase.RollingBack, store.Read()!.Phase);
+        Assert.Equal("replacement bytes", File.ReadAllText(trial.CandidatePath));
+        Assert.False(File.Exists(store.Staged(trial)));
     }
 
     [Fact]
@@ -206,7 +301,7 @@ public sealed class ArchiveAndJournalTests : IDisposable
         journal.Begin(trial);
         var inventory = RuntimeInventory(trial, []);
         using var updater = new UpdaterService();
-        var result = await updater.Execute(inventory, "discard", "", 0, trial.Id, () => Task.FromResult(true));
+        var result = await updater.Execute(inventory, new UpdateRequest { Action = "discard" }, trial.Id, () => Task.FromResult(true));
         Assert.Contains("Trial withdrawn", result.Text);
         Assert.Equal(TrialPhase.Cancelled, journal.Read()!.Phase);
         Assert.False(File.Exists(journal.Staged(trial)));
@@ -227,10 +322,10 @@ public sealed class ArchiveAndJournalTests : IDisposable
 
         var inventory = RuntimeInventory(trial, []) with { DataPath = alias };
         using var updater = new UpdaterService();
-        var info = await updater.Execute(inventory, "status", "", 0, trial.Id, () => Task.FromResult(true));
+        var info = await updater.Execute(inventory, new UpdateRequest { Action = "status" }, trial.Id, () => Task.FromResult(true));
         Assert.Contains(trial.CandidatePath, info.Text);
         await Assert.ThrowsAsync<IOException>(() =>
-            updater.Execute(inventory, "discard", "", 0, trial.Id, () => Task.FromResult(true)));
+            updater.Execute(inventory, new UpdateRequest { Action = "discard" }, trial.Id, () => Task.FromResult(true)));
     }
 
     [Fact]
@@ -269,7 +364,7 @@ public sealed class ArchiveAndJournalTests : IDisposable
         if (!originalMatches) File.WriteAllText(trial.OriginalPath, "external change");
         using var updater = new UpdaterService();
         var inventory = RuntimeInventory(trial, []);
-        Task<UpdaterResult> Close() => updater.Execute(inventory, "close-recovery", "", 0, trial.Id, () => Task.FromResult(true));
+        Task<UpdaterResult> Close() => updater.Execute(inventory, new UpdateRequest { Action = "close-recovery" }, trial.Id, () => Task.FromResult(true));
 
         if (originalMatches)
         {
@@ -314,8 +409,8 @@ public sealed class ArchiveAndJournalTests : IDisposable
         var inventory = RuntimeInventory(trial, []) with { Roots = [newRoot] };
         using var updater = new UpdaterService();
 
-        var status = await updater.Execute(inventory, "status", "", 0, armed.Id, () => Task.FromResult(true));
-        var rollback = await updater.Execute(inventory, "rollback", "", 0, armed.Id, () => Task.FromResult(true));
+        var status = await updater.Execute(inventory, new UpdateRequest { Action = "status" }, armed.Id, () => Task.FromResult(true));
+        var rollback = await updater.Execute(inventory, new UpdateRequest { Action = "rollback" }, armed.Id, () => Task.FromResult(true));
         Assert.Contains(armed.OriginalPath, status.Text);
         Assert.Contains(armed.CandidatePath, status.Text);
         Assert.Contains(newRoot, status.Text);
@@ -342,19 +437,20 @@ public sealed class ArchiveAndJournalTests : IDisposable
         return name;
     }
 
-    private (TrialJournal, Trial) MakeTrial()
+    private (TrialJournal, Trial) MakeTrial(bool isInstall = false)
     {
         var active = Directory.CreateDirectory(Path.Combine(folder, "Mods")).FullName;
         var store = new TrialJournal(Path.Combine(folder, "ModConfig", "moddbupdater"),
             path => path == active || path.StartsWith(active + Path.DirectorySeparatorChar, StringComparison.Ordinal));
         var id = Guid.NewGuid();
-        var original = Path.Combine(active, "probe-old.zip");
+        var original = isInstall ? TrialJournal.InstallOriginalPath(active, id) : Path.Combine(active, "probe-old.zip");
         var candidate = Path.Combine(active, $"moddb-trial-{id:N}.zip");
         var staged = Path.Combine(Directory.CreateDirectory(store.TrialDirectory(id)).FullName, "candidate.zip");
-        File.WriteAllText(original, "original bytes");
+        if (!isInstall) File.WriteAllText(original, "original bytes");
         File.WriteAllText(staged, "candidate bytes");
-        return (store, new Trial(id, "probe", "1.0.0", "2.0.0", 1, original, Archive.Hash(original),
-            candidate, Archive.Hash(staged), TrialPhase.Verified, Guid.NewGuid()));
+        return (store, new Trial(id, "probe", isInstall ? "" : "1.0.0", "2.0.0", 1, original,
+            isInstall ? "" : Archive.Hash(original), candidate, Archive.Hash(staged), TrialPhase.Verified,
+            Guid.NewGuid(), IsInstall: isInstall));
     }
 
     public void Dispose() => Directory.Delete(folder, recursive: true);

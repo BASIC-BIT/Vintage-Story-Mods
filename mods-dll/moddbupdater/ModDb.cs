@@ -8,7 +8,13 @@ namespace ModDbUpdater;
 internal sealed record Release(int Id, int FileId, string Version, string Tag, string? Changelog);
 internal sealed record ListedRelease(Release Release, string? BlockReason, string[] Tags);
 
-internal sealed class ModDb : IDisposable
+internal sealed record ReleaseCatalog(Release[] Exact, string? Advisory, ListedRelease[] Catalog, Release[] Downgrades)
+{
+    internal void Deconstruct(out Release[] exact, out string? advisory, out ListedRelease[] catalog) =>
+        (exact, advisory, catalog) = (Exact, Advisory, Catalog);
+}
+
+internal sealed partial class ModDb : IDisposable
 {
     private static readonly Uri Site = new("https://mods.vintagestory.at/");
     private const string DownloadHost = "moddbcdn.vintagestory.at";
@@ -35,19 +41,22 @@ internal sealed class ModDb : IDisposable
     internal static bool ValidId(string id) => id.Length is > 0 and <= 80
         && id.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9');
 
-    internal async Task<(Release[] Exact, string? Advisory, ListedRelease[] Catalog)> Releases(
-        string id, string installed, string game, CancellationToken cancel)
+    internal async Task<ReleaseCatalog> Releases(
+        string id, string? installed, string game, CancellationToken cancel)
     {
-        if (!ValidId(id)) return ([], null, []);
+        if (!ValidId(id)) return new([], null, [], []);
         var knownInstalled = Stable(installed, out var current);
         var knownGame = Stable(game, out var gamePatch);
         using var doc = await GetJson(new Uri(Site, $"api/mod/{id}"), cancel);
-        if (doc is null || !Property(doc.RootElement, "mod", JsonValueKind.Object, out var mod)
+        if (doc is null || Integer(doc.RootElement, "statuscode") == 404)
+            return new([], null, [], []);
+        if (!Property(doc.RootElement, "mod", JsonValueKind.Object, out var mod)
             || !Property(mod, "releases", JsonValueKind.Array, out var rows))
-            return ([], null, []);
+            throw new InvalidDataException("ModDB returned an invalid release list.");
 
         var catalog = new Dictionary<int, (ListedRelease Listing, SemVer? Version)>();
         var older = new List<(SemVer Version, string Tag)>();
+        var downgrades = new HashSet<int>();
         foreach (var row in rows.EnumerateArray())
         {
             if (Text(row, "modidstr") != id
@@ -69,8 +78,14 @@ internal sealed class ModDb : IDisposable
             var matchingTag = knownGame && tags.Any(tag => Stable(tag, out var patch) && patch.CompareTo(gamePatch) == 0);
             var retracted = Text(row, "retractionReason") is { Length: > 0 };
             var reason = ReleaseBlockReason(retracted, relative, parsed, stableTarget, matchingTag, tags.Length, fileKey);
+            var isZip = Text(row, "filename")?.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) == true;
+            if (installed is null)
+                reason = ReleaseBlockReason(retracted, 1, parsed, stableTarget, matchingTag, tags.Length,
+                    isZip ? fileKey : 0);
             var release = new Release(releaseKey, fileKey, version, game, PlainText(Text(row, "changelog")));
             if (!catalog.TryAdd(releaseKey, (new ListedRelease(release, reason, tags), parsed))) continue;
+            if (relative < 0 && !retracted && stableTarget && matchingTag && fileKey > 0 && isZip)
+                downgrades.Add(releaseKey);
 
             if (relative <= 0 || relative is null || !stableTarget || !knownGame || matchingTag || retracted || fileKey <= 0)
                 continue;
@@ -81,9 +96,10 @@ internal sealed class ModDb : IDisposable
 
         var sorted = catalog.Values.OrderByDescending(item => item.Version)
             .ThenByDescending(item => item.Listing.Release.Id).Select(item => item.Listing).ToArray();
-        return (sorted.Where(item => item.BlockReason is null).Select(item => item.Release).ToArray(),
+        return new ReleaseCatalog(sorted.Where(item => item.BlockReason is null).Select(item => item.Release).ToArray(),
             older.OrderByDescending(item => item.Version)
-                .Select(item => $"{item.Version} tags {item.Tag}.").FirstOrDefault(), sorted);
+                .Select(item => $"{item.Version} tags {item.Tag}.").FirstOrDefault(), sorted,
+            sorted.Where(item => downgrades.Contains(item.Release.Id)).Select(item => item.Release).ToArray());
     }
 
     private static string? ReleaseBlockReason(bool retracted, int? relative, SemVer? version, bool stable,

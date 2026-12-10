@@ -121,6 +121,144 @@ public sealed class ModDbTests
         Assert.Equal(4, handler.Requests.Count);
     }
 
+    [Fact]
+    public async Task SearchUsesVerifiedFiltersAndPagesTheReturnedRows()
+    {
+        using var handler = new Handler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/gameversions")
+                return Json("""{"statuscode":200,"gameversions":[{"tagid":-281569466515455,"name":"1.22.7"}]}""");
+            var rows = Enumerable.Range(1, 14).Select(i => new
+            {
+                modid = i, assetid = 100 + i, name = $"Probe {i}", modidstrs = new[] { $"probe{i}" },
+                author = "Builder", summary = "Literal <name>", side = "both", tags = new[] { "Utility" }
+            });
+            return Json(JsonSerializer.Serialize(new { statuscode = 200, mods = rows }));
+        });
+        using var client = new ModDb(handler);
+        var cancel = TestContext.Current.CancellationToken;
+
+        var result = await client.Search("probe & more", "1.22.7", [42, 42], CatalogSort.Follows, 1, cancel);
+
+        Assert.Equal(1, result.Page);
+        Assert.Equal(14, result.Total);
+        Assert.Equal(["probe13", "probe14"], result.Mods.Select(mod => mod.Id));
+        Assert.Equal("https://mods.vintagestory.at/show/mod/113", result.Mods[0].PublicUrl);
+        Assert.Equal("Literal <name>", result.Mods[0].Summary);
+        Assert.False(result.HasMore);
+        Assert.False(result.Truncated);
+        Assert.Equal("?limit=241&orderby=follows&orderdirection=desc&text=probe%20%26%20more&gameversion=-281569466515455&tagids%5B%5D=42",
+            handler.Requests[^1].Query);
+    }
+
+    [Fact]
+    public async Task SearchReportsTruncationAndAllVersionsOmitsGameLookup()
+    {
+        var rows = Enumerable.Range(1, 241).Select(i => new
+        {
+            modid = i, assetid = i, name = $"Probe {i}", modidstrs = new[] { $"probe{i}" }
+        });
+        using var handler = new Handler(_ => Json(JsonSerializer.Serialize(new { statuscode = 200, mods = rows })));
+        using var client = new ModDb(handler);
+
+        var result = await client.Search(null, null, [], CatalogSort.Newest, 19,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(240, result.Total);
+        Assert.Equal("probe240", result.Mods[^1].Id);
+        Assert.False(result.HasMore);
+        Assert.True(result.Truncated);
+        Assert.Equal("?limit=241&orderby=asset.created&orderdirection=desc", Assert.Single(handler.Requests).Query);
+    }
+
+    [Fact]
+    public async Task UnknownGameVersionDoesNotFallBackToAllVersions()
+    {
+        using var handler = new Handler(_ => Json("""{"statuscode":200,"gameversions":[]}"""));
+        using var client = new ModDb(handler);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            client.Search(null, "1.22.7", [], CatalogSort.RecentlyUpdated, 0, TestContext.Current.CancellationToken));
+
+        Assert.Equal("/api/gameversions", Assert.Single(handler.Requests).AbsolutePath);
+    }
+
+    [Fact]
+    public async Task CatalogDetailsUseLiteralDescriptionAndOfficialMedia()
+    {
+        const string json = """
+            {"statuscode":200,"mod":{"name":"Probe","assetid":9551,"urlalias":"../bad","author":"Builder",
+            "text":"<p>For &lt;stone&gt;.</p><p><a href='https://other.example/'>Guide</a></p>","side":"both",
+            "tags":["Utility","Utility"],"logofile":"https://other.example/logo.png",
+            "screenshots":[{"thumbnailfilename":"http://moddbcdn.vintagestory.at/insecure.png"},
+            {"thumbnailfilename":"https://moddbcdn.vintagestory.at:444/bad.png"},
+            {"thumbnailfilename":"https://moddbcdn.vintagestory.at/thumb.png","mainfile":"https://moddbcdn.vintagestory.at/main.png"}]}}
+            """;
+        using var client = new ModDb(new Handler(_ => Json(json)));
+
+        var detail = await client.Details("probe", TestContext.Current.CancellationToken);
+
+        Assert.NotNull(detail);
+        Assert.Equal("For <stone>.\n\nGuide", detail.Description);
+        Assert.Equal("https://mods.vintagestory.at/show/mod/9551", detail.PublicUrl);
+        Assert.Null(detail.LogoUrl);
+        Assert.Equal(["https://moddbcdn.vintagestory.at/thumb.png"], detail.ImageUrls);
+        Assert.Equal(["Utility"], detail.Tags);
+    }
+
+    [Fact]
+    public async Task CatalogTagsUseProviderIds()
+    {
+        using var client = new ModDb(new Handler(_ => Json("""
+            {"statuscode":200,"tags":[{"tagid":77,"name":"Utility"},{"tagid":10,"name":"Gameplay"},
+            {"tagid":77,"name":"Duplicate"},{"tagid":-99,"name":"Game version"}]}
+            """)));
+
+        var tags = await client.Tags(TestContext.Current.CancellationToken);
+
+        Assert.Equal([new ModDbTag(10, "Gameplay"), new ModDbTag(77, "Utility")], tags);
+    }
+
+    [Fact]
+    public async Task CatalogOffersInstallAndOlderCandidatesWhenExplicitlyRequested()
+    {
+        const string json = """
+            {"mod":{"releases":[
+            {"modidstr":"probe","modversion":"1.1.0","releaseid":1,"fileid":101,"tags":["1.22.7"],"filename":"probe.zip"},
+            {"modidstr":"probe","modversion":"1.0.0","releaseid":2,"fileid":102,"tags":["1.22.6"],"filename":"probe.zip"},
+            {"modidstr":"probe","modversion":"1.0.1","releaseid":3,"fileid":103,"tags":["1.22.7"],"filename":"probe.zip","retractionReason":"Withdrawn"},
+            {"modidstr":"probe","modversion":"1.0.2","releaseid":4,"fileid":104,"tags":["1.22.7"],"filename":"probe.dll"},
+            {"modidstr":"probe","modversion":"2.0.0","releaseid":5,"fileid":105,"tags":["1.22.7"],"filename":"probe.zip"},
+            {"modidstr":"probe","modversion":"3.0.0","releaseid":6,"fileid":106,"tags":["1.22.7"],"filename":"probe.zip"},
+            {"modidstr":"probe","modversion":"3.1.0-rc.1","releaseid":7,"fileid":107,"tags":["1.22.7"],"filename":"probe.zip"}
+            ]}}
+            """;
+        using var client = new ModDb(new Handler(_ => Json(json)));
+        var cancel = TestContext.Current.CancellationToken;
+
+        var install = await client.Releases("probe", null, "1.22.7", cancel);
+        var installed = await client.Releases("probe", "2.0.0", "1.22.7", cancel);
+        var unknown = await client.Releases("probe", "custom", "1.22.7", cancel);
+
+        Assert.Equal([6, 5, 1], install.Exact.Select(release => release.Id));
+        Assert.Empty(install.Downgrades);
+        Assert.Equal(6, Assert.Single(installed.Exact).Id);
+        Assert.Equal(1, Assert.Single(installed.Downgrades).Id);
+        Assert.Empty(unknown.Exact);
+        Assert.Empty(unknown.Downgrades);
+    }
+
+    [Fact]
+    public async Task ReleaseListDistinguishesMissingModFromMalformedUpstreamData()
+    {
+        using var missing = new ModDb(new Handler(_ => Json("""{"statuscode":404}""")));
+        using var malformed = new ModDb(new Handler(_ => Json("""{"statuscode":200,"mod":{}}""")));
+        var cancel = TestContext.Current.CancellationToken;
+
+        Assert.Empty((await missing.Releases("probe", "1.0.0", "1.22.7", cancel)).Catalog);
+        await Assert.ThrowsAsync<InvalidDataException>(() => malformed.Releases("probe", "1.0.0", "1.22.7", cancel));
+    }
+
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(body, Encoding.UTF8, "application/json")

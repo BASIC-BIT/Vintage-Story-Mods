@@ -8,6 +8,9 @@
     <InternalsVisibleTo Include="ModDbUpdater.Tests" />
     <Reference Include="VintagestoryAPI" HintPath="$(VINTAGE_STORY)/VintagestoryAPI.dll" Private="false" />
     <Reference Include="VintagestoryLib" HintPath="$(VINTAGE_STORY)/VintagestoryLib.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(VINTAGE_STORY)/Lib/0Harmony.dll" Private="false" />
+    <Reference Include="SkiaSharp" HintPath="$(VINTAGE_STORY)/Lib/SkiaSharp.dll" Private="false" Condition="Exists('$(VINTAGE_STORY)/Lib/SkiaSharp.dll')" />
+    <PackageReference Include="SkiaSharp" Version="3.119.1" Condition="!Exists('$(VINTAGE_STORY)/Lib/SkiaSharp.dll')" />
     <Reference Include="cairo-sharp" HintPath="$(VINTAGE_STORY)/Lib/cairo-sharp.dll" Private="false" />
     <Reference Include="protobuf-net" HintPath="$(VINTAGE_STORY)/Lib/protobuf-net.dll" Private="false" />
     <Compile Include="../thebasics/src/Utilities/Network/SafeClientNetworkChannel.cs" Link="SafeClientNetworkChannel.cs" />

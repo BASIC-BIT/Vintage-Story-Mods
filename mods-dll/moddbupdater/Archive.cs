@@ -36,8 +36,15 @@ internal static class Archive
             .ToDictionary(p => p.Name, p => p.Value, StringComparer.OrdinalIgnoreCase);
         var id = properties["modid"].GetString() ?? throw new InvalidDataException("Missing mod ID.");
         var version = properties["version"].GetString() ?? throw new InvalidDataException("Missing mod version.");
-        var side = properties.GetValueOrDefault("side").ValueKind == JsonValueKind.String
-            ? properties["side"].GetString()!.ToLowerInvariant() : "universal";
+        var sideValue = properties.GetValueOrDefault("side");
+        var side = sideValue.ValueKind switch
+        {
+            JsonValueKind.Undefined => "universal",
+            JsonValueKind.String => sideValue.GetString()!.ToLowerInvariant(),
+            _ => throw new InvalidDataException("Invalid mod side in modinfo.json.")
+        };
+        if (side is not ("universal" or "server" or "client"))
+            throw new InvalidDataException("Invalid mod side in modinfo.json.");
         var dependencies = properties.TryGetValue("dependencies", out var declared)
             ? declared.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString() ?? "", StringComparer.Ordinal)
             : new Dictionary<string, string>(StringComparer.Ordinal);
