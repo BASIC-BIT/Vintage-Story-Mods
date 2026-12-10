@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using SkiaSharp;
 using Vintagestory.API.Client;
 using Vintagestory.API.Common;
@@ -41,6 +42,7 @@ internal sealed partial class ServerModsDialog
 
     private bool LoadCatalogPreview(Uri uri)
     {
+        if (previewRequest is not null) return false;
         var source = new CancellationTokenSource();
         previewRequest = source;
         previewUnavailable = false;
@@ -78,24 +80,37 @@ internal sealed partial class ServerModsDialog
 
     private void ApplyCatalogPreview(byte[] bytes)
     {
+        try
+        {
+            catalogTexture = DecodeCatalogPreview(bytes);
+        }
+        catch (Exception error)
+        {
+            capi.Logger.Debug("[ModDB Updater] Could not display ModDB image: {0}", error.GetBaseException().Message);
+        }
+    }
+
+    // Keep SkiaSharp resolution and native initialization inside the caller's exception handler.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private LoadedTexture DecodeCatalogPreview(byte[] bytes)
+    {
         using var stream = new MemoryStream(bytes, writable: false);
         using var codec = SKCodec.Create(stream);
         if (codec is null || codec.Info.Width is <= 0 or > 1024 || codec.Info.Height is <= 0 or > 1024
             || codec.EncodedFormat is not (SKEncodedImageFormat.Png or SKEncodedImageFormat.Jpeg or SKEncodedImageFormat.Webp))
-            return;
-        LoadedTexture? texture = null;
+            throw new InvalidDataException("Unsupported ModDB image format or dimensions.");
+
+        using var image = new BitmapExternal(BitmapExternal.Decode(bytes));
+        var texture = new LoadedTexture(capi);
         try
         {
-            using var image = new BitmapExternal(BitmapExternal.Decode(bytes));
-            var loaded = new LoadedTexture(capi);
-            texture = loaded;
-            capi.Render.LoadTexture(image, ref loaded, linearMag: true, clampMode: 1);
-            catalogTexture = loaded;
+            capi.Render.LoadTexture(image, ref texture, linearMag: true, clampMode: 1);
+            return texture;
         }
-        catch (Exception error) when (error is InvalidDataException or ArgumentException or InvalidOperationException)
+        catch
         {
-            texture?.Dispose();
-            capi.Logger.Debug("[ModDB Updater] Could not display ModDB image: {0}", error.Message);
+            texture.Dispose();
+            throw;
         }
     }
 

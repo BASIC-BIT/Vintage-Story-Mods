@@ -156,6 +156,65 @@ public sealed class ModSetActivationTests : IDisposable
         }
     }
 
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Capacity uses the Linux staging filesystem.")]
+    public void CapacityRefusesAnOversizedOutputWithoutWriting()
+    {
+        var error = Assert.Throws<IOException>(() => ModSetActivation.RequireCapacity(folder, [1, ulong.MaxValue]));
+        Assert.Contains("Insufficient staging space", error.Message);
+        Assert.Contains(folder, error.Message);
+        Assert.Contains("bytes are available", error.Message);
+        Assert.Empty(Directory.GetFileSystemEntries(folder));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void FailedCopyRemovesOnlyTheUnpublishedReplacement()
+    {
+        Directory.CreateDirectory(Active);
+        File.WriteAllText(Current, "old");
+        var replacementParent = Path.GetDirectoryName(Other)!;
+        Directory.CreateDirectory(replacementParent);
+        var unrelated = Path.Combine(replacementParent, "retain.txt");
+        File.WriteAllText(unrelated, "retain");
+        var candidate = Path.Combine(folder, "updated.zip");
+        File.WriteAllText(candidate, "updated");
+        var selected = new ModSetCandidate(candidate, Archive.Hash(candidate));
+        var oversizedName = new string('z', 512) + ".zip";
+
+        Assert.ThrowsAny<IOException>(() => ModSetActivation.Prepare(Active, Other, Roots,
+            new Dictionary<string, ModSetCandidate> { ["existing.zip"] = selected, [oversizedName] = selected },
+            new Dictionary<string, string> { ["existing.zip"] = Archive.Hash(Current) }));
+
+        Assert.False(Directory.Exists(Other));
+        Assert.Equal(new[] { unrelated }, Directory.GetFileSystemEntries(replacementParent));
+        Assert.Equal("retain", File.ReadAllText(unrelated));
+        Assert.Equal("old", File.ReadAllText(Current));
+        Assert.Equal("updated", File.ReadAllText(candidate));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void DiscardPreparedRemovesAnIntactUnpublishedReplacementOnly()
+    {
+        var evidence = Prepare();
+
+        ModSetActivation.DiscardPrepared(evidence, Roots);
+
+        Assert.False(Directory.Exists(Other));
+        Assert.Equal("old", File.ReadAllText(Current));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void DiscardPreparedPreservesReplacementWithUnexpectedFiles()
+    {
+        var evidence = Prepare();
+        File.WriteAllText(Path.Combine(Other, "unrelated.txt"), "preserve");
+
+        Assert.Throws<IOException>(() => ModSetActivation.DiscardPrepared(evidence, Roots));
+
+        Assert.Equal("preserve", File.ReadAllText(Path.Combine(Other, "unrelated.txt")));
+        Assert.Equal("updated", File.ReadAllText(Path.Combine(Other, "existing.zip")));
+        Assert.Equal("old", File.ReadAllText(Current));
+    }
+
     private ModSetEvidence Prepare(DateTime? rootModifiedUtc = null)
     {
         Directory.CreateDirectory(Active);

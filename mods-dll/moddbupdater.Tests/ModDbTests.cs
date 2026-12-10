@@ -16,7 +16,7 @@ public sealed class ModDbTests
             {"mod":{"releases":[null,{"modidstr":"probe","modversion":"3.0.0","releaseid":101,"fileid":201,"tags":null},
             {"modidstr":"probe","modversion":"4.0.0","releaseid":"bad","fileid":202,"tags":["1.22.7"]},
             {"modidstr":"probe","modversion":"3.0.0-rc.1","releaseid":102,"fileid":203,"tags":["1.22.7"]},
-            {"modidstr":"probe","modversion":"2.0.0","releaseid":100,"fileid":200,"tags":["1.22.7",null],"changelog":7}]}}
+            {"modidstr":"probe","modversion":"2.0.0","releaseid":100,"fileid":200,"filename":"probe.zip","tags":["1.22.7",null],"changelog":7}]}}
             """;
         using var client = new ModDb(new Handler(_ => Json(json)));
         var releases = await client.Releases("probe", "1.0.0", "1.22.7", TestContext.Current.CancellationToken);
@@ -27,7 +27,7 @@ public sealed class ModDbTests
     public async Task ReleaseNotesKeepParagraphsAndDisplayEscapedMarkupLiterally()
     {
         const string json = """
-            {"mod":{"releases":[{"modidstr":"probe","modversion":"2.0.0","releaseid":100,"fileid":200,
+            {"mod":{"releases":[{"modidstr":"probe","modversion":"2.0.0","releaseid":100,"fileid":200,"filename":"probe.zip",
             "tags":["1.22.7"],"changelog":"<h3>Changes</h3><p>Supports &lt;stone&gt;.<br>Fixes <b>lighting</b>.</p>"}]}}
             """;
         using var client = new ModDb(new Handler(_ => Json(json)));
@@ -42,12 +42,13 @@ public sealed class ModDbTests
             {"mod":{"releases":[
             {"modidstr":"probe","modversion":"1.0.0","releaseid":1,"fileid":101,"tags":["1.22.7"],"changelog":"An older release."},
             {"modidstr":"probe","modversion":"2.0.0","releaseid":2,"fileid":102,"tags":["1.22.7"]},
-            {"modidstr":"probe","modversion":"3.0.0","releaseid":3,"fileid":103,"tags":["1.22.7"]},
-            {"modidstr":"probe","modversion":"4.0.0","releaseid":4,"fileid":104,"tags":["1.22.7"]},
+            {"modidstr":"probe","modversion":"3.0.0","releaseid":3,"fileid":103,"filename":"probe.zip","tags":["1.22.7"]},
+            {"modidstr":"probe","modversion":"4.0.0","releaseid":4,"fileid":104,"filename":"probe.zip","tags":["1.22.7"]},
             {"modidstr":"probe","modversion":"5.0.0-rc.1","releaseid":5,"fileid":105,"tags":["1.22.7"]},
             {"modidstr":"probe","modversion":"6.0.0","releaseid":6,"fileid":106,"tags":["1.22.6"]},
             {"modidstr":"probe","modversion":"7.0.0","releaseid":7,"fileid":107,"tags":["1.22.7"],"retractionReason":"Withdrawn"},
             {"modidstr":"probe","modversion":"8.0.0","releaseid":8,"fileid":108},
+            {"modidstr":"probe","modversion":"8.1.0","releaseid":10,"fileid":110,"filename":"probe.rar","tags":["1.22.7"]},
             {"modidstr":"anothermod","modversion":"9.0.0","releaseid":9,"fileid":109,"tags":["1.22.7"]}
             ]}}
             """;
@@ -58,8 +59,8 @@ public sealed class ModDbTests
         var releases = await client.Releases("probe", "2.0.0", "1.22.7", cancellation);
 
         Assert.Equal([4, 3], releases.Exact.Select(release => release.Id));
-        Assert.Equal([8, 7, 6, 5, 4, 3, 2, 1], releases.Catalog.Select(item => item.Release.Id));
-        Assert.Equal(["Game version unlisted", "Retracted", "Different game version", "Prerelease", null, null, "Installed", "Older than installed"],
+        Assert.Equal([10, 8, 7, 6, 5, 4, 3, 2, 1], releases.Catalog.Select(item => item.Release.Id));
+        Assert.Equal(["ZIP unavailable", "Game version unlisted", "Retracted", "Different game version", "Prerelease", null, null, "Installed", "Older than installed"],
             releases.Catalog.Select(item => item.BlockReason));
         Assert.Equal("An older release.", releases.Catalog[^1].Release.Changelog);
 

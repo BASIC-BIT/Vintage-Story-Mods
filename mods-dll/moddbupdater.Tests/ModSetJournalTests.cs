@@ -141,6 +141,20 @@ public sealed class ModSetJournalTests : IDisposable
     }
 
     [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void ANewTrialCanReplaceTheRecordAfterFinishedFilesWereRemoved()
+    {
+        var finished = Journal.Transition(Prepare(), TrialPhase.Cancelled, boot);
+        var previousDirectory = Journal.TrialDirectory(finished.Id);
+        Directory.Delete(previousDirectory, recursive: true);
+
+        var next = Prepare();
+
+        Assert.Equal(next.Id, Journal.Read()!.Id);
+        Assert.False(Directory.Exists(previousDirectory));
+        Assert.Equal(ModSetState.Original, Journal.Inspect(next));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
     public void ANewTrialRefusesToOverwriteMismatchedHistory()
     {
         var trial = Journal.Transition(Prepare(), TrialPhase.Cancelled, boot);
@@ -154,6 +168,30 @@ public sealed class ModSetJournalTests : IDisposable
         Assert.Equal(TrialPhase.Cancelled, Journal.Read()!.Phase);
         Assert.Equal(mismatched.ToJsonString(), File.ReadAllText(history));
         Assert.Equal(ModSetState.Original, Journal.Inspect(trial));
+        Assert.Equal(trial.Evidence.ReplacementRoot, Assert.Single(Directory.GetDirectories(State, "replacement", SearchOption.AllDirectories)));
+    }
+
+    [Theory(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CurrentAcceptedRecordCanRollbackAfterAnInterruptedRollover(bool archived)
+    {
+        var armed = Journal.Transition(Prepare(), TrialPhase.Arming, boot);
+        var candidateBoot = Guid.NewGuid();
+        var accepted = Journal.Transition(armed, TrialPhase.Accepted, candidateBoot);
+
+        var history = Path.Combine(Journal.TrialDirectory(accepted.Id), "history.json");
+        if (archived)
+            File.Copy(Journal.JournalPath, history);
+        else
+        {
+            Assert.Throws<IOException>(() => Prepare(hasInstalledDependency: true, candidateChanged: true));
+            Assert.False(File.Exists(history));
+        }
+
+        var pending = Journal.Transition(accepted, TrialPhase.RollingBack, candidateBoot);
+        Assert.Equal(TrialPhase.Restored, Journal.Transition(pending, TrialPhase.Restored, Guid.NewGuid()).Phase);
+        Assert.Equal(TrialPhase.Verified, Prepare().Phase);
     }
 
     [Fact]
@@ -180,7 +218,7 @@ public sealed class ModSetJournalTests : IDisposable
         Assert.Equal(ModSetState.Original, Journal.Inspect(trial));
     }
 
-    private ModSetTrial Prepare(bool hasInstalledDependency = false)
+    private ModSetTrial Prepare(bool hasInstalledDependency = false, bool candidateChanged = false)
     {
         Directory.CreateDirectory(Active);
         var original = Path.Combine(Active, "existing.zip");
@@ -201,6 +239,7 @@ public sealed class ModSetJournalTests : IDisposable
         };
         if (!hasInstalledDependency)
             members.Add(new("added", null, null, null, "1.0.0", added, Archive.Hash(dependency), 102));
+        if (candidateChanged) File.AppendAllText(staged, "changed after approval");
         return Journal.Begin(id, members, Active, boot);
     }
 

@@ -5,9 +5,11 @@ using ProperVersion;
 
 namespace ModDbUpdater;
 
-internal sealed class UpdateDashboard(ModDb modDb)
+internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
 {
     private const int MaxConcurrentChecks = 4;
+    private static readonly TimeSpan CheckCooldown = TimeSpan.FromSeconds(30);
+    private readonly TimeProvider timeProvider = clock ?? TimeProvider.System;
     private readonly SemaphoreSlim refresh = new(1);
     private readonly ConcurrentDictionary<CheckKey, CheckResult> cache = new();
     private long completedRefresh;
@@ -35,8 +37,10 @@ internal sealed class UpdateDashboard(ModDb modDb)
             foreach (var key in cache.Keys)
                 if (!activeKeys.Contains(key)) cache.TryRemove(key, out _);
 
+            var now = timeProvider.GetUtcNow();
             var uncheckedRows = rows.Where(row => row.Status is null
-                && (!cache.TryGetValue(row.Key, out var cached) || cached.Revision <= requestedAfter));
+                && (!cache.TryGetValue(row.Key, out var cached) || (cached.Revision <= requestedAfter
+                    && now - cached.LastAttempt >= CheckCooldown)));
             await Parallel.ForEachAsync(uncheckedRows, new ParallelOptions
             {
                 MaxDegreeOfParallelism = MaxConcurrentChecks,
@@ -58,7 +62,7 @@ internal sealed class UpdateDashboard(ModDb modDb)
 
     private async ValueTask Check(CheckKey key, long revision, CancellationToken cancel)
     {
-        var time = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        var time = timeProvider.GetUtcNow();
         try
         {
             var releases = await modDb.Releases(key.Id, key.Version, key.Game, cancel);
@@ -68,11 +72,11 @@ internal sealed class UpdateDashboard(ModDb modDb)
                 {
                     await modDb.Resolve(key.Id, selected, cancel);
                     cache[key] = new("Update available", selected.Version,
-                        "Review the exact release before downloading.", time, false, revision);
+                        "Review the exact release before downloading.", time, time, false, revision);
                 }
                 catch (InvalidOperationException error)
                 {
-                    cache[key] = new("Blocked", selected.Version, error.Message, time, false, revision);
+                    cache[key] = new("Blocked", selected.Version, error.Message, time, time, false, revision);
                 }
 
                 return;
@@ -80,7 +84,7 @@ internal sealed class UpdateDashboard(ModDb modDb)
 
             if (releases.Catalog.Length == 0)
             {
-                cache[key] = new("Blocked", "", "No public releases found on ModDB.", time, false, revision);
+                cache[key] = new("Blocked", "", "No public releases found on ModDB.", time, time, false, revision);
                 return;
             }
 
@@ -89,16 +93,16 @@ internal sealed class UpdateDashboard(ModDb modDb)
                 SemVer.TryParse(entry.Release.Version.TrimStart('v'), out var version)
                 && version.CompareTo(installed) > 0);
             cache[key] = blocked is null
-                ? new("Current", "", "No newer release listed on ModDB.", time, false, revision)
-                : new("Blocked", blocked.Release.Version, blocked.BlockReason ?? "No eligible ZIP.", time, false, revision);
+                ? new("Current", "", "No newer release listed on ModDB.", time, time, false, revision)
+                : new("Blocked", blocked.Release.Version, blocked.BlockReason ?? "No eligible ZIP.", time, time, false, revision);
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or JsonException
             || error is OperationCanceledException)
         {
             const string detail = "Could not check ModDB. Try again.";
             cache[key] = cache.TryGetValue(key, out var previous) && previous.Status != "Check failed"
-                ? previous with { Stale = true, Revision = revision }
-                : new("Check failed", "", detail, time, false, revision);
+                ? previous with { Stale = true, Revision = revision, LastAttempt = time }
+                : new("Check failed", "", detail, time, time, false, revision);
         }
     }
 
@@ -143,12 +147,13 @@ internal sealed class UpdateDashboard(ModDb modDb)
             CheckDetail = result is { Stale: true }
                 ? $"{result.Detail} The latest ModDB check failed."
                 : result?.Detail ?? row.Detail,
-            CheckedAt = result?.CheckedAt ?? "",
+            CheckedAt = result?.CheckedAt.ToString("O", CultureInfo.InvariantCulture) ?? "",
             Stale = result?.Stale ?? false
         };
     }
 
     private sealed record Row(CheckKey Key, Installed Mod, string? Status, string Detail);
     private readonly record struct CheckKey(string Id, string Version, string Game, string Path);
-    private sealed record CheckResult(string Status, string Version, string Detail, string CheckedAt, bool Stale, long Revision);
+    private sealed record CheckResult(string Status, string Version, string Detail,
+        DateTimeOffset CheckedAt, DateTimeOffset LastAttempt, bool Stale, long Revision);
 }

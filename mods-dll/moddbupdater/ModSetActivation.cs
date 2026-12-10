@@ -52,42 +52,78 @@ internal static class ModSetActivation
                 throw new IOException($"Candidate ZIP changed or conflicts with a retained entry. Check {candidate.Path}");
         }
 
+        RequireCapacity(Path.GetDirectoryName(replacementRoot)!,
+            expected.Values.Select(entry => entry.Hash is null ? (ulong?)null : entry.Size));
         ProbeExchange(activeRoot, replacementRoot);
-        CreateDirectory(replacementRoot);
-        foreach (var (relative, entry) in expected.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        var created = new List<CreatedEntry>();
+        try
         {
-            if (relative.Length == 0) continue;
-            var destination = Path.Combine(replacementRoot, relative);
-            if (entry.Hash is null)
+            CreateTrackedDirectory(replacementRoot, created);
+            foreach (var (relative, entry) in expected.OrderBy(pair => pair.Key, StringComparer.Ordinal))
             {
-                CreateDirectory(destination);
-                continue;
+                if (relative.Length == 0) continue;
+                var destination = Path.Combine(replacementRoot, relative);
+                if (entry.Hash is null)
+                {
+                    CreateTrackedDirectory(destination, created);
+                    continue;
+                }
+
+                var source = replacements.TryGetValue(relative, out var candidate)
+                    ? candidate.Path : Path.Combine(activeRoot, relative);
+                CopyFile(source, destination, entry, created);
             }
 
-            var source = replacements.TryGetValue(relative, out var candidate)
-                ? candidate.Path : Path.Combine(activeRoot, relative);
-            CopyFile(source, destination, entry);
-        }
+            foreach (var (relative, entry) in expected.OrderByDescending(pair => pair.Key, StringComparer.Ordinal))
+            {
+                if (entry.Hash is not null) continue;
+                var destination = Path.Combine(replacementRoot, relative);
+                File.SetUnixFileMode(destination, entry.Mode);
+                Directory.SetLastWriteTimeUtc(destination, entry.ModifiedUtc);
+                Paths.SyncDirectory(destination);
+            }
+            Paths.SyncDirectory(Path.GetDirectoryName(replacementRoot)!);
 
-        foreach (var (relative, entry) in expected.OrderByDescending(pair => pair.Key, StringComparer.Ordinal))
+            var replacement = ReadTree(replacementRoot, parents.Replacement.Mount);
+            if (replacement.Tree.Hash != Fingerprint(expected))
+                throw new IOException($"The replacement tree differs from the approved files. Check {replacementRoot}");
+
+            var evidence = new ModSetEvidence(activeRoot, replacementRoot, parents.Active.Identity,
+                parents.Replacement.Identity, original.Tree, replacement.Tree);
+            if (Inspect(evidence, effectiveRoots) != ModSetState.Original)
+                throw new IOException("The mod set changed while its replacement was being prepared.");
+            return evidence;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            if (entry.Hash is not null) continue;
-            var destination = Path.Combine(replacementRoot, relative);
-            File.SetUnixFileMode(destination, entry.Mode);
-            Directory.SetLastWriteTimeUtc(destination, entry.ModifiedUtc);
-            Paths.SyncDirectory(destination);
+            if (created.Count == 0) throw;
+            try
+            {
+                DeleteCreatedEntries(created);
+            }
+            catch (Exception cleanupError) when (cleanupError is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException($"Preparation failed and could not safely remove its staging files. Check {replacementRoot}",
+                    new AggregateException(error, cleanupError));
+            }
+            throw;
         }
-        Paths.SyncDirectory(Path.GetDirectoryName(replacementRoot)!);
+    }
 
-        var replacement = ReadTree(replacementRoot, parents.Replacement.Mount);
-        if (replacement.Tree.Hash != Fingerprint(expected))
-            throw new IOException($"The replacement tree differs from the approved files. Check {replacementRoot}");
-
-        var evidence = new ModSetEvidence(activeRoot, replacementRoot, parents.Active.Identity,
-            parents.Replacement.Identity, original.Tree, replacement.Tree);
+    internal static void DiscardPrepared(ModSetEvidence evidence, IReadOnlyCollection<string> effectiveRoots)
+    {
+        if (!OperatingSystem.IsLinux())
+            throw new PlatformNotSupportedException("Atomic mod-set exchange requires the supported Linux server.");
         if (Inspect(evidence, effectiveRoots) != ModSetState.Original)
-            throw new IOException("The mod set changed while its replacement was being prepared.");
-        return evidence;
+            throw new IOException($"Only an unpublished replacement can be discarded. Check {evidence.ReplacementRoot}");
+        var parent = ReadStat(Path.GetDirectoryName(evidence.ReplacementRoot)!, isDirectory: true);
+        var (tree, entries) = ReadTree(evidence.ReplacementRoot, parent.Mount);
+        if (parent.Identity != evidence.ReplacementParent || tree != evidence.Replacement)
+            throw new IOException($"The prepared replacement changed. Check {evidence.ReplacementRoot}");
+        var created = entries.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => new CreatedEntry(Path.Combine(evidence.ReplacementRoot, pair.Key),
+                pair.Value.Identity, pair.Value.Hash is null)).ToList();
+        DeleteCreatedEntries(created);
     }
 
     internal static ModSetState Inspect(ModSetEvidence evidence, IReadOnlyCollection<string> effectiveRoots)
@@ -143,6 +179,66 @@ internal static class ModSetActivation
         if (!activeParent.SameMount(replacementParent))
             throw new IOException($"Atomic exchange requires one Linux mount. Check {active} and {replacement}");
         return (activeParent, replacementParent);
+    }
+
+    internal static void RequireCapacity(string parent, IEnumerable<ulong?> sizes)
+    {
+        const ulong journalReserveBytes = 1024 * 1024;
+        const uint journalReserveEntries = 4;
+        if (IntPtr.Size != 8)
+            throw new IOException("Mod-set capacity checks require a 64-bit Linux server.");
+        if (StatVfs(parent, out var space) != 0)
+            throw NativeError($"Could not check staging capacity at {parent}");
+        var unit = space.FragmentSize == 0 ? space.BlockSize : space.FragmentSize;
+        if (unit == 0)
+            throw new IOException($"Linux reported no allocation unit for staging at {parent}");
+
+        UInt128 requiredBlocks = ((UInt128)journalReserveBytes + unit - 1) / unit;
+        ulong requiredEntries = journalReserveEntries;
+        foreach (var size in sizes)
+        {
+            requiredEntries++;
+            requiredBlocks += size.HasValue ? ((UInt128)size.Value + unit - 1) / unit : 1;
+        }
+
+        if (requiredBlocks > space.AvailableBlocks)
+            throw new IOException($"Insufficient staging space at {parent}. Need at least {requiredBlocks * unit:N0} bytes, "
+                + $"but {((UInt128)space.AvailableBlocks * unit):N0} bytes are available. Free space on this mount and retry.");
+        if (space.TotalEntries != 0 && requiredEntries > space.AvailableEntries)
+            throw new IOException($"Insufficient filesystem entries at {parent}. Need {requiredEntries:N0} free inodes, "
+                + $"but {space.AvailableEntries:N0} are available. Free inodes on this mount and retry.");
+    }
+
+    [SupportedOSPlatform("linux")]
+    private static void DeleteCreatedEntries(List<CreatedEntry> created)
+    {
+        foreach (var entry in created)
+        {
+            Paths.RequireUnlinked(entry.Path);
+            if (ReadStat(entry.Path, isDirectory: entry.Directory).Identity != entry.Identity)
+                throw new IOException($"A staging entry changed and was preserved. Check {entry.Path}");
+            if (entry.Directory)
+                File.SetUnixFileMode(entry.Path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        for (var index = created.Count - 1; index >= 0; index--)
+        {
+            var entry = created[index];
+            Paths.RequireUnlinked(entry.Path);
+            if (ReadStat(entry.Path, isDirectory: entry.Directory).Identity != entry.Identity)
+                throw new IOException($"A staging entry changed and was preserved. Check {entry.Path}");
+            if (entry.Directory)
+                Directory.Delete(entry.Path);
+            else
+                File.Delete(entry.Path);
+        }
+        Paths.SyncDirectory(Path.GetDirectoryName(created[0].Path)!);
+    }
+
+    private static void CreateTrackedDirectory(string path, List<CreatedEntry> created)
+    {
+        CreateDirectory(path);
+        created.Add(new CreatedEntry(path, ReadStat(path, isDirectory: true).Identity, true));
     }
 
     private static void ProbeExchange(string active, string replacement)
@@ -262,13 +358,24 @@ internal static class ModSetActivation
     }
 
     [SupportedOSPlatform("linux")]
-    private static void CopyFile(string source, string destination, Entry expected)
+    private static void CopyFile(string source, string destination, Entry expected, List<CreatedEntry> created)
     {
         var stat = ReadStat(source, isDirectory: false);
+        if (stat.Size != expected.Size)
+            throw new IOException($"File length changed before staging. Check {source}");
         using var input = OpenRegular(source, stat);
         using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
-            input.CopyTo(output);
+            var outputStat = ReadStat("", isDirectory: false, directory: output.SafeFileHandle.DangerousGetHandle().ToInt32());
+            created.Add(new CreatedEntry(destination, outputStat.Identity, false));
+            Span<byte> buffer = stackalloc byte[8192];
+            for (var remaining = expected.Size; remaining != 0;)
+            {
+                var count = (int)Math.Min(remaining, (ulong)buffer.Length);
+                input.ReadExactly(buffer[..count]);
+                output.Write(buffer[..count]);
+                remaining -= (uint)count;
+            }
             output.Flush();
             File.SetUnixFileMode(destination, expected.Mode);
             File.SetLastWriteTimeUtc(destination, expected.ModifiedUtc);
@@ -343,7 +450,24 @@ internal static class ModSetActivation
     private static IOException NativeError(string message) =>
         new(message, new Win32Exception(Marshal.GetLastPInvokeError()));
 
-    private sealed record Entry(UnixFileMode Mode, uint User, uint Group, DateTime ModifiedUtc, string? Hash);
+    private sealed record Entry(UnixFileMode Mode, uint User, uint Group, DateTime ModifiedUtc,
+        string? Hash, ulong Size, ModSetIdentity Identity);
+
+    private sealed record CreatedEntry(string Path, ModSetIdentity Identity, bool Directory);
+
+    // Offsets of the unsigned long fields in 64-bit Linux statvfs.
+    [StructLayout(LayoutKind.Explicit, Size = 128)]
+    private struct LinuxCapacity
+    {
+        [FieldOffset(0)] internal ulong BlockSize;
+        [FieldOffset(8)] internal ulong FragmentSize;
+        [FieldOffset(32)] internal ulong AvailableBlocks;
+        [FieldOffset(40)] internal ulong TotalEntries;
+        [FieldOffset(56)] internal ulong AvailableEntries;
+    }
+
+    [DllImport("libc", EntryPoint = "statvfs", SetLastError = true)]
+    private static extern int StatVfs([MarshalAs(UnmanagedType.LPUTF8Str)] string path, out LinuxCapacity space);
 
     // Linux statx has a fixed 256-byte layout across the supported architectures.
     [StructLayout(LayoutKind.Explicit, Size = 256)]
@@ -369,7 +493,7 @@ internal static class ModSetActivation
         internal bool IsRegular => (Mode & 0xf000) == 0x8000;
         internal ModSetIdentity Identity => new(DeviceMajor, DeviceMinor, Inode);
         internal Entry Entry(string? hash) => new((UnixFileMode)(Mode & 0xfff), User, Group,
-            DateTime.UnixEpoch.AddSeconds(ModifySeconds).AddTicks(ModifyNanoseconds / 100), hash);
+            DateTime.UnixEpoch.AddSeconds(ModifySeconds).AddTicks(ModifyNanoseconds / 100), hash, Size, Identity);
         internal bool SameMount(LinuxStat other) =>
             Mount == other.Mount && DeviceMajor == other.DeviceMajor && DeviceMinor == other.DeviceMinor;
         internal bool SameSnapshot(LinuxStat other) =>

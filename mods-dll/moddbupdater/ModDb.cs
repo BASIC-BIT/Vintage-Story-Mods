@@ -77,17 +77,15 @@ internal sealed partial class ModDb : IDisposable
             int? relative = knownInstalled && parsed is not null ? parsed.CompareTo(current) : null;
             var matchingTag = knownGame && tags.Any(tag => Stable(tag, out var patch) && patch.CompareTo(gamePatch) == 0);
             var retracted = Text(row, "retractionReason") is { Length: > 0 };
-            var reason = ReleaseBlockReason(retracted, relative, parsed, stableTarget, matchingTag, tags.Length, fileKey);
             var isZip = Text(row, "filename")?.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) == true;
-            if (installed is null)
-                reason = ReleaseBlockReason(retracted, 1, parsed, stableTarget, matchingTag, tags.Length,
-                    isZip ? fileKey : 0);
+            var reason = ReleaseBlockReason(retracted, installed is null ? 1 : relative, parsed, stableTarget,
+                matchingTag, tags.Length, isZip ? fileKey : 0);
             var release = new Release(releaseKey, fileKey, version, game, PlainText(Text(row, "changelog")));
             if (!catalog.TryAdd(releaseKey, (new ListedRelease(release, reason, tags), parsed))) continue;
             if (relative < 0 && !retracted && stableTarget && matchingTag && fileKey > 0 && isZip)
                 downgrades.Add(releaseKey);
 
-            if (relative <= 0 || relative is null || !stableTarget || !knownGame || matchingTag || retracted || fileKey <= 0)
+            if (relative <= 0 || relative is null || !stableTarget || !knownGame || matchingTag || retracted || fileKey <= 0 || !isZip)
                 continue;
             foreach (var tag in tags)
                 if (Stable(tag, out var patch) && patch.CompareTo(gamePatch) < 0)

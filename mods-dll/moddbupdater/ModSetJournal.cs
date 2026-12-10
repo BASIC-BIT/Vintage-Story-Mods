@@ -46,13 +46,31 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
             member => new ModSetCandidate(Staged(id, member.ModId), member.CandidateHash), StringComparer.Ordinal);
         var removals = approved.Where(member => member.OriginalPath is not null).ToDictionary(
             member => Path.GetFileName(member.OriginalPath!), member => member.OriginalHash!, StringComparer.Ordinal);
+        if (previous is not null && Paths.Exists(TrialDirectory(previous.Id))) HasMatchingHistory(previous);
         var evidence = ModSetActivation.Prepare(activeRoot, ReplacementRoot(id), effectiveRoots, replacements, removals);
         var trial = new ModSetTrial(SchemaVersion, id, approved, evidence, TrialPhase.Verified, boot, effectiveRoots.ToArray());
 
-        Paths.SyncDirectory(Path.GetDirectoryName(directory)!);
-        if (previous is not null) WriteHistory(previous);
-        Save(trial, previous);
-        return trial;
+        try
+        {
+            Paths.SyncDirectory(Path.GetDirectoryName(directory)!);
+            if (previous is not null && Paths.Exists(TrialDirectory(previous.Id))) WriteHistory(previous);
+            Save(trial, previous);
+            return trial;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            try
+            {
+                // A failed directory sync can occur after the new pending record was renamed into place.
+                if (SameRecord(previous, Read())) ModSetActivation.DiscardPrepared(evidence, effectiveRoots);
+            }
+            catch (Exception cleanupError) when (cleanupError is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException($"{error.Message} Could not safely remove {evidence.ReplacementRoot}: {cleanupError.Message}",
+                    new AggregateException(error, cleanupError));
+            }
+            throw;
+        }
     }
 
     internal static bool IsTerminal(ModSetTrial trial) => trial.Phase is
@@ -84,6 +102,9 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
         var actual = Inspect(trial);
         if (state.HasValue && actual != state)
             throw new IOException($"The mod set does not match the trial phase. Check {trial.Evidence.ActiveRoot} and {trial.Evidence.ReplacementRoot}.");
+
+        if (trial.Phase == TrialPhase.Accepted)
+            RemoveCurrentHistory(trial);
 
         // Preserve the recorded boot if an operator already exchanged the directories offline.
         var operationBoot = phase == TrialPhase.RollingBack && actual == ModSetState.Original ? trial.Boot : boot;
@@ -229,13 +250,27 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
         WriteAt(trial, JournalPath, overwrite: previous is not null);
     }
 
+    private void RemoveCurrentHistory(ModSetTrial trial)
+    {
+        var path = HistoryPath(trial.Id);
+        if (!SameRecord(trial, ReadAt(path))) return;
+        File.Delete(path);
+        Paths.SyncDirectory(TrialDirectory(trial.Id));
+    }
+
     private void WriteHistory(ModSetTrial trial)
+    {
+        if (HasMatchingHistory(trial)) Paths.SyncDirectory(TrialDirectory(trial.Id));
+        else WriteAt(trial, HistoryPath(trial.Id), overwrite: false);
+    }
+
+    private bool HasMatchingHistory(ModSetTrial trial)
     {
         var path = HistoryPath(trial.Id);
         var archived = ReadAt(path);
-        if (archived is null) WriteAt(trial, path, overwrite: false);
-        else if (!SameRecord(trial, archived)) throw new IOException($"Set trial history differs. Check {path}.");
-        else Paths.SyncDirectory(TrialDirectory(trial.Id));
+        if (archived is null) return false;
+        if (!SameRecord(trial, archived)) throw new IOException($"Set trial history differs. Check {path}.");
+        return true;
     }
 
     private static void WriteAt(ModSetTrial trial, string path, bool overwrite)

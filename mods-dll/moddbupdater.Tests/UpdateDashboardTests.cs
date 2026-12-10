@@ -48,17 +48,21 @@ public sealed class UpdateDashboardTests
     [Fact]
     public async Task TransportFailureKeepsPriorResultOnlyForTheSameInventoryIdentity()
     {
+        var clock = new TestClock();
         var offline = false;
         using var handler = new Handler((_, _) => Task.FromResult(offline
             ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
             : Catalog("probe", "1.0.0", "1.22.7")));
         using var modDb = new ModDb(handler);
-        var dashboard = new UpdateDashboard(modDb);
+        var dashboard = new UpdateDashboard(modDb, clock);
         var inventory = InventoryFor([], [Mod("probe")]);
         var cancel = TestContext.Current.CancellationToken;
 
         var first = Assert.Single(await dashboard.CheckAll(inventory, cancel));
         offline = true;
+        Assert.Equal(first.CheckedAt, Assert.Single(await dashboard.CheckAll(inventory, cancel)).CheckedAt);
+        Assert.Single(handler.Requests);
+        clock.UtcNow += TimeSpan.FromSeconds(31);
         var stale = Assert.Single(await dashboard.CheckAll(inventory, cancel));
 
         Assert.Equal("Current", stale.Status);
@@ -119,7 +123,7 @@ public sealed class UpdateDashboardTests
     {
         mod = new
         {
-            releases = new[] { new { modidstr = id, modversion = version, releaseid = 100, fileid = 200, tags = new[] { game } } }
+            releases = new[] { new { modidstr = id, modversion = version, releaseid = 100, fileid = 200, filename = id + ".zip", tags = new[] { game } } }
         }
     }));
 
@@ -127,6 +131,13 @@ public sealed class UpdateDashboardTests
     {
         Content = new StringContent(body)
     };
+
+    private sealed class TestClock : TimeProvider
+    {
+        internal DateTimeOffset UtcNow = new(2026, 12, 10, 0, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow() => UtcNow;
+    }
 
     private sealed class Handler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {
