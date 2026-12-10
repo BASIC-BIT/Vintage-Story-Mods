@@ -1,0 +1,224 @@
+using System.Reflection;
+using ProtoBuf;
+using Vintagestory.API.Client;
+using Vintagestory.API.Common;
+using Vintagestory.API.Config;
+using Vintagestory.API.Server;
+using Vintagestory.Common;
+using Vintagestory.Server;
+
+namespace ModDbUpdater;
+
+[ProtoContract]
+public sealed class UpdateRequest
+{
+    [ProtoMember(1)] public string Action { get; set; } = "";
+    [ProtoMember(2)] public string ModId { get; set; } = "";
+    [ProtoMember(3)] public int ReleaseId { get; set; }
+    [ProtoMember(4)] public string TrialId { get; set; } = "";
+    [ProtoMember(5)] public int Sequence { get; set; }
+}
+
+[ProtoContract]
+public sealed class UpdateResponse
+{
+    [ProtoMember(1)] public bool Allowed { get; set; }
+    [ProtoMember(2)] public string Text { get; set; } = "";
+    [ProtoMember(3)] public string[] Actions { get; set; } = [];
+    [ProtoMember(4)] public int ReleaseId { get; set; }
+    [ProtoMember(5)] public string TrialId { get; set; } = "";
+    [ProtoMember(6)] public string Action { get; set; } = "";
+    [ProtoMember(7)] public int Sequence { get; set; }
+}
+
+public sealed class UpdaterSystem : ModSystem
+{
+    private const string Channel = "moddbupdater";
+    private const string Permission = "controlserver";
+    private static readonly string[] Actions = [
+        "installed", "review", "download", "status", "arm", "recheck",
+        "cancel", "discard", "accept", "rollback", "resume"
+    ];
+
+    private ICoreServerAPI? server;
+    private IServerNetworkChannel? serverChannel;
+    private UpdaterService? service;
+    private UpdaterClient? client;
+    private bool worldTicked;
+    private bool disposed;
+
+    public override void StartServerSide(ICoreServerAPI api)
+    {
+        if (api.World is not ServerMain dedicated || dedicated.IsDedicatedServer == false) return;
+        server = api;
+        service = new UpdaterService();
+        serverChannel = api.Network.RegisterChannel(Channel)
+            .RegisterMessageType<UpdateRequest>()
+            .RegisterMessageType<UpdateResponse>()
+            .SetMessageHandler<UpdateRequest>(HandleClient);
+        api.Event.ServerRunPhase(EnumServerRunPhase.RunGame, () => api.Event.RegisterCallback(_ =>
+        {
+            worldTicked = true;
+            Run(new UpdateRequest { Action = "observe" }, () => true, result =>
+            {
+                if (result.TrialId != default) api.Logger.Notification("[ModDB Updater] {0}", result.Text);
+                else if (result.Text != "No pending update.") api.Logger.Warning("[ModDB Updater] {0}", result.Text);
+            });
+        }, 0));
+
+        var parsers = api.ChatCommands.Parsers;
+        api.ChatCommands.Create("servermods")
+            .WithDescription("Review exact ModDB releases and manage an update trial.")
+            .RequiresPrivilege(Permission)
+            .WithArgs(parsers.OptionalWord("action"), parsers.OptionalWord("id"), parsers.OptionalWord("release"))
+            .HandleWith(OnCommand);
+    }
+
+    public override void StartClientSide(ICoreClientAPI api)
+    {
+        var channel = api.Network.RegisterChannel(Channel)
+            .RegisterMessageType<UpdateRequest>().RegisterMessageType<UpdateResponse>();
+        client = new UpdaterClient(api, channel);
+    }
+
+    private void HandleClient(IServerPlayer player, UpdateRequest request)
+    {
+        bool Allowed() => player.ConnectionState == EnumClientState.Playing && player.HasPrivilege(Permission);
+        if (!Allowed())
+        {
+            serverChannel?.SendPacket(new UpdateResponse { Action = "access", Sequence = request.Sequence }, player);
+            return;
+        }
+        if (!ValidRequest(request)) return;
+        Run(request, Allowed, result =>
+        {
+            if (!Allowed()) return;
+            serverChannel?.SendPacket(new UpdateResponse
+            {
+                Allowed = true, Text = result.Text, Actions = result.Actions ?? [],
+                ReleaseId = result.ReleaseId, TrialId = result.TrialId == default ? "" : result.TrialId.ToString("N"),
+                Action = request.Action, Sequence = request.Sequence
+            }, player);
+        });
+    }
+
+    private TextCommandResult OnCommand(TextCommandCallingArgs args)
+    {
+        var action = args[0] as string;
+        if (string.IsNullOrEmpty(action))
+            return TextCommandResult.Success("/servermods installed | status | review <modid> [release] | download <modid> <release> | arm/recheck/cancel/discard/accept/rollback/resume <trial ID>");
+
+        var id = args[1] as string ?? "";
+        _ = int.TryParse(args[2] as string, out var release);
+        var isReview = action is "review" or "download";
+        var request = new UpdateRequest
+        {
+            Action = action, ModId = isReview ? id : "", TrialId = isReview ? "" : id, ReleaseId = release
+        };
+        if (!ValidRequest(request))
+            return TextCommandResult.Error("Invalid action or ID. Use /servermods for syntax.");
+        var player = args.Caller.Player as IServerPlayer;
+        bool Allowed() => args.Caller.Type == EnumCallerType.Console
+            || player is not null && player.ConnectionState == EnumClientState.Playing && player.HasPrivilege(Permission);
+        if (!Allowed()) return TextCommandResult.Error("Server control permission is required.");
+        Run(request, Allowed, result =>
+        {
+            if (!Allowed()) return;
+            var message = result.Text
+                + (result.TrialId == default ? "" : $"\nTrial ID: {result.TrialId:N}")
+                + (result.Actions is { Length: > 0 } ? $"\nAvailable actions: {string.Join(", ", result.Actions)}" : "");
+            if (player is null) server?.Logger.Notification("[ModDB Updater] {0}", message);
+            else player.SendMessage(GlobalConstants.GeneralChatGroup, message, EnumChatType.CommandSuccess);
+        });
+        return TextCommandResult.Success("ModDB Updater is checking the request.");
+    }
+
+    private static bool ValidRequest(UpdateRequest request)
+    {
+        if (!Actions.Contains(request.Action) || request.ModId is null || request.TrialId is null) return false;
+        return request.Action switch
+        {
+            "review" => ModDb.ValidId(request.ModId) && request.ReleaseId >= 0,
+            "download" => ModDb.ValidId(request.ModId) && request.ReleaseId > 0,
+            "installed" or "status" => true,
+            _ => Guid.TryParseExact(request.TrialId, "N", out _)
+        };
+    }
+
+    private void Run(UpdateRequest request, Func<bool> allowed, Action<UpdaterResult> reply)
+    {
+        if (server is not { } api || service is not { } updater) return;
+        Inventory inventory;
+        try
+        {
+            inventory = Snapshot(api);
+        }
+        catch (Exception ex)
+        {
+            api.Logger.Warning("[ModDB Updater] {0}", ex);
+            reply(new UpdaterResult("Could not read the effective server mod inventory. Check the server log."));
+            return;
+        }
+        var trialId = Guid.TryParseExact(request.TrialId, "N", out var id) ? id : Guid.Empty;
+        _ = Task.Run(async () =>
+        {
+            UpdaterResult result;
+            try
+            {
+                result = await updater.Execute(inventory, request.Action, request.ModId,
+                    request.ReleaseId, trialId, () => CheckOnServerThread(api, allowed));
+            }
+            catch (Exception ex)
+            {
+                api.Logger.Warning("[ModDB Updater] {0}: {1}", request.Action, ex);
+                result = new UpdaterResult(ex is OperationCanceledException ? "ModDB request expired."
+                    : ex.GetBaseException().Message + "\nCheck pending status before retrying.");
+            }
+            api.Event.EnqueueMainThreadTask(() =>
+            {
+                if (!disposed) reply(result);
+            }, "moddbupdater-result");
+        });
+    }
+
+    private Task<bool> CheckOnServerThread(ICoreServerAPI api, Func<bool> allowed)
+    {
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.Event.EnqueueMainThreadTask(() => completion.TrySetResult(!disposed && allowed()), "moddbupdater-authorize");
+        return completion.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    private Inventory Snapshot(ICoreServerAPI api)
+    {
+        if (api.ModLoader is not ModLoader loader || api.World is not ServerMain world)
+            throw new InvalidOperationException("The server mod loader does not expose its active search paths.");
+        var enabled = loader.Mods.Select(mod => new Installed(mod.Info.ModID, mod.Info.Name ?? mod.Info.ModID,
+            mod.Info.Version, mod.Info.Side.ToString().ToLowerInvariant(),
+            string.IsNullOrWhiteSpace(mod.SourcePath) ? "" : Path.GetFullPath(mod.SourcePath),
+            mod.Info.Dependencies.ToDictionary(dependency => dependency.ModID, dependency => dependency.Version),
+            mod is ModContainer { Error: null }
+                && mod.Systems.All(system => !system.ShouldLoad(api) || loader.Systems.Contains(system))))
+            .ToArray();
+        var options = api.LoadModConfig<UpdaterOptions>("moddbupdater.json") ?? new();
+        var version = (string?)typeof(GameVersion).GetField(nameof(GameVersion.ShortGameVersion))?.GetRawConstantValue()
+            ?? throw new InvalidOperationException("Unable to read the running game patch.");
+        var disabledField = typeof(StartServerArgs).GetField("DisabledMods", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("The server does not expose its effective disabled mod list.");
+        var disabled = disabledField.GetValue(world.Config.WorldConfig) as IEnumerable<string>;
+        return new Inventory(enabled, loader.ModSearchPaths.Select(Path.GetFullPath).Distinct().ToArray(),
+            disabled?.ToArray() ?? [], options.PinnedMods ?? [],
+            Path.GetFullPath(GamePaths.DataPath), version, worldTicked);
+    }
+
+    public override void Dispose()
+    {
+        disposed = true;
+        service?.Dispose();
+        client?.Dispose();
+    }
+
+    private sealed class UpdaterOptions
+    {
+        public string[]? PinnedMods { get; set; }
+    }
+}

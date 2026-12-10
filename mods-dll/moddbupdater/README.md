@@ -1,0 +1,23 @@
+# ModDB Updater
+
+ModDB Updater is a standalone Vintage Story mod for dedicated servers. Install the universal ZIP on the server and client to try the unpublished build. In game, use **Ctrl+Shift+U** to open **Server Mods**. You can change this shortcut in controls. The window requires the existing `controlserver` privilege.
+
+## Trial a release
+
+1. Pick an installed mod and review its release. Download verifies the exact release ZIP and checks its dependencies on the server.
+2. Review the recovery instructions and arm the trial to place the candidate alongside the original. Any restart can activate it while it remains armed. You can withdraw the candidate before restarting.
+3. Restart normally. Check the pending trial and test the updated mod in game. Accept it to archive the original, or roll back and restart. The original archive stays available for rollback until a later trial replaces the active record. Existing archives stay on disk.
+
+For headless use, `/servermods` prints the console syntax. Review prints the release ID needed for download. Status prints the trial ID used by the subsequent commands.
+
+To pin a mod, add its ID to `PinnedMods` in `ModConfig/moddbupdater.json`, for example `{"PinnedMods":["examplemod"]}`.
+
+## Recover without a running server
+
+Keep a restorable backup of the world, configs and mod data before a trial. If the server fails to start, stop restart attempts. In `ModConfig/moddbupdater/pending.json`, look up `CandidatePath` and `OriginalPath`. Move the candidate out of every mod search folder. If the original has already been archived, move `<trial ID without hyphens>/original.zip` from the updater state directory back to `OriginalPath`. Restore the world backup if the trial has changed persistent data. Start the server normally.
+
+The first milestone supports existing ZIP updates on stock Linux dedicated servers running 1.22.7. Archive checks verify structure, internal checksums, expected metadata, and file identity. ModDB does not supply a publisher signature. Self-updates, the ModDB catalog, new installs, and unattended activation come after the existing-ZIP milestone.
+
+## Build
+
+Set `VINTAGE_STORY` to the game directory and run `pwsh -File mods-dll/moddbupdater/package.ps1`. Run the focused tests with `dotnet test mods-dll/moddbupdater.Tests/moddbupdater.Tests.csproj`.

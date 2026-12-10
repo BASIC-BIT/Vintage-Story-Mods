@@ -345,6 +345,7 @@ jobs:
       run: |
         $projects = @(
           "mods-dll/thebasics.Tests/thebasics.Tests.csproj",
+          "mods-dll/moddbupdater.Tests/moddbupdater.Tests.csproj",
           "mods-dll/dimensionlib.Tests/dimensionlib.Tests.csproj",
           "mods-dll/dimensionlib/dimensionlib.csproj",
           "mods-dll/dimensionpockets/dimensionpockets.csproj",
@@ -368,6 +369,7 @@ jobs:
 
         $projects = @(
           "mods-dll/thebasics.Tests/thebasics.Tests.csproj",
+          "mods-dll/moddbupdater.Tests/moddbupdater.Tests.csproj",
           "mods-dll/dimensionlib.Tests/dimensionlib.Tests.csproj",
           "mods-dll/dimensionlib/dimensionlib.csproj",
           "mods-dll/dimensionpockets/dimensionpockets.csproj",
@@ -385,10 +387,15 @@ jobs:
         }
       shell: pwsh
 
+    - name: Test ModDB Updater
+      run: dotnet test mods-dll/moddbupdater.Tests/moddbupdater.Tests.csproj -c Release --no-build --nologo
+      shell: pwsh
+
     - name: Check Formatting
       run: |
         $projects = @(
           "mods-dll/thebasics.Tests/thebasics.Tests.csproj",
+          "mods-dll/moddbupdater.Tests/moddbupdater.Tests.csproj",
           "mods-dll/dimensionlib.Tests/dimensionlib.Tests.csproj",
           "mods-dll/dimensionlib/dimensionlib.csproj",
           "mods-dll/dimensionpockets/dimensionpockets.csproj",
