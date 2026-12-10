@@ -38,6 +38,15 @@ public sealed class UpdateResponse
     [ProtoMember(7)] public int Sequence { get; set; }
     [ProtoMember(8)] public InstalledModEntry[] InstalledMods { get; set; } = [];
     [ProtoMember(9)] public UpdatePresentation? Presentation { get; set; }
+    [ProtoMember(10)] public ModVersionEntry[] Releases { get; set; } = [];
+}
+
+[ProtoContract]
+public sealed class ModVersionEntry
+{
+    [ProtoMember(1)] public int Id { get; set; }
+    [ProtoMember(2)] public string Version { get; set; } = "";
+    [ProtoMember(3)] public string Status { get; set; } = "";
 }
 
 [ProtoContract]
@@ -55,7 +64,7 @@ public sealed class UpdaterSystem : ModSystem
     private const string Channel = "moddbupdater";
     private const string Permission = "controlserver";
     private static readonly string[] Actions = [
-        "installed", "review", "download", "status", "arm", "recheck",
+        "installed", "versions", "review", "download", "status", "arm", "recheck",
         "cancel", "discard", "accept", "rollback", "resume", "close-recovery"
     ];
 
@@ -117,7 +126,7 @@ public sealed class UpdaterSystem : ModSystem
                 Allowed = true, Text = result.Text, Actions = result.Actions ?? [],
                 ReleaseId = result.ReleaseId, TrialId = result.TrialId == default ? "" : result.TrialId.ToString("N"),
                 Action = request.Action, Sequence = request.Sequence, InstalledMods = result.InstalledMods ?? [],
-                Presentation = result.Presentation
+                Presentation = result.Presentation, Releases = result.Releases ?? []
             }, player);
         });
     }
@@ -126,14 +135,14 @@ public sealed class UpdaterSystem : ModSystem
     {
         var action = args[0] as string;
         if (string.IsNullOrEmpty(action))
-            return TextCommandResult.Success("/servermods installed | status | review <modid> [release] | download <modid> <release> | arm/recheck/cancel/discard/accept/rollback/resume/close-recovery <trial ID>");
+            return TextCommandResult.Success("/servermods installed | status | versions <modid> | review <modid> [release] | download <modid> <release> | arm/recheck/cancel/discard/accept/rollback/resume/close-recovery <trial ID>");
 
         var id = args[1] as string ?? "";
         _ = int.TryParse(args[2] as string, out var release);
-        var isReview = action is "review" or "download";
+        var usesModId = action is "versions" or "review" or "download";
         var request = new UpdateRequest
         {
-            Action = action, ModId = isReview ? id : "", TrialId = isReview ? "" : id, ReleaseId = release
+            Action = action, ModId = usesModId ? id : "", TrialId = usesModId ? "" : id, ReleaseId = release
         };
         if (!ValidRequest(request))
             return TextCommandResult.Error("Invalid action or ID. Use /servermods for syntax.");
@@ -158,6 +167,7 @@ public sealed class UpdaterSystem : ModSystem
         if (!Actions.Contains(request.Action) || request.ModId is null || request.TrialId is null) return false;
         return request.Action switch
         {
+            "versions" => ModDb.ValidId(request.ModId) && request.ReleaseId == 0,
             "review" => ModDb.ValidId(request.ModId) && request.ReleaseId >= 0,
             "download" => ModDb.ValidId(request.ModId) && request.ReleaseId > 0,
             "installed" or "status" => true,

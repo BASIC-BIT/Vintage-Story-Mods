@@ -99,6 +99,7 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
     private bool trialView;
     private float installedScroll;
     private ElementBounds? installedRows;
+    private int versionsPage;
     private GuiDialogConfirm? confirmation;
 
     public override string ToggleKeyCombinationCode => null!;
@@ -112,6 +113,7 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
         trialView = false;
         installedScroll = 0;
         installedRows = null;
+        versionsPage = 0;
         Busy = false;
     }
 
@@ -132,6 +134,7 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
             {
                 selected = installed.FirstOrDefault()?.Id ?? "";
                 installedScroll = 0;
+                versionsPage = 0;
             }
         }
         else if (packet.Action == "status" || !string.IsNullOrEmpty(packet.TrialId))
@@ -180,6 +183,11 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
         {
             composer.AddSmallButton("Refresh", () => Send("status"),
                 ElementBounds.Fixed(width - 98, 26, 98, 32));
+        }
+        else if (showInstalled)
+        {
+            composer.AddSmallButton(result.Action == "versions" ? "Refresh versions" : "All versions",
+                () => Send("versions"), ElementBounds.Fixed(width - 144, 26, 144, 32));
         }
 
         const double topOfPanel = 70;
@@ -251,6 +259,9 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
             top += detailsHeight + 34;
         }
 
+        if (showInstalled && result.Action == "versions" && result.Releases is { Length: > 0 })
+            AddVersions(composer, x, top, panelWidth, viewHeight);
+
         var actions = (result.Actions ?? []).Where(Labels.ContainsKey).ToArray();
         if (actions.Length > 0)
         {
@@ -267,13 +278,14 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
             composer.GetButton(primary).Enabled = !Busy;
         }
 
-        if (showInstalled)
+        if (showInstalled && result.Action != "versions")
         {
             var hasReview = actions.Contains("download");
             var checkBounds = hasReview
                 ? ElementBounds.Fixed(x, top, 106, 34)
                 : ElementBounds.Fixed(width - 149, Math.Max(top, topOfPanel + listHeight - 34), 149, 34);
-            composer.AddSmallButton(hasReview ? "Check again" : "Check for update", () => Send("review"), checkBounds, key: "check");
+            composer.AddSmallButton(hasReview ? "Check again" : "Check for update",
+                () => Send("review", hasReview ? result.ReleaseId : 0), checkBounds, key: "check");
             composer.GetButton("check").Enabled = !Busy;
         }
 
@@ -301,12 +313,10 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
         var textDraw = new TextDrawUtil();
         foreach (var entry in installed)
         {
-            var label = entry.Label.ReplaceLineEndings(" ");
             var isSelected = entry.Id == selected;
             var font = CairoFont.WhiteSmallText().WithFontSize(14).WithOrientation(EnumTextOrientation.Left);
             if (isSelected) font.WithColor(Accent);
-            var lines = textDraw.Lineize(font, label, GuiElement.scaled(rowWidth - 18), EnumLinebreakBehavior.AfterCharacter);
-            if (lines.Length > 1) label = lines[0].Text.TrimEnd() + "…";
+            var label = FitLabel(textDraw, font, entry.Label, rowWidth - 18);
             var button = new GuiElementTextButton(capi, " " + label, font,
                 font.Clone().WithColor(GuiStyle.ActiveButtonTextColor), () => SelectMod(entry.Id),
                 ElementBounds.Fixed(0, y, rowWidth, rowHeight - 4), EnumButtonStyle.Small);
@@ -337,6 +347,51 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
             scrollbar.CurrentYPosition = previous;
             scrollbar.TriggerChanged();
         };
+    }
+
+    private void AddVersions(GuiComposer composer, double x, double top, double width, double viewHeight)
+    {
+        const int rowHeight = 32;
+        var rowsPerPage = (int)Math.Clamp((viewHeight - top - 105) / rowHeight, 3, 8);
+        var entries = result.Releases;
+        var pages = (entries.Length - 1) / rowsPerPage + 1;
+        versionsPage = Math.Clamp(versionsPage, 0, pages - 1);
+
+        var font = CairoFont.WhiteSmallText().WithOrientation(EnumTextOrientation.Left);
+        var textDraw = new TextDrawUtil();
+        foreach (var entry in entries.Skip(versionsPage * rowsPerPage).Take(rowsPerPage))
+        {
+            var label = FitLabel(textDraw, font, $"{entry.Version}  ·  {entry.Status}", width - 24);
+            var key = $"release-{entry.Id}";
+            var bounds = ElementBounds.Fixed(x, top, width, rowHeight - 3);
+            composer.AddButton("  " + label, () => Send("review", entry.Id), bounds, font, EnumButtonStyle.Small, key);
+            composer.GetButton(key).Enabled = !Busy;
+            top += rowHeight;
+        }
+
+        if (pages <= 1) return;
+        top += 5;
+        composer.AddStaticText($"{versionsPage + 1} / {pages}", CairoFont.WhiteDetailText(), EnumTextOrientation.Center,
+            ElementBounds.Fixed(x + 94, top + 5, width - 188, 24));
+        if (versionsPage > 0)
+            composer.AddSmallButton("Previous", () => MoveVersionsPage(-1), ElementBounds.Fixed(x, top, 88, 30));
+        if (versionsPage + 1 < pages)
+            composer.AddSmallButton("Next", () => MoveVersionsPage(1), ElementBounds.Fixed(x + width - 88, top, 88, 30));
+    }
+
+    private bool MoveVersionsPage(int change)
+    {
+        if (Busy) return false;
+        versionsPage += change;
+        capi.Event.EnqueueMainThreadTask(Compose, "moddbupdater-versions-page");
+        return true;
+    }
+
+    private static string FitLabel(TextDrawUtil textDraw, CairoFont font, string label, double width)
+    {
+        label = label.ReplaceLineEndings(" ");
+        var lines = textDraw.Lineize(font, label, GuiElement.scaled(width), EnumLinebreakBehavior.AfterCharacter);
+        return lines.Length > 1 ? lines[0].Text.TrimEnd() + "…" : label;
     }
 
     public override void OnKeyDown(KeyEvent args)
@@ -397,6 +452,7 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
         if (Busy) return false;
         if (id == selected) return true;
         selected = id;
+        versionsPage = 0;
         result = new() { Action = "installed" };
         capi.Event.EnqueueMainThreadTask(() =>
         {
@@ -407,11 +463,15 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
         return true;
     }
 
-    private bool Send(string action)
+    private bool Send(string action, int releaseId = 0)
     {
-        if (Busy || action is "review" or "download" && string.IsNullOrEmpty(selected)) return false;
-        if (action == "download" && result.ReleaseId <= 0) return false;
-        return send(action, selected, action == "download" ? result.ReleaseId : 0, result.TrialId);
+        if (Busy || action is "versions" or "review" or "download" && string.IsNullOrEmpty(selected)) return false;
+        if (action == "download")
+        {
+            releaseId = result.ReleaseId;
+            if (releaseId <= 0) return false;
+        }
+        return send(action, selected, releaseId, result.TrialId);
     }
 
     private bool Confirm(string action)

@@ -6,6 +6,7 @@ using ProperVersion;
 namespace ModDbUpdater;
 
 internal sealed record Release(int Id, int FileId, string Version, string Tag, string? Changelog);
+internal sealed record ListedRelease(Release Release, string? BlockReason, string[] Tags);
 
 internal sealed class ModDb : IDisposable
 {
@@ -34,43 +35,69 @@ internal sealed class ModDb : IDisposable
     internal static bool ValidId(string id) => id.Length is > 0 and <= 80
         && id.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9');
 
-    internal async Task<(Release[] Exact, string? Advisory)> Releases(string id, string installed, string game,
-        CancellationToken cancel)
+    internal async Task<(Release[] Exact, string? Advisory, ListedRelease[] Catalog)> Releases(
+        string id, string installed, string game, CancellationToken cancel)
     {
-        if (!ValidId(id) || !Stable(installed, out var current) || !Stable(game, out var gamePatch))
-            return ([], null);
+        if (!ValidId(id)) return ([], null, []);
+        var knownInstalled = Stable(installed, out var current);
+        var knownGame = Stable(game, out var gamePatch);
         using var doc = await GetJson(new Uri(Site, $"api/mod/{id}"), cancel);
         if (doc is null || !Property(doc.RootElement, "mod", JsonValueKind.Object, out var mod)
             || !Property(mod, "releases", JsonValueKind.Array, out var rows))
-            return ([], null);
+            return ([], null, []);
 
-        var exact = new List<(Release Release, SemVer Version)>();
+        var catalog = new Dictionary<int, (ListedRelease Listing, SemVer? Version)>();
         var older = new List<(SemVer Version, string Tag)>();
         foreach (var row in rows.EnumerateArray())
         {
             if (Text(row, "modidstr") != id
                 || !Property(row, "releaseid", JsonValueKind.Number, out var releaseId)
                 || !releaseId.TryGetInt32(out var releaseKey) || releaseKey <= 0
-                || !Property(row, "fileid", JsonValueKind.Number, out var fileId)
-                || !fileId.TryGetInt32(out var fileKey) || fileKey <= 0
-                || !Property(row, "tags", JsonValueKind.Array, out var tagList))
+                || Text(row, "modversion") is not { Length: > 0 and <= 80 } version)
                 continue;
-            var version = Text(row, "modversion");
-            if (!Stable(version, out var parsed) || parsed.CompareTo(current) <= 0) continue;
-            var tags = tagList.EnumerateArray().Where(tag => tag.ValueKind == JsonValueKind.String)
-                .Select(tag => tag.GetString()).ToArray();
-            if (tags.Any(tag => Stable(tag, out var candidate) && candidate.CompareTo(gamePatch) == 0))
-            {
-                exact.Add((new Release(releaseKey, fileKey, version!, game, PlainText(Text(row, "changelog"))), parsed));
+
+            var fileKey = 0;
+            if (Property(row, "fileid", JsonValueKind.Number, out var fileId))
+                fileId.TryGetInt32(out fileKey);
+            var tags = Property(row, "tags", JsonValueKind.Array, out var tagList)
+                ? tagList.EnumerateArray().Where(tag => tag.ValueKind == JsonValueKind.String)
+                    .Select(tag => tag.GetString()!).Where(tag => tag.Length is > 0 and <= 80).Distinct().ToArray()
+                : [];
+            var parsed = SemVer.TryParse(version.TrimStart('v'), out var versionNumber) ? versionNumber : null;
+            var stableTarget = parsed is not null && parsed.PreReleaseIdentifiers.Length == 0;
+            int? relative = knownInstalled && parsed is not null ? parsed.CompareTo(current) : null;
+            var matchingTag = knownGame && tags.Any(tag => Stable(tag, out var patch) && patch.CompareTo(gamePatch) == 0);
+            var retracted = Text(row, "retractionReason") is { Length: > 0 };
+            var reason = ReleaseBlockReason(retracted, relative, parsed, stableTarget, matchingTag, tags.Length, fileKey);
+            var release = new Release(releaseKey, fileKey, version, game, PlainText(Text(row, "changelog")));
+            if (!catalog.TryAdd(releaseKey, (new ListedRelease(release, reason, tags), parsed))) continue;
+
+            if (relative <= 0 || relative is null || !stableTarget || !knownGame || matchingTag || retracted || fileKey <= 0)
                 continue;
-            }
             foreach (var tag in tags)
                 if (Stable(tag, out var patch) && patch.CompareTo(gamePatch) < 0)
-                    older.Add((parsed, tag!));
+                    older.Add((parsed!, tag));
         }
-        return (exact.OrderByDescending(item => item.Version).Select(item => item.Release).ToArray(),
+
+        var sorted = catalog.Values.OrderByDescending(item => item.Version)
+            .ThenByDescending(item => item.Listing.Release.Id).Select(item => item.Listing).ToArray();
+        return (sorted.Where(item => item.BlockReason is null).Select(item => item.Release).ToArray(),
             older.OrderByDescending(item => item.Version)
-                .Select(item => $"{item.Version} tags {item.Tag}.").FirstOrDefault());
+                .Select(item => $"{item.Version} tags {item.Tag}.").FirstOrDefault(), sorted);
+    }
+
+    private static string? ReleaseBlockReason(bool retracted, int? relative, SemVer? version, bool stable,
+        bool matchingTag, int tagCount, int fileId)
+    {
+        if (retracted) return "Retracted";
+        if (relative == 0) return "Installed";
+        if (version is null) return "Unknown version format";
+        if (!stable) return "Prerelease";
+        if (relative < 0) return "Older than installed";
+        if (relative is null) return "Unsupported installed version";
+        if (!matchingTag) return tagCount == 0 ? "Game version unlisted" : "Different game version";
+        if (fileId <= 0) return "ZIP unavailable";
+        return null;
     }
 
     internal async Task<Uri> Resolve(string modId, Release release, CancellationToken cancel)

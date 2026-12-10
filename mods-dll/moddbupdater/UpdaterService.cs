@@ -23,7 +23,8 @@ internal sealed record Inventory(Installed[] Mods, string[] Roots, string[] Disa
 }
 
 internal sealed record UpdaterResult(string Text, string[]? Actions = null, int ReleaseId = 0,
-    Guid TrialId = default, InstalledModEntry[]? InstalledMods = null, UpdatePresentation? Presentation = null);
+    Guid TrialId = default, InstalledModEntry[]? InstalledMods = null, UpdatePresentation? Presentation = null,
+    ModVersionEntry[]? Releases = null);
 
 internal sealed class UpdaterService : IDisposable
 {
@@ -58,14 +59,50 @@ internal sealed class UpdaterService : IDisposable
                     summary += $"\n{inventory.SkippedEntries} loader entries had incomplete metadata. Check the server log.";
                 return new UpdaterResult(summary, InstalledMods: items);
             }
-            if (action == "review")
+            if (action is "review" or "versions")
             {
                 var local = inventory.Find(id) ?? throw new InvalidOperationException("The enabled mod is absent or has an ambiguous loaded source.");
-                var (options, advisory) = await modDb.Releases(id, local.Version, inventory.Game, cancel);
-                var selected = releaseId == 0 ? options.FirstOrDefault() : options.SingleOrDefault(x => x.Id == releaseId);
+                var (options, advisory, catalog) = await modDb.Releases(id, local.Version, inventory.Game, cancel);
+                if (action == "versions")
+                {
+                    var versions = catalog.Select(item => new ModVersionEntry
+                    {
+                        Id = item.Release.Id, Version = item.Release.Version, Status = item.BlockReason ?? "Compatible update"
+                    }).ToArray();
+                    var text = versions.Length == 0 ? "No public releases found on ModDB."
+                        : string.Join('\n', versions.Select(entry => $"{entry.Version} (release {entry.Id}) · {entry.Status}"));
+                    return new(text, Presentation: new UpdatePresentation
+                    {
+                        Heading = "All versions",
+                        Context = $"{local.Name}  ·  Installed {local.Version}",
+                        Summary = versions.Length == 0 ? text : "Select a release to review."
+                    }, Releases: versions);
+                }
+
+                var selected = releaseId == 0 ? options.FirstOrDefault() : options.FirstOrDefault(x => x.Id == releaseId);
                 if (selected is null)
+                {
+                    if (releaseId != 0)
+                    {
+                        var listing = catalog.FirstOrDefault(item => item.Release.Id == releaseId);
+                        if (listing is null) return new("The requested release is no longer listed for this mod.");
+                        var tags = listing.Tags.Length == 0 ? "No game versions listed"
+                            : $"Game versions: {string.Join(", ", listing.Tags.Take(8))}"
+                                + (listing.Tags.Length > 8 ? $" (+{listing.Tags.Length - 8} more)" : "");
+                        var unavailable = new UpdatePresentation
+                        {
+                            Heading = "Release details",
+                            Context = $"{local.Name}  ·  {listing.Release.Version}",
+                            Summary = $"{listing.BlockReason}  ·  ModDB release {releaseId}\n{tags}",
+                            DetailsLabel = "Release notes",
+                            Details = listing.Release.Changelog ?? ""
+                        };
+                        return new($"{unavailable.Context}\n{unavailable.Summary}\n{unavailable.Details}",
+                            Presentation: unavailable);
+                    }
                     return new($"{local.Name} {local.Version}. No newer stable release tags game {inventory.Game}."
                         + (advisory is null ? "" : $"\nAn older game patch is tagged for {advisory}"));
+                }
                 var presentation = new UpdatePresentation
                 {
                     Heading = "Update available",
@@ -207,7 +244,7 @@ internal sealed class UpdaterService : IDisposable
 
     private async Task<Release> Select(Inventory inventory, string id, string original, int releaseId, CancellationToken cancel)
     {
-        var (options, _) = await modDb.Releases(id, original, inventory.Game, cancel);
+        var (options, _, _) = await modDb.Releases(id, original, inventory.Game, cancel);
         return options.SingleOrDefault(release => release.Id == releaseId)
             ?? throw new InvalidOperationException("The reviewed release is no longer eligible. Review again.");
     }
