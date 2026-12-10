@@ -1,0 +1,159 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text.Json;
+using ProperVersion;
+
+namespace ModDbUpdater;
+
+internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
+{
+    private const int MaxConcurrentChecks = 4;
+    private static readonly TimeSpan CheckCooldown = TimeSpan.FromSeconds(30);
+    private readonly TimeProvider timeProvider = clock ?? TimeProvider.System;
+    private readonly SemaphoreSlim refresh = new(1);
+    private readonly ConcurrentDictionary<CheckKey, CheckResult> cache = new();
+    private long completedRefresh;
+
+    internal InstalledModEntry[] Snapshot(Inventory inventory) =>
+        Rows(inventory).Select(row => Entry(inventory, row)).ToArray();
+
+    internal async Task<InstalledModEntry[]> CheckAll(Inventory inventory, CancellationToken cancel)
+    {
+        var rows = Rows(inventory);
+        var requestedAfter = Volatile.Read(ref completedRefresh);
+        try
+        {
+            await refresh.WaitAsync(cancel);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            return rows.Select(row => Entry(inventory, row)).ToArray();
+        }
+
+        var revision = completedRefresh + 1;
+        try
+        {
+            var activeKeys = rows.Select(row => row.Key).ToHashSet();
+            foreach (var key in cache.Keys)
+                if (!activeKeys.Contains(key)) cache.TryRemove(key, out _);
+
+            var now = timeProvider.GetUtcNow();
+            var uncheckedRows = rows.Where(row => row.Status is null
+                && (!cache.TryGetValue(row.Key, out var cached) || (cached.Revision <= requestedAfter
+                    && now - cached.LastAttempt >= CheckCooldown)));
+            await Parallel.ForEachAsync(uncheckedRows, new ParallelOptions
+            {
+                MaxDegreeOfParallelism = MaxConcurrentChecks,
+                CancellationToken = cancel
+            }, (row, token) => Check(row.Key, revision, token));
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            // Return any checks that completed within the batch deadline.
+        }
+        finally
+        {
+            Volatile.Write(ref completedRefresh, revision);
+            refresh.Release();
+        }
+
+        return rows.Select(row => Entry(inventory, row)).ToArray();
+    }
+
+    private async ValueTask Check(CheckKey key, long revision, CancellationToken cancel)
+    {
+        var time = timeProvider.GetUtcNow();
+        try
+        {
+            var releases = await modDb.Releases(key.Id, key.Version, key.Game, cancel);
+            if (releases.Exact.FirstOrDefault() is { } selected)
+            {
+                try
+                {
+                    await modDb.Resolve(key.Id, selected, cancel);
+                    cache[key] = new("Update available", selected.Version,
+                        "Review the exact release before downloading.", time, time, false, revision);
+                }
+                catch (InvalidOperationException error)
+                {
+                    cache[key] = new("Blocked", selected.Version, error.Message, time, time, false, revision);
+                }
+
+                return;
+            }
+
+            if (releases.Catalog.Length == 0)
+            {
+                cache[key] = new("Blocked", "", "No public releases found on ModDB.", time, time, false, revision);
+                return;
+            }
+
+            ModDb.Stable(key.Version, out var installed);
+            var blocked = releases.Catalog.FirstOrDefault(entry =>
+                SemVer.TryParse(entry.Release.Version.TrimStart('v'), out var version)
+                && version.CompareTo(installed) > 0);
+            cache[key] = blocked is null
+                ? new("Current", "", "No newer release listed on ModDB.", time, time, false, revision)
+                : new("Blocked", blocked.Release.Version, blocked.BlockReason ?? "No eligible ZIP.", time, time, false, revision);
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or JsonException
+            || error is OperationCanceledException)
+        {
+            const string detail = "Could not check ModDB. Try again.";
+            cache[key] = cache.TryGetValue(key, out var previous) && previous.Status != "Check failed"
+                ? previous with { Stale = true, Revision = revision, LastAttempt = time }
+                : new("Check failed", "", detail, time, time, false, revision);
+        }
+    }
+
+    private static Row[] Rows(Inventory inventory)
+    {
+        var counts = inventory.Mods.CountBy(mod => mod.Id).ToDictionary(pair => pair.Key, pair => pair.Value);
+        var pins = inventory.Pins.ToHashSet(StringComparer.Ordinal);
+        var disabled = inventory.Disabled.Select(key => key.Split('@', 2)[0]).ToHashSet(StringComparer.Ordinal);
+        var roots = inventory.Roots.ToHashSet(StringComparer.Ordinal);
+        var stableGame = ModDb.Stable(inventory.Game, out _);
+        return inventory.Mods.Where(mod => mod.Id is not ("game" or "survival" or "creative" or UpdaterService.ModId))
+            .OrderBy(mod => mod.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(mod =>
+            {
+                var (status, detail) = mod switch
+                {
+                    _ when pins.Contains(mod.Id) => ("Pinned", "Pinned in the server updater config."),
+                    _ when counts[mod.Id] > 1 => ("Blocked", "Multiple installed sources have this mod ID."),
+                    _ when disabled.Contains(mod.Id) => ("Blocked", "The server has a disabled entry for this mod."),
+                    _ when !mod.Path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
+                        || !roots.Contains(Path.GetDirectoryName(mod.Path) ?? "") =>
+                        ("Blocked", "Only ZIPs in the server's resolved mod folders are eligible."),
+                    _ when !ModDb.ValidId(mod.Id) => ("Blocked", "The installed mod ID cannot be checked on ModDB."),
+                    _ when !ModDb.Stable(mod.Version, out _) || !stableGame =>
+                        ("Blocked", "The installed mod and game must both have stable version numbers."),
+                    _ => ((string?)null, "")
+                };
+                return new Row(new(mod.Id, mod.Version, inventory.Game, mod.Path), mod, status, detail);
+            }).ToArray();
+    }
+
+    private InstalledModEntry Entry(Inventory inventory, Row row)
+    {
+        var result = row.Status is null ? cache.GetValueOrDefault(row.Key) : null;
+        return new InstalledModEntry
+        {
+            Id = row.Mod.Id,
+            Label = $"{row.Mod.Name} [{row.Mod.Id}] {row.Mod.Version}"
+                + (inventory.Pins.Contains(row.Mod.Id) ? " (pinned)" : ""),
+            Status = row.Status ?? result?.Status ?? "Unchecked",
+            AvailableVersion = result?.Version ?? "",
+            CheckDetail = result is { Stale: true }
+                ? $"{result.Detail} The latest ModDB check failed."
+                : result?.Detail ?? row.Detail,
+            CheckedAt = result?.CheckedAt.ToString("O", CultureInfo.InvariantCulture) ?? "",
+            Stale = result?.Stale ?? false
+        };
+    }
+
+    private sealed record Row(CheckKey Key, Installed Mod, string? Status, string Detail);
+    private readonly record struct CheckKey(string Id, string Version, string Game, string Path);
+    private sealed record CheckResult(string Status, string Version, string Detail,
+        DateTimeOffset CheckedAt, DateTimeOffset LastAttempt, bool Stale, long Revision);
+}

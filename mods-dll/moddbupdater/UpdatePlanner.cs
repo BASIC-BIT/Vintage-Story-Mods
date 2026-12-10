@@ -1,0 +1,153 @@
+namespace ModDbUpdater;
+
+internal sealed record VerifiedCandidate(string ModId, string Version, int ReleaseId, string Sha256, Package Manifest);
+
+internal enum UpdatePlanIssueKind
+{
+    InvalidCandidate,
+    Duplicate,
+    Pinned,
+    Disabled,
+    InvalidDependency,
+    MissingDependency,
+    IncompatibleDependency,
+    UnavailableDependency
+}
+
+internal sealed record UpdatePlanIssue(UpdatePlanIssueKind Kind, string ModId, string Message,
+    string? DependencyId = null, string? Requirement = null);
+
+internal sealed record UpdatePlanValidation(VerifiedCandidate[] Candidates, Installed[] FinalInventory,
+    UpdatePlanIssue[] Issues)
+{
+    internal bool Accepted => Issues.Length == 0;
+}
+
+internal static class UpdatePlanner
+{
+    internal static UpdatePlanValidation Validate(Inventory inventory, IReadOnlyCollection<VerifiedCandidate> candidates)
+    {
+        var selected = candidates.OrderBy(candidate => candidate.ModId, StringComparer.Ordinal)
+            .ThenBy(candidate => candidate.ReleaseId)
+            .ThenBy(candidate => candidate.Version, StringComparer.Ordinal)
+            .ThenBy(candidate => candidate.Sha256, StringComparer.Ordinal)
+            .ToArray();
+        var issues = new List<UpdatePlanIssue>();
+        if (selected.Length == 0)
+            issues.Add(new(UpdatePlanIssueKind.InvalidCandidate, "", "Select at least one verified release."));
+
+        var byId = inventory.Mods.ToLookup(mod => mod.Id, StringComparer.Ordinal);
+        var replacements = new Dictionary<string, Installed>(StringComparer.Ordinal);
+        foreach (var choices in selected.GroupBy(candidate => candidate.ModId, StringComparer.Ordinal))
+        {
+            var id = choices.Key;
+            var originals = byId[id].ToArray();
+            if (choices.Count() > 1 || originals.Length > 1)
+            {
+                issues.Add(new(UpdatePlanIssueKind.Duplicate, id, $"Only one release and one installed copy of {id} may be in a plan."));
+                continue;
+            }
+
+            var candidate = choices.Single();
+            var original = originals.SingleOrDefault();
+            var issue = CheckCandidate(inventory, original, candidate);
+            if (issue is not null)
+            {
+                issues.Add(issue);
+                continue;
+            }
+
+            var manifest = candidate.Manifest;
+            replacements.Add(id, new Installed(id, original?.Name ?? id, manifest.Version, manifest.Side, "",
+                manifest.Dependencies.OrderBy(dependency => dependency.Key, StringComparer.Ordinal).ToArray(), Ready: false));
+        }
+
+        var unchanged = inventory.Mods.Where(mod => !replacements.ContainsKey(mod.Id) && !IsDisabled(inventory, mod))
+            .ToArray();
+        var final = unchanged.Concat(replacements.Values)
+            .OrderBy(mod => mod.Id, StringComparer.Ordinal)
+            .ThenBy(mod => mod.Path, StringComparer.Ordinal)
+            .ThenBy(mod => mod.Version, StringComparer.Ordinal)
+            .ToArray();
+        var finalById = final.ToLookup(mod => mod.Id, StringComparer.Ordinal);
+
+        var forward = new Queue<Installed>(replacements.Values);
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        var checkedEdges = new HashSet<(Installed Owner, string Dependency, string Requirement)>();
+        while (forward.TryDequeue(out var mod))
+        {
+            if (!visited.Add(mod.Id)) continue;
+            foreach (var (dependency, requirement) in mod.Dependencies.OrderBy(entry => entry.Key, StringComparer.Ordinal))
+                if (CheckDependency(mod, dependency, requirement) is { } provider)
+                    forward.Enqueue(provider);
+        }
+
+        foreach (var mod in final.Where(mod => !replacements.ContainsKey(mod.Id)))
+            foreach (var (dependency, requirement) in mod.Dependencies.OrderBy(entry => entry.Key, StringComparer.Ordinal))
+                if (replacements.ContainsKey(dependency))
+                    CheckDependency(mod, dependency, requirement);
+
+        return new(selected, final, issues.ToArray());
+
+        Installed? CheckDependency(Installed owner, string dependency, string requirement)
+        {
+            if (!checkedEdges.Add((owner, dependency, requirement))) return null;
+            var description = requirement is "" or "*" ? dependency : $"{dependency} {requirement} or newer";
+            UpdatePlanIssue Failure(UpdatePlanIssueKind kind, string reason) =>
+                new(kind, owner.Id, $"{owner.Id} requires {description}. {reason}", dependency, requirement);
+
+            var providers = finalById[dependency].ToArray();
+            if (!ModDb.ValidId(dependency) || dependency == owner.Id)
+                issues.Add(Failure(UpdatePlanIssueKind.InvalidDependency, "The dependency ID is invalid or refers to the mod itself."));
+            else if (dependency == "game")
+            {
+                if (!UpdaterService.Satisfies(inventory.Game, requirement))
+                    issues.Add(Failure(UpdatePlanIssueKind.IncompatibleDependency, $"The server is running game {inventory.Game}."));
+            }
+            else if (providers.Length > 1)
+                issues.Add(Failure(UpdatePlanIssueKind.Duplicate, $"Multiple installed copies use the ID {dependency}."));
+            else if (providers.SingleOrDefault() is not { } provider)
+            {
+                if (HasDisabledSelection(inventory, dependency))
+                    issues.Add(Failure(UpdatePlanIssueKind.Disabled, $"{dependency} has a disabled ID or version."));
+                else if (inventory.Pins.Contains(dependency))
+                    issues.Add(Failure(UpdatePlanIssueKind.Pinned, $"{dependency} is pinned."));
+                else
+                    issues.Add(Failure(UpdatePlanIssueKind.MissingDependency, $"Add a compatible release of {dependency} to the plan."));
+            }
+            else if (!UpdaterService.Satisfies(provider.Version, requirement))
+                issues.Add(Failure(UpdatePlanIssueKind.IncompatibleDependency, $"The plan has {dependency} {provider.Version}."));
+            else if (provider.Side == "client" || (!provider.Ready && !replacements.ContainsKey(dependency)))
+                issues.Add(Failure(UpdatePlanIssueKind.UnavailableDependency, $"{dependency} is not running on the server."));
+            else
+                return provider;
+            return null;
+        }
+    }
+
+    private static UpdatePlanIssue? CheckCandidate(Inventory inventory, Installed? original, VerifiedCandidate candidate)
+    {
+        var id = candidate.ModId;
+        var manifest = candidate.Manifest;
+        if (!ModDb.ValidId(id) || candidate.ReleaseId <= 0 || candidate.Sha256.Length != 64
+            || !candidate.Sha256.All(Uri.IsHexDigit) || !ModDb.Stable(candidate.Version, out _)
+            || manifest.Id != id || manifest.Version != candidate.Version
+            || manifest.Side is not ("server" or "universal")
+            || (original is not null && original.Side != manifest.Side))
+            return new(UpdatePlanIssueKind.InvalidCandidate, id, $"The verified ZIP for {id} does not match an eligible exact release.");
+
+        if (id is "game" or "creative" or "survival" or UpdaterService.ModId)
+            return new(UpdatePlanIssueKind.InvalidCandidate, id, $"{id} cannot be changed by this updater.");
+        if (inventory.Pins.Contains(id))
+            return new(UpdatePlanIssueKind.Pinned, id, $"{id} is pinned.");
+        if (HasDisabledSelection(inventory, id))
+            return new(UpdatePlanIssueKind.Disabled, id, $"{id} has a disabled ID or version.");
+        return null;
+    }
+
+    private static bool HasDisabledSelection(Inventory inventory, string id) =>
+        inventory.Disabled.Any(key => key == id || key.StartsWith(id + "@", StringComparison.Ordinal));
+
+    private static bool IsDisabled(Inventory inventory, Installed mod) =>
+        inventory.Disabled.Contains(mod.Id) || inventory.Disabled.Contains($"{mod.Id}@{mod.Version}");
+}

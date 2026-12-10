@@ -1,0 +1,105 @@
+namespace ModDbUpdater;
+
+internal sealed partial class UpdaterService
+{
+    private async Task<UpdaterResult> Browse(Inventory inventory, UpdateRequest request, CancellationToken cancel)
+    {
+        if (request.Action == "details")
+        {
+            var detail = await modDb.Details(request.ModId, cancel);
+            if (detail is null) return new("ModDB no longer lists this mod.");
+            var entry = new CatalogEntry
+            {
+                Id = request.ModId, Name = detail.Name, Summary = detail.Description, Side = detail.Side,
+                Author = detail.Author, Tags = detail.Tags, Thumbnail = detail.LogoUrl ?? "",
+                Images = detail.ImageUrls, Url = detail.PublicUrl
+            };
+            return new($"{entry.Name}\n{entry.Url}\n{entry.Summary}", CatalogDetail: entry);
+        }
+
+        var sort = Enum.TryParse<CatalogSort>(request.Sort, out var parsed) && Enum.IsDefined(parsed)
+            ? parsed : CatalogSort.RecentlyUpdated;
+        var page = await modDb.Search(request.SearchText, request.AllGameVersions ? null : inventory.Game,
+            request.TagId == 0 ? [] : [request.TagId], sort, Math.Max(0, request.Page - 1), cancel);
+        // Tag lookup is ancillary. Search remains useful when that endpoint is unavailable.
+        CatalogTag[] tags = [];
+        try
+        {
+            tags = (await modDb.Tags(cancel)).Select(tag => new CatalogTag { Id = tag.Id, Name = tag.Name }).ToArray();
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException)
+        {
+        }
+
+        var entries = page.Mods.Select(item => new CatalogEntry
+        {
+            Id = item.Id, Name = item.Name, Summary = item.Summary, Author = item.Author,
+            Tags = item.Tags, Side = item.Side, Thumbnail = item.LogoUrl ?? "", Url = item.PublicUrl
+        }).ToArray();
+        var text = entries.Length == 0 ? "No mods match this search."
+            : string.Join('\n', entries.Select(item => $"{item.Id} · {item.Name}"));
+        return new(text, Catalog: entries, CatalogTags: tags, CatalogPage: page.Page + 1,
+            CatalogTotal: page.Total, CatalogHasMore: page.HasMore, CatalogTruncated: page.Truncated);
+    }
+
+    private string TrialBanner(Inventory inventory, string directory)
+    {
+        try
+        {
+            var sets = new ModSetJournal(directory, inventory.Roots);
+            var set = sets.Read();
+            var journal = new TrialJournal(directory, inventory.InRoots);
+            var single = journal.Read();
+            if (UseSet(directory, set, single))
+                return SetStatus(inventory, sets, set!).TrialSummary;
+            return single is null || single.Phase is TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed
+                ? "" : Status(inventory, journal, single).TrialSummary;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
+            or System.Text.Json.JsonException)
+        {
+            return "Trial status unavailable. Open Update trial for details.";
+        }
+    }
+
+    private static void CheckPermittedMod(Inventory inventory, string id)
+    {
+        if (id is "game" or "creative" or "survival" or ModId || inventory.Pins.Contains(id)
+            || inventory.Disabled.Any(key => key == id || key.StartsWith(id + "@", StringComparison.Ordinal)))
+            throw new InvalidOperationException("Built-in, pinned, updater, and version-disabled IDs are ineligible.");
+    }
+
+    private static string CheckAbsent(Inventory inventory, string id, string? armedCandidate = null)
+    {
+        CheckPermittedMod(inventory, id);
+        if (inventory.Mods.Any(mod => mod.Id == id && mod.Path != armedCandidate))
+            throw new InvalidOperationException("This mod already has an installed source.");
+        var root = Path.Combine(inventory.DataPath, "Mods");
+        if (!inventory.Roots.Contains(root) || !Directory.Exists(root))
+            throw new InvalidOperationException("The server does not have an existing data Mods directory in its search paths.");
+        Paths.RequireUnlinked(root);
+        ScanForDuplicates(inventory, id, null, armedCandidate);
+        return root;
+    }
+
+    internal static void CheckInstallPackage(Inventory inventory, string id, string version, Package package)
+    {
+        if (package.Side == "client")
+            throw new InvalidDataException("Client-only mods cannot be installed on this server.");
+        CheckPackage(inventory, new Installed(id, id, version, package.Side, "", [], false), version, package);
+        foreach (var dependency in package.Dependencies.Keys)
+        {
+            if (dependency == "game" || inventory.Find(dependency) is not { } provider
+                || !provider.Path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) continue;
+            Paths.RequireUnlinked(provider.Path);
+            var current = ReadArchiveMetadata(provider.Path);
+            if (current.Id != provider.Id || current.Version != provider.Version || current.Side != provider.Side)
+                throw new InvalidOperationException($"The dependency ZIP changed since startup. Restart or review {provider.Path}.");
+            ScanForDuplicates(inventory, provider.Id, provider.Path, null);
+        }
+    }
+
+    private static bool OriginalLoaded(Inventory inventory, Trial trial) => trial.IsInstall
+        ? inventory.Ready && inventory.Mods.All(mod => mod.Id != trial.ModId)
+        : Matches(inventory, trial.ModId, trial.OriginalVersion, trial.OriginalPath);
+}

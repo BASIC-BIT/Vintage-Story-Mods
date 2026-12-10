@@ -1,0 +1,276 @@
+namespace ModDbUpdater;
+
+internal sealed partial class UpdaterService
+{
+    private static bool Closed(Trial trial) =>
+        trial.Phase is TrialPhase.Accepted or TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed;
+
+    private static bool UseSet(string directory, ModSetTrial? set, Trial? single)
+    {
+        if (set is null) return false;
+        if (single is null) return true;
+        if (!ModSetJournal.IsTerminal(set)) return true;
+        if (!Closed(single)) return false;
+        // Only the default view uses timestamps. All mutations still bind to a journal ID.
+        return File.GetLastWriteTimeUtc(Path.Combine(directory, "pending-set.json"))
+            >= File.GetLastWriteTimeUtc(Path.Combine(directory, "pending.json"));
+    }
+
+    private async Task<UpdaterResult> BuildSet(Inventory inventory, ModSetJournal journal, ChangeTarget[] targets,
+        Func<Task<bool>> mayMutate, CancellationToken cancel)
+    {
+        if (!OperatingSystem.IsLinux())
+            return new("This server can review versions. Set activation requires Linux directory exchange.");
+        var id = Guid.NewGuid();
+        var work = journal.TrialDirectory(id);
+        var members = new List<ModSetMember>();
+        var candidates = new List<VerifiedCandidate>();
+        var root = Path.Combine(inventory.DataPath, "Mods");
+        if (!inventory.Roots.Contains(root) || !Directory.Exists(root))
+            return new("Plan changes require the server's data Mods directory in its active search paths.");
+        CheckPlanDiskInventory(inventory);
+        if (!await mayMutate()) return new("Server control permission is required.");
+        Paths.RequireUnlinked(work);
+        Directory.CreateDirectory(work);
+        var stateDirectory = Path.GetDirectoryName(work)!;
+        Paths.SyncDirectory(Path.GetDirectoryName(stateDirectory)!);
+        Paths.SyncDirectory(stateDirectory);
+        var staged = new List<string>();
+        try
+        {
+            foreach (var target in targets)
+            {
+                var original = inventory.Find(target.ModId);
+                if (original is null) CheckAbsent(inventory, target.ModId);
+                else
+                {
+                    CheckOriginal(inventory, original);
+                    if (Path.GetDirectoryName(original.Path) != root)
+                        return new($"{original.Name} is in a different mod root. A plan can change one data Mods directory.");
+                }
+
+                var release = await ResolveTarget(inventory, target, original?.Version, cancel);
+                var url = await modDb.Resolve(target.ModId, release, cancel);
+                var path = journal.Staged(id, target.ModId);
+                staged.Add(path);
+                if (!await mayMutate()) return new("Server control permission is required.");
+                await modDb.Download(url, path, cancel);
+                var package = Archive.Verify(path);
+                var hash = Archive.Hash(path);
+                candidates.Add(new VerifiedCandidate(target.ModId, release.Version, release.Id, hash, package));
+                members.Add(new ModSetMember(target.ModId, original?.Version, original?.Path,
+                    original is null ? null : Archive.Hash(original.Path), release.Version,
+                    Path.Combine(root, $"moddb-set-{id:N}-{target.ModId}.zip"), hash, release.Id, release.FileId));
+            }
+
+            var plan = UpdatePlanner.Validate(inventory, candidates);
+            if (!plan.Accepted)
+            {
+                var details = string.Join('\n', plan.Issues.Select(issue => issue.Message).Distinct());
+                return new(details, Presentation: new UpdatePresentation
+                {
+                    Heading = "Plan blocked",
+                    Summary = "Review the dependency and source conflicts before preparing another plan.",
+                    DetailsLabel = "Conflicts", Details = details
+                });
+            }
+
+            if (!await mayMutate()) return new("Server control permission is required.");
+            CheckPlanDiskInventory(inventory);
+            foreach (var entry in members)
+            {
+                if (entry.OriginalPath is null) CheckAbsent(inventory, entry.ModId);
+                else
+                {
+                    CheckOriginal(inventory, inventory.Find(entry.ModId)!);
+                    TrialJournal.Expect(entry.OriginalPath, entry.OriginalHash!);
+                }
+                TrialJournal.ExpectAbsent(entry.CandidatePath);
+            }
+            Paths.SyncDirectory(work);
+            return SetStatus(inventory, journal, journal.Begin(id, members, root, boot));
+        }
+        finally
+        {
+            // A replacement tree, including one left by an interrupted Begin, belongs to recovery.
+            if (Directory.Exists(work) && !Directory.EnumerateDirectories(work).Any())
+            {
+                foreach (var path in staged) File.Delete(path);
+                if (!Directory.EnumerateFileSystemEntries(work).Any()) Directory.Delete(work);
+            }
+        }
+    }
+
+    private static void CheckPlanDiskInventory(Inventory inventory)
+    {
+        var tracked = inventory.Mods.Where(mod => mod.Id is not ("game" or "creative" or "survival"))
+            .Where(mod => mod.Path.Length > 0).ToLookup(mod => mod.Path, StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var root in inventory.Roots.Where(Directory.Exists))
+        {
+            Paths.RequireUnlinked(root);
+            foreach (var entry in Directory.EnumerateFileSystemEntries(root))
+            {
+                var extension = Path.GetExtension(entry).ToLowerInvariant();
+                if (extension != ".zip")
+                {
+                    if (tracked.Contains(entry)
+                        || Directory.Exists(entry) && (File.Exists(Path.Combine(entry, "modinfo.json"))
+                            || Directory.EnumerateFiles(entry).Any(file => Path.GetExtension(file).ToLowerInvariant() is ".dll" or ".cs")))
+                        throw new InvalidOperationException($"A set needs verifiable ZIP metadata for every mod source. Check {entry}.");
+                    continue;
+                }
+                Paths.RequireUnlinked(entry);
+                var package = ReadArchiveMetadata(entry);
+                var original = tracked[entry].SingleOrDefault()
+                    ?? throw new InvalidOperationException($"The ZIP does not match the running inventory. Restart or review {entry} before planning.");
+                if (package.Id != original.Id || package.Version != original.Version || package.Side != original.Side
+                    || !package.Dependencies.OrderBy(item => item.Key, StringComparer.Ordinal)
+                        .SequenceEqual(original.Dependencies.OrderBy(item => item.Key, StringComparer.Ordinal))
+                    || !seen.Add(entry))
+                    throw new InvalidOperationException($"The running dependency metadata differs from {entry}. Restart before planning.");
+            }
+        }
+        if (tracked.Any(entry => !seen.Contains(entry.Key)))
+            throw new InvalidOperationException("An enabled mod source is missing or outside the verified ZIP inventory.");
+    }
+
+    private async Task<Release> ResolveTarget(Inventory inventory, ChangeTarget target, string? original,
+        CancellationToken cancel)
+    {
+        var releases = await modDb.Releases(target.ModId, original, inventory.Game, cancel);
+        var eligible = target.Kind switch
+        {
+            "downgrade" when original is not null => releases.Downgrades,
+            "update" when original is not null => releases.Exact,
+            "install" when original is null => releases.Exact,
+            "" => releases.Exact,
+            _ => []
+        };
+        return eligible.SingleOrDefault(release => release.Id == target.ReleaseId)
+            ?? throw new InvalidOperationException($"Release {target.ReleaseId} for {target.ModId} is no longer eligible for this action.");
+    }
+
+    private async Task<UpdaterResult> ExecuteSet(Inventory inventory, ModSetJournal journal, ModSetTrial trial,
+        string action, Guid requested, Func<Task<bool>> mayMutate, CancellationToken cancel)
+    {
+        if (!journal.HasExpectedRoots(trial))
+            return new("The server's mod search paths changed during the trial. Review the recorded paths.",
+                TrialId: trial.Id, RecoveryInstructions: SetRecovery(journal, trial));
+        if (action == "status") return SetStatus(inventory, journal, trial);
+        if (action == "observe")
+        {
+            if (!OperatingSystem.IsLinux()) return SetStatus(inventory, journal, trial);
+            trial = journal.Reconcile(trial, boot);
+            if (trial.Boot != boot && (trial.Phase is TrialPhase.Armed or TrialPhase.Accepted)
+                && SetOriginalLoaded(inventory, trial) && ModSetActivation.IsOriginalActive(trial.Evidence, inventory.Roots))
+                trial = journal.Transition(trial, TrialPhase.RollingBack, boot);
+            if (trial.Boot != boot && trial.Phase == TrialPhase.RollbackAwaitingRestart
+                && SetOriginalLoaded(inventory, trial))
+                trial = journal.Transition(trial, TrialPhase.Restored, boot);
+            return SetStatus(inventory, journal, trial);
+        }
+        if (requested != trial.Id) return new("The pending trial changed. Refresh and try again.");
+
+        if (trial.Phase == TrialPhase.Verified && (action is "arm" or "recheck"))
+        {
+            CheckPlanDiskInventory(inventory);
+            if (journal.Inspect(trial) != ModSetState.Original)
+                throw new IOException("The mod set changed. Review the recorded directories.");
+            var verified = new List<VerifiedCandidate>();
+            foreach (var item in trial.Members)
+            {
+                var original = inventory.Find(item.ModId);
+                if (item.OriginalPath is null) CheckAbsent(inventory, item.ModId);
+                else
+                {
+                    if (original?.Path != item.OriginalPath || original.Version != item.OriginalVersion)
+                        return new($"{item.ModId} changed since review. Prepare the plan again.");
+                    CheckOriginal(inventory, original);
+                    TrialJournal.Expect(item.OriginalPath, item.OriginalHash!);
+                }
+                var choices = await modDb.Releases(item.ModId, item.OriginalVersion, inventory.Game, cancel);
+                var approved = choices.Exact.Concat(choices.Downgrades).SingleOrDefault(release => release.Id == item.ReleaseId);
+                if (approved is null || approved.Version != item.CandidateVersion
+                    || item.FileId > 0 && approved.FileId != item.FileId)
+                    return new($"{item.ModId} no longer offers the exact approved release.");
+                await modDb.Resolve(item.ModId, approved, cancel);
+                var path = journal.Staged(trial.Id, item.ModId);
+                TrialJournal.Expect(path, item.CandidateHash);
+                verified.Add(new VerifiedCandidate(item.ModId, item.CandidateVersion, item.ReleaseId,
+                    item.CandidateHash, Archive.Verify(path)));
+            }
+            var plan = UpdatePlanner.Validate(inventory, verified);
+            if (!plan.Accepted) return new(string.Join('\n', plan.Issues.Select(issue => issue.Message)));
+            if (action == "recheck") return SetStatus(inventory, journal, trial);
+        }
+
+        if (!await mayMutate()) return new("Server control permission is required.");
+        var next = action switch
+        {
+            "arm" when trial.Phase == TrialPhase.Verified => TrialPhase.Arming,
+            "discard" when trial.Phase == TrialPhase.Verified => TrialPhase.Cancelled,
+            "cancel" when trial.Phase == TrialPhase.Armed && trial.Boot == boot => TrialPhase.Cancelling,
+            "accept" when trial.Phase == TrialPhase.Armed && trial.Boot != boot && SetCandidateLoaded(inventory, trial) => TrialPhase.Accepted,
+            "rollback" when trial.Phase is TrialPhase.Armed or TrialPhase.Accepted => TrialPhase.RollingBack,
+            "close-recovery" when trial.Phase == TrialPhase.RollbackAwaitingRestart && trial.Boot != boot
+                && inventory.Ready => TrialPhase.RecoveryClosed,
+            _ => (TrialPhase?)null
+        };
+        if (next == TrialPhase.Arming) CheckPlanDiskInventory(inventory);
+        if (next is not null) trial = journal.Transition(trial, next.Value, boot);
+        else if (action == "resume" && trial.Phase is TrialPhase.Arming or TrialPhase.Cancelling or TrialPhase.RollingBack)
+            trial = journal.Reconcile(trial, boot);
+        else return new("That action is unavailable in the current trial state.");
+        return SetStatus(inventory, journal, trial);
+    }
+
+    private static bool SetCandidateLoaded(Inventory inventory, ModSetTrial trial) => trial.Members.All(item =>
+        Matches(inventory, item.ModId, item.CandidateVersion, item.CandidatePath));
+
+    private static bool SetOriginalLoaded(Inventory inventory, ModSetTrial trial) => inventory.Ready && trial.Members.All(item =>
+        item.OriginalPath is null ? inventory.Mods.All(mod => mod.Id != item.ModId)
+            : Matches(inventory, item.ModId, item.OriginalVersion!, item.OriginalPath));
+
+    private UpdaterResult SetStatus(Inventory inventory, ModSetJournal journal, ModSetTrial trial)
+    {
+        var (heading, summary, actions) = trial.Phase switch
+        {
+            TrialPhase.Verified => ("Plan verified", "Review the entire mod set before arming it.", new[] { "arm", "recheck", "discard" }),
+            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "Any restart can load this mod set.", ["cancel"]),
+            TrialPhase.Armed when SetCandidateLoaded(inventory, trial) => ("Trial is running", "The server loaded every approved ZIP and the world ticked.", ["accept", "rollback"]),
+            TrialPhase.Armed => ("Trial startup unconfirmed", "The server did not confirm every approved ZIP.", ["rollback"]),
+            TrialPhase.Accepted => ("Plan kept", "The prior directory is retained for rollback. Rolling back also moves aside files added to Mods since arming.", ["rollback"]),
+            TrialPhase.RollbackAwaitingRestart when trial.Boot != boot && inventory.Ready =>
+                ("Original startup unconfirmed", "Check what loaded and confirm recovery before closing it.", ["close-recovery"]),
+            TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "The prior files are in place.", []),
+            TrialPhase.Restored => ("Original mod set restored", "The restored inventory was confirmed after startup.", []),
+            TrialPhase.Cancelled => ("Plan withdrawn", "The updater will no longer activate this plan.", []),
+            TrialPhase.RecoveryClosed => ("Recovery closed", "The original files are in place. Check startup logs.", []),
+            _ => ("Recovery action needed", "An interrupted filesystem operation needs reconciliation.", ["resume"])
+        };
+        var changes = string.Join('\n', trial.Members.Select(item =>
+            $"{item.ModId} · {item.OriginalVersion ?? "Not installed"} → {item.CandidateVersion} · ModDB {item.ReleaseId}"));
+        if (trial.PreserveDisplaced && trial.Phase is (TrialPhase.RollbackAwaitingRestart or TrialPhase.Restored
+            or TrialPhase.RecoveryClosed or TrialPhase.Cancelled))
+            summary += $" The displaced directory, including later file changes, is preserved at {trial.Evidence.ReplacementRoot}.";
+        var recovery = trial.Phase is TrialPhase.Restored or TrialPhase.RecoveryClosed or TrialPhase.Cancelled
+            ? "" : SetRecovery(journal, trial);
+        var presentation = new UpdatePresentation
+        {
+            Heading = heading, Summary = summary, Context = $"{trial.Members.Length} planned change(s)",
+            DetailsLabel = "Reviewed releases", Details = changes
+        };
+        return new($"{heading}\n{summary}\n{changes}" + (recovery.Length == 0 ? "" : $"\n\n{recovery}"), actions, TrialId: trial.Id,
+            Presentation: presentation, TrialSummary: $"{trial.Members.Length} planned change(s) · {heading}",
+            RecoveryInstructions: recovery);
+    }
+
+    private static string SetRecovery(ModSetJournal journal, ModSetTrial trial) =>
+        $"Keep a restorable backup of world, configs and mod data. Stop the server and suspend host restart attempts before recovery."
+        + $"\nRead the recorded phase and fingerprints in {journal.JournalPath}."
+        + $"\nActive Mods directory: {trial.Evidence.ActiveRoot}"
+        + $"\nRetained directory: {trial.Evidence.ReplacementRoot}"
+        + "\nIf the candidate tree was activated, move the active directory to an unused location outside all mod roots, then rename the intact prior directory to the recorded active path. Finally rename the displaced candidate directory to the exact recorded retained path. Keep all three renames on the same filesystem so the updater can identify the original directories. Preserve both copies. If the two directories cannot be identified, inspect the record and hashes before moving anything."
+        + "\nRestore the world backup if the trial changed persistent data, then restart normally.";
+}
