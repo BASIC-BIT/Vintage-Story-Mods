@@ -1,0 +1,447 @@
+using System.IO.Compression;
+using System.Text.Json;
+using ProperVersion;
+
+namespace ModDbUpdater;
+
+internal sealed record Installed(string Id, string Name, string Version, string Side, string Path,
+    KeyValuePair<string, string>[] Dependencies, bool Ready);
+
+internal sealed record Inventory(Installed[] Mods, string[] Roots, string[] Disabled, string[] Pins,
+    string DataPath, string Game, bool Ready, int SkippedEntries)
+{
+    internal Installed? Find(string id)
+    {
+        var matching = Mods.Where(mod => mod.Id == id).ToArray();
+        if (matching.Length <= 1) return matching.FirstOrDefault();
+        var running = matching.Where(mod => mod.Ready).ToArray();
+        return running.Length == 1 ? running[0] : null;
+    }
+    internal bool InRoots(string path) => Roots.Any(root =>
+        path == root || path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
+}
+
+internal sealed record UpdaterResult(string Text, string[]? Actions = null, int ReleaseId = 0,
+    Guid TrialId = default, InstalledModEntry[]? InstalledMods = null, UpdatePresentation? Presentation = null,
+    ModVersionEntry[]? Releases = null);
+
+internal sealed class UpdaterService : IDisposable
+{
+    internal const string ModId = "moddbupdater";
+    private readonly Guid boot = Guid.NewGuid();
+    private readonly ModDb modDb = new();
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly SemaphoreSlim mutex = new(1);
+
+    internal async Task<UpdaterResult> Execute(Inventory inventory, string action, string id,
+        int releaseId, Guid trialId, Func<Task<bool>> mayMutate)
+    {
+        if (!mutex.Wait(0)) return new("Another update operation is running. Try again shortly.");
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            timeout.CancelAfter(action == "download" ? TimeSpan.FromMinutes(12) : TimeSpan.FromMinutes(2));
+            var cancel = timeout.Token;
+            var directory = Path.GetFullPath(Path.Combine(inventory.DataPath, "ModConfig", ModId));
+            if (action == "installed")
+            {
+                var items = inventory.Mods.Where(item => item.Id is not ("game" or "survival" or "creative" or ModId))
+                    .OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase)
+                    .Select(item => new InstalledModEntry
+                    {
+                        Id = item.Id,
+                        Label = $"{item.Name} [{item.Id}] {item.Version}"
+                            + (inventory.Pins.Contains(item.Id) ? " (pinned)" : "")
+                    }).ToArray();
+                var summary = string.Join('\n', items.Select(item => item.Label));
+                if (inventory.SkippedEntries > 0)
+                    summary += $"\n{inventory.SkippedEntries} loader entries had incomplete metadata. Check the server log.";
+                return new UpdaterResult(summary, InstalledMods: items);
+            }
+            if (action is "review" or "versions")
+            {
+                var local = inventory.Find(id) ?? throw new InvalidOperationException("The enabled mod is absent or has an ambiguous loaded source.");
+                var (options, advisory, catalog) = await modDb.Releases(id, local.Version, inventory.Game, cancel);
+                if (action == "versions")
+                {
+                    var versions = catalog.Select(item => new ModVersionEntry
+                    {
+                        Id = item.Release.Id, Version = item.Release.Version, Status = item.BlockReason ?? "Compatible update"
+                    }).ToArray();
+                    var text = versions.Length == 0 ? "No public releases found on ModDB."
+                        : string.Join('\n', versions.Select(entry => $"{entry.Version} (release {entry.Id}) · {entry.Status}"));
+                    return new(text, Presentation: new UpdatePresentation
+                    {
+                        Heading = "All versions",
+                        Context = $"{local.Name}  ·  Installed {local.Version}",
+                        Summary = versions.Length == 0 ? text : "Select a release to review."
+                    }, Releases: versions);
+                }
+
+                var selected = releaseId == 0 ? options.FirstOrDefault() : options.FirstOrDefault(x => x.Id == releaseId);
+                if (selected is null)
+                {
+                    if (releaseId != 0)
+                    {
+                        var listing = catalog.FirstOrDefault(item => item.Release.Id == releaseId);
+                        if (listing is null) return new("The requested release is no longer listed for this mod.");
+                        var tags = listing.Tags.Length == 0 ? "No game versions listed"
+                            : $"Game versions: {string.Join(", ", listing.Tags.Take(8))}"
+                                + (listing.Tags.Length > 8 ? $" (+{listing.Tags.Length - 8} more)" : "");
+                        var unavailable = new UpdatePresentation
+                        {
+                            Heading = "Release details",
+                            Context = $"{local.Name}  ·  {listing.Release.Version}",
+                            Summary = $"{listing.BlockReason}  ·  ModDB release {releaseId}\n{tags}",
+                            DetailsLabel = "Release notes",
+                            Details = listing.Release.Changelog ?? ""
+                        };
+                        return new($"{unavailable.Context}\n{unavailable.Summary}\n{unavailable.Details}",
+                            Presentation: unavailable);
+                    }
+                    return new($"{local.Name} {local.Version}. No newer stable release tags game {inventory.Game}."
+                        + (advisory is null ? "" : $"\nAn older game patch is tagged for {advisory}"));
+                }
+                var presentation = new UpdatePresentation
+                {
+                    Heading = "Update available",
+                    Context = $"{local.Name}  ·  {local.Version} → {selected.Version}",
+                    Summary = $"Vintage Story {selected.Tag}  ·  ModDB release {selected.Id}",
+                    DetailsLabel = "Release notes",
+                    Details = selected.Changelog ?? ""
+                };
+                var summary = $"{local.Name} {local.Version} → {selected.Version} (release {selected.Id})"
+                    + $"\nGame tag: {selected.Tag}\n{selected.Changelog}";
+                try
+                {
+                    await modDb.Resolve(id, selected, cancel);
+                    CheckOriginal(inventory, local);
+                }
+                catch (InvalidOperationException invalid)
+                {
+                    presentation.Heading = "Update blocked";
+                    presentation.Summary += $"\n{invalid.Message}";
+                    return new($"{summary}\n\nBlocked: {invalid.Message}", Presentation: presentation);
+                }
+                presentation.Summary += "\nThe updater checks ZIP metadata and dependencies during download.";
+                return new($"{summary}\n\nThe updater checks ZIP metadata and dependencies after download.",
+                    ["download"], selected.Id, Presentation: presentation);
+            }
+            var journal = new TrialJournal(directory, inventory.InRoots);
+            var trial = journal.Read();
+            if (trial is not null && !journal.HasExpectedRoots(trial)
+                && (inventory.InRoots(directory) || trial.Phase is not
+                    (TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed)))
+                return new UpdaterResult($"Trial files no longer match the mod search paths. Check the recorded paths before changing files."
+                    + $"\nOriginal: {trial.OriginalPath}\nCandidate: {trial.CandidatePath}"
+                    + $"\nTrial storage: {journal.TrialDirectory(trial.Id)}\nSearch paths: {string.Join(", ", inventory.Roots)}",
+                    TrialId: trial.Id);
+            if (inventory.InRoots(directory))
+                return new($"The updater state directory is inside a mod search path. Check {directory}");
+            if (action == "download")
+            {
+                if (trial is not null && trial.Phase is not (TrialPhase.Accepted or TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed))
+                    return new("Finish the pending trial before downloading another candidate.");
+                var local = inventory.Find(id) ?? throw new InvalidOperationException("The enabled mod is absent or has an ambiguous loaded source.");
+                CheckOriginal(inventory, local);
+                var release = await Select(inventory, id, local.Version, releaseId, cancel);
+                var uri = await modDb.Resolve(id, release, cancel);
+                if (!await mayMutate()) return new("Server control permission is required.");
+                var newId = Guid.NewGuid();
+                var work = journal.TrialDirectory(newId);
+                Paths.RequireUnlinked(work);
+                Directory.CreateDirectory(work);
+                Paths.SyncDirectory(Path.GetDirectoryName(directory)!);
+                Paths.SyncDirectory(directory);
+                var partial = Path.Combine(work, "download.part");
+                var staged = Path.Combine(work, "candidate.zip");
+                try
+                {
+                    await modDb.Download(uri, partial, cancel);
+                    var candidate = Archive.Verify(partial);
+                    cancel.ThrowIfCancellationRequested();
+                    CheckPackage(inventory, local, release.Version, candidate);
+                    if (!await mayMutate()) return new("Server control permission is required.");
+                    CheckOriginal(inventory, local);
+                    File.Move(partial, staged);
+                }
+                finally
+                {
+                    File.Delete(partial);
+                    if (!Directory.EnumerateFileSystemEntries(work).Any())
+                        Directory.Delete(work);
+                }
+                Paths.SyncDirectory(work);
+                trial = new Trial(newId, id, local.Version, release.Version, release.Id, local.Path,
+                    Archive.Hash(local.Path), Path.Combine(Path.GetDirectoryName(local.Path)!, $"moddb-trial-{newId:N}.zip"),
+                    Archive.Hash(staged), TrialPhase.Verified, boot);
+                journal.Begin(trial);
+                return Status(inventory, journal, trial);
+            }
+            if (trial is null) return new("No pending update.");
+            if (action == "status") return Status(inventory, journal, trial);
+            if (action == "observe")
+            {
+                if (!OperatingSystem.IsLinux()) return Status(inventory, journal, trial);
+                trial = journal.Reconcile(trial, boot);
+                if (trial.Phase is TrialPhase.Armed or TrialPhase.Accepted or TrialPhase.RollbackAwaitingRestart
+                    && trial.Boot != boot && Matches(inventory, trial.ModId, trial.OriginalVersion, trial.OriginalPath)
+                    && !Paths.Exists(trial.CandidatePath) && journal.OriginalRestored(trial))
+                    trial = journal.Transition(trial, TrialPhase.Restored, boot);
+                return Status(inventory, journal, trial);
+            }
+            if (trial.Id != trialId) return new("The pending trial changed. Refresh and try again.");
+            if (action == "recheck")
+            {
+                await Recheck(inventory, journal, trial, cancel);
+                return Status(inventory, journal, trial) with { Text = "Candidate revalidated.\n" + Status(inventory, journal, trial).Text };
+            }
+            if (action == "close-recovery" && trial.Phase == TrialPhase.RollbackAwaitingRestart
+                && trial.Boot != boot && inventory.Ready)
+            {
+                if (!await mayMutate()) return new("Server control permission is required.");
+                journal.OriginalRestored(trial);
+                trial = journal.Transition(trial, TrialPhase.RecoveryClosed, boot);
+                return Status(inventory, journal, trial);
+            }
+            if (action == "discard" && trial.Phase == TrialPhase.Verified)
+            {
+                if (!await mayMutate()) return new("Server control permission is required.");
+                trial = journal.DiscardDownload(trial, boot);
+                return Status(inventory, journal, trial);
+            }
+            if (!OperatingSystem.IsLinux())
+                return new("Moving trial ZIPs requires a supported Linux server.");
+            if (action == "arm" && trial.Phase == TrialPhase.Verified)
+            {
+                await Recheck(inventory, journal, trial, cancel);
+                if (!await mayMutate()) return new("Server control permission is required.");
+                VerifyAtomicMove(journal, trial);
+                trial = journal.Transition(trial, TrialPhase.Arming, boot);
+                return Status(inventory, journal, trial);
+            }
+            if (!await mayMutate()) return new("Server control permission is required.");
+            if (action == "cancel" && trial.Phase == TrialPhase.Armed && trial.Boot == boot)
+                trial = journal.Transition(trial, TrialPhase.Cancelling, boot);
+            else if (action == "accept" && trial.Phase == TrialPhase.Armed && trial.Boot != boot
+                && Matches(inventory, trial.ModId, trial.CandidateVersion, trial.CandidatePath))
+                trial = journal.Transition(trial, TrialPhase.Accepting, boot);
+            else if (action == "rollback" && trial.Phase is TrialPhase.Armed or TrialPhase.Accepted)
+                trial = journal.Transition(trial, TrialPhase.RollingBack, boot);
+            else if (action == "resume" && trial.Phase is TrialPhase.Arming or TrialPhase.Cancelling
+                or TrialPhase.Accepting or TrialPhase.RollingBack)
+                trial = journal.Reconcile(trial, boot);
+            else
+                return new("That action is unavailable in the current trial state.");
+            return Status(inventory, journal, trial);
+        }
+        finally
+        {
+            mutex.Release();
+        }
+    }
+
+    private async Task<Release> Select(Inventory inventory, string id, string original, int releaseId, CancellationToken cancel)
+    {
+        var (options, _, _) = await modDb.Releases(id, original, inventory.Game, cancel);
+        return options.SingleOrDefault(release => release.Id == releaseId)
+            ?? throw new InvalidOperationException("The reviewed release is no longer eligible. Review again.");
+    }
+
+    private async Task Recheck(Inventory inventory, TrialJournal journal, Trial trial, CancellationToken cancel)
+    {
+        if (trial.Phase is not (TrialPhase.Verified or TrialPhase.Armed))
+            throw new InvalidOperationException("Revalidation is available before and during an armed trial.");
+        var local = inventory.Find(trial.ModId) ?? throw new InvalidOperationException("The mod is absent from the enabled inventory.");
+        var release = await Select(inventory, trial.ModId, trial.OriginalVersion, trial.ReleaseId, cancel);
+        await modDb.Resolve(trial.ModId, release, cancel);
+        var candidate = trial.Phase == TrialPhase.Verified ? journal.Staged(trial) : trial.CandidatePath;
+        TrialJournal.Expect(candidate, trial.CandidateHash);
+        TrialJournal.Expect(trial.OriginalPath, trial.OriginalHash);
+        CheckOriginal(inventory, local, trial);
+        CheckPackage(inventory, local, trial.CandidateVersion, Archive.Verify(candidate));
+    }
+
+    private static void VerifyAtomicMove(TrialJournal journal, Trial trial)
+    {
+        var source = Path.Combine(journal.TrialDirectory(trial.Id), Guid.NewGuid().ToString("N") + ".tmp");
+        var target = Path.Combine(Path.GetDirectoryName(trial.CandidatePath)!, Path.GetFileName(source));
+        using (new FileStream(source, FileMode.CreateNew)) { }
+        try
+        {
+            Paths.MoveNoReplace(source, target);
+            File.Delete(target);
+            Paths.SyncDirectory(Path.GetDirectoryName(target)!);
+        }
+        finally
+        {
+            File.Delete(source);
+        }
+    }
+
+    private static void CheckOriginal(Inventory inventory, Installed local, Trial? trial = null)
+    {
+        if (local.Id is "game" or "creative" or "survival" or ModId || inventory.Pins.Contains(local.Id)
+            || inventory.Disabled.Any(key => key == local.Id || key.StartsWith(local.Id + "@", StringComparison.Ordinal)))
+            throw new InvalidOperationException("Built-in, pinned, updater, and version-disabled IDs are ineligible.");
+        var original = trial?.OriginalPath ?? local.Path;
+        if (!original.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
+            || !inventory.Roots.Contains(Path.GetDirectoryName(original)))
+            throw new InvalidOperationException("Only an existing ZIP in a resolved mod search root can be updated.");
+        Paths.RequireUnlinked(original);
+        var known = inventory.Mods.Select(mod => mod.Path).ToHashSet(StringComparer.Ordinal);
+        foreach (var root in inventory.Roots.Where(Directory.Exists))
+        {
+            Paths.RequireUnlinked(root);
+            foreach (var entry in Directory.EnumerateFileSystemEntries(root))
+            {
+                if (entry == original || (trial?.Phase == TrialPhase.Armed && entry == trial.CandidatePath)) continue;
+                var extension = Path.GetExtension(entry).ToLowerInvariant();
+                var folder = Directory.Exists(entry);
+                if (!folder && extension is not (".zip" or ".cs" or ".dll")) continue;
+                Paths.RequireUnlinked(entry);
+                if (known.Contains(entry) && extension != ".zip" && !folder) continue;
+                string? id;
+                if (folder)
+                {
+                    var metadata = Path.Combine(entry, "modinfo.json");
+                    Paths.RequireUnlinked(metadata);
+                    if (!File.Exists(metadata) && !Directory.EnumerateFiles(entry, "*", SearchOption.TopDirectoryOnly)
+                        .Any(file => Path.GetExtension(file).ToLowerInvariant() is ".dll" or ".cs"))
+                        continue;
+                    if (!File.Exists(metadata))
+                        throw new InvalidOperationException($"Mod folder ID could not be established: {entry}");
+                    id = InspectMetadata(metadata, () =>
+                    {
+                        using var stream = File.OpenRead(metadata);
+                        if (stream.Length > 262144) throw new InvalidDataException("modinfo.json exceeds the size limit.");
+                        using var doc = JsonDocument.Parse(stream, new JsonDocumentOptions
+                        {
+                            CommentHandling = JsonCommentHandling.Skip,
+                            AllowTrailingCommas = true
+                        });
+                        return doc.RootElement.EnumerateObject().Single(property =>
+                            property.Name.Equals("modid", StringComparison.OrdinalIgnoreCase)).Value.GetString()
+                            ?? throw new InvalidDataException("Missing folder mod ID.");
+                    });
+                }
+                else if (extension == ".zip")
+                {
+                    id = ReadArchiveMetadata(entry).Id;
+                }
+                else
+                    throw new InvalidOperationException($"Loose mod ID could not be established: {entry}");
+                if (string.Equals(id, local.Id, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"Another copy already uses the mod ID: {entry}");
+            }
+        }
+        if (!File.Exists(original)) throw new InvalidOperationException("The original ZIP is missing.");
+        var metadataAtOriginal = ReadArchiveMetadata(original);
+        if (metadataAtOriginal.Id != local.Id || metadataAtOriginal.Version != (trial?.OriginalVersion ?? local.Version))
+            throw new InvalidOperationException("The original ZIP differs from the loaded version.");
+    }
+
+    internal static Package ReadArchiveMetadata(string path) => InspectMetadata(path, () =>
+    {
+        using var zip = ZipFile.OpenRead(path);
+        return Archive.ReadMetadata(zip);
+    });
+
+    private static T InspectMetadata<T>(string path, Func<T> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
+            or JsonException or ArgumentException or KeyNotFoundException or InvalidOperationException)
+        {
+            throw new InvalidOperationException($"Could not read mod metadata in {path}. {error.Message}", error);
+        }
+    }
+
+    internal static void CheckPackage(Inventory inventory, Installed local, string version, Package candidate)
+    {
+        if (candidate.Id != local.Id || candidate.Version != version || candidate.Side != local.Side)
+            throw new InvalidDataException("ZIP ID, version or side differs from the approved update.");
+
+        foreach (var (dependency, requirement) in candidate.Dependencies)
+        {
+            if (dependency == local.Id || !Satisfies(dependency == "game" ? inventory.Game : inventory.Find(dependency)?.Version, requirement))
+                throw new InvalidOperationException($"Candidate requires {dependency} {requirement}. Resolve the dependency before arming.");
+        }
+        foreach (var dependent in inventory.Mods.Where(mod => mod.Id != local.Id))
+            foreach (var (id, requirement) in dependent.Dependencies)
+                if (id == local.Id && !Satisfies(version, requirement))
+                    throw new InvalidOperationException($"{dependent.Name} requires {local.Id} {requirement}.");
+    }
+
+    internal static bool Satisfies(string? installed, string requirement) => installed is not null
+        && (requirement is "" or "*" || SemVer.TryParse(installed, out var provided)
+            && SemVer.TryParse(requirement, out var requested) && provided.CompareTo(requested) >= 0);
+
+    internal UpdaterResult Status(Inventory inventory, TrialJournal journal, Trial trial)
+    {
+        var title = $"{trial.ModId} {trial.OriginalVersion} → {trial.CandidateVersion}";
+        var candidateLoaded = trial.Boot != boot
+            && Matches(inventory, trial.ModId, trial.CandidateVersion, trial.CandidatePath);
+        var (heading, state, actions) = trial.Phase switch
+        {
+            TrialPhase.Verified => ("Download verified", "The candidate is staged outside Mods. Choose Load on next restart to start the trial.", new[] { "arm", "recheck", "discard" }),
+            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The next restart can activate the candidate, even if the restart is unplanned.", ["recheck", "cancel"]),
+            TrialPhase.Armed when candidateLoaded => ("Trial is running", "The expected ZIP loaded and the world ticked. Test the mod before accepting.", ["accept", "rollback"]),
+            TrialPhase.Armed => ("Trial startup unconfirmed", "Startup did not confirm the expected ZIP. Check the server logs.", ["rollback"]),
+            TrialPhase.Accepted => ("Update kept", "Accepted. The original ZIP is archived.", ["rollback"]),
+            TrialPhase.RollbackAwaitingRestart when trial.Boot != boot && inventory.Ready =>
+                ("Original startup unconfirmed", "The server restarted, but the original mod was not confirmed. Check its startup logs. You can close recovery after verifying the restored files.", ["close-recovery"]),
+            TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "Rollback files are in place. Restart to verify the original ZIP.", Array.Empty<string>()),
+            TrialPhase.Restored => ("Original version restored", "The original ZIP loaded and the world ticked after rollback.", []),
+            TrialPhase.Cancelled => ("Trial withdrawn", "Trial withdrawn. The candidate is outside all active mod roots.", []),
+            TrialPhase.RecoveryClosed => ("Recovery closed", "Recovery closed with the original ZIP restored. Check the mod's startup logs.", []),
+            _ => ("Recovery action needed", $"File operation pending ({trial.Phase}). Inspect pending.json and file hashes if resume fails.", ["resume"])
+        };
+        if (!OperatingSystem.IsLinux() && trial.Phase == TrialPhase.Verified)
+        {
+            state += " Arming is available on Linux.";
+            actions = ["recheck", "discard"];
+        }
+        var name = inventory.Mods.FirstOrDefault(mod => mod.Id == trial.ModId)?.Name ?? trial.ModId;
+        var presentation = new UpdatePresentation
+        {
+            Heading = heading,
+            Context = $"{name}  ·  Original {trial.OriginalVersion}  ·  Candidate {trial.CandidateVersion}",
+            Summary = state
+        };
+        if (trial.Phase is TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed)
+        {
+            presentation.DetailsLabel = "Retained files";
+            presentation.Details = journal.TrialDirectory(trial.Id);
+            return new UpdaterResult($"{title}\n{state}\nAny retained trial files are in {presentation.Details}.",
+                actions, trial.ReleaseId, trial.Id, Presentation: presentation);
+        }
+        if (trial.Phase == TrialPhase.RollbackAwaitingRestart)
+            return new UpdaterResult($"{title}\n{state}", actions, trial.ReleaseId, trial.Id, Presentation: presentation);
+
+        var recovery = $"\n\nBefore restarting, have a restorable world backup and know how to access host files."
+            + $"\nIf the server cannot start, stop it and move the candidate outside all mod roots:"
+            + $"\n{trial.CandidatePath}\nFor example, move it here:\n{journal.Staged(trial)}"
+            + $"\nIf the original was archived, move this file:\n{journal.Archived(trial)}\nBack to:\n{trial.OriginalPath}"
+            + "\nRestart after restoring files. Restore the world backup if the trial changed persistent data.";
+        presentation.DetailsLabel = "Host recovery";
+        presentation.Details = recovery.TrimStart();
+        return new UpdaterResult($"{title}\n{state}{recovery}", actions, trial.ReleaseId, trial.Id, Presentation: presentation);
+    }
+
+    internal static bool Matches(Inventory inventory, string id, string version, string path)
+    {
+        var mod = inventory.Find(id);
+        return inventory.Ready && mod is { Ready: true } && mod.Version == version && mod.Path == path;
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        modDb.Dispose();
+    }
+}
