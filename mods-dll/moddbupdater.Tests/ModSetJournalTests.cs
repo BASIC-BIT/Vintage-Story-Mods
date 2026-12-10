@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Xunit;
 
@@ -38,7 +39,8 @@ public sealed class ModSetJournalTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => Journal.Transition(pending, TrialPhase.Restored, candidateBoot));
         var restored = Journal.Transition(pending, TrialPhase.Restored, Guid.NewGuid());
         Assert.Equal(TrialPhase.Restored, restored.Phase);
-        Assert.Equal(install.CandidateHash, Archive.Hash(Path.Combine(restored.Evidence.ReplacementRoot, "added.zip")));
+        Assert.False(Directory.Exists(restored.Evidence.ReplacementRoot));
+        Assert.Equal(install.CandidateHash, Archive.Hash(Journal.Staged(restored.Id, install.ModId)));
     }
 
     [Theory(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
@@ -123,6 +125,18 @@ public sealed class ModSetJournalTests : IDisposable
     }
 
     [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void VerifiedDiscardCannotMarkAnUnexpectedExchangeCancelled()
+    {
+        var trial = Prepare();
+        Paths.ExchangeDirectories(Active, trial.Evidence.ReplacementRoot);
+
+        Assert.Throws<IOException>(() => Journal.Transition(trial, TrialPhase.Cancelled, boot));
+
+        Assert.Equal(TrialPhase.Verified, Journal.Read()!.Phase);
+        Assert.Equal(ModSetState.Activated, Journal.Inspect(trial));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
     public void SameBootCancellationRestoresActiveFilesAndReclaimsThePreparedCopy()
     {
         var armed = Journal.Transition(Prepare(), TrialPhase.Arming, boot);
@@ -133,6 +147,64 @@ public sealed class ModSetJournalTests : IDisposable
         Assert.False(Directory.Exists(armed.Evidence.ReplacementRoot));
         Assert.Equal("latest version", File.ReadAllText(armed.Members[0].OriginalPath!));
         Assert.Equal(armed.Members[0].CandidateHash, Archive.Hash(Journal.Staged(armed.Id, armed.Members[0].ModId)));
+    }
+
+    [Theory(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RollbackAndSameBootCancellationRetainAnEditedActiveSet(bool cancel)
+    {
+        var armed = Journal.Transition(Prepare(), TrialPhase.Arming, boot);
+        var runningBoot = cancel ? boot : Guid.NewGuid();
+        var from = cancel ? armed : Journal.Transition(armed, TrialPhase.Accepted, runningBoot);
+        File.WriteAllText(Path.Combine(Active, "operator.txt"), "operator added while candidate was active");
+
+        var pending = Journal.Transition(from, cancel ? TrialPhase.Cancelling : TrialPhase.RollingBack, runningBoot);
+        Assert.True(pending.PreserveDisplaced);
+        Assert.True(Journal.Read()!.PreserveDisplaced);
+        Assert.NotEqual(armed.Evidence.Replacement.Hash, pending.Evidence.Replacement.Hash);
+        Assert.Equal(ModSetState.Original, Journal.Inspect(pending));
+        Assert.False(File.Exists(Path.Combine(Active, "operator.txt")));
+        Assert.Equal("latest version", File.ReadAllText(armed.Members[0].OriginalPath!));
+
+        var finished = cancel ? pending : Journal.Transition(pending, TrialPhase.Restored, Guid.NewGuid());
+        Assert.Equal(cancel ? TrialPhase.Cancelled : TrialPhase.Restored, finished.Phase);
+        Assert.Equal("operator added while candidate was active",
+            File.ReadAllText(Path.Combine(finished.Evidence.ReplacementRoot, "operator.txt")));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void ReconcileDoesNotResnapshotEditsMadeAfterARecordedRollbackIntent()
+    {
+        var armed = Journal.Transition(Prepare(), TrialPhase.Arming, boot);
+        var marker = Path.Combine(Active, "operator.txt");
+        File.WriteAllText(marker, "first edit");
+        var (evidence, _) = ModSetActivation.SnapshotRollback(armed.Evidence, Roots);
+        WriteIntent(TrialPhase.RollingBack, evidence);
+        File.WriteAllText(marker, "later edit");
+
+        Assert.Throws<IOException>(() => Journal.Reconcile(Journal.Read()!, Guid.NewGuid()));
+
+        var pending = Journal.Read()!;
+        Assert.Equal(evidence.Replacement.Hash, pending.Evidence.Replacement.Hash);
+        Assert.Equal(TrialPhase.RollingBack, pending.Phase);
+        Assert.Equal("later edit", File.ReadAllText(marker));
+        Assert.Equal("latest version", File.ReadAllText(Path.Combine(evidence.ReplacementRoot, "existing.zip")));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void RecoveryCanCloseAndRetainAnInactiveCopyEditedAfterRollback()
+    {
+        var armed = Journal.Transition(Prepare(), TrialPhase.Arming, boot);
+        var pending = Journal.Transition(armed, TrialPhase.RollingBack, Guid.NewGuid());
+        var changed = Path.Combine(pending.Evidence.ReplacementRoot, "operator.txt");
+        File.WriteAllText(changed, "post-rollback edits");
+
+        var error = Assert.Throws<IOException>(() => Journal.Transition(pending, TrialPhase.RecoveryClosed, Guid.NewGuid()));
+
+        Assert.Contains(pending.Evidence.ReplacementRoot, error.Message, StringComparison.Ordinal);
+        Assert.Equal(TrialPhase.RecoveryClosed, Journal.Read()!.Phase);
+        Assert.Equal("post-rollback edits", File.ReadAllText(changed));
     }
 
     [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
@@ -167,7 +239,8 @@ public sealed class ModSetJournalTests : IDisposable
         Assert.Equal(boot, pending.Boot);
         Assert.Equal(TrialPhase.Restored, Journal.Transition(pending, TrialPhase.Restored, recoveryBoot).Phase);
         Assert.Equal("latest version", File.ReadAllText(armed.Members[0].OriginalPath!));
-        Assert.Equal("older version", File.ReadAllText(Path.Combine(other, "existing.zip")));
+        Assert.False(Directory.Exists(other));
+        Assert.Equal("older version", File.ReadAllText(Journal.Staged(armed.Id, armed.Members[0].ModId)));
     }
 
     [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
@@ -287,10 +360,15 @@ public sealed class ModSetJournalTests : IDisposable
         return Journal.Begin(id, members, Active, boot);
     }
 
-    private void WriteIntent(TrialPhase phase)
+    private void WriteIntent(TrialPhase phase, ModSetEvidence? evidence = null)
     {
         var pending = JsonNode.Parse(File.ReadAllText(Journal.JournalPath))!.AsObject();
         pending["Phase"] = phase.ToString();
+        if (evidence is not null)
+        {
+            pending["Evidence"] = JsonSerializer.SerializeToNode(evidence);
+            pending["PreserveDisplaced"] = true;
+        }
         File.WriteAllText(Journal.JournalPath, pending.ToJsonString());
     }
 

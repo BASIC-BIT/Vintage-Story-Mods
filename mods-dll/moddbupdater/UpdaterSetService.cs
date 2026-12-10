@@ -163,7 +163,7 @@ internal sealed partial class UpdaterService
             if (!OperatingSystem.IsLinux()) return SetStatus(inventory, journal, trial);
             trial = journal.Reconcile(trial, boot);
             if (trial.Boot != boot && (trial.Phase is TrialPhase.Armed or TrialPhase.Accepted)
-                && SetOriginalLoaded(inventory, trial) && journal.Inspect(trial) == ModSetState.Original)
+                && SetOriginalLoaded(inventory, trial) && ModSetActivation.IsOriginalActive(trial.Evidence, inventory.Roots))
                 trial = journal.Transition(trial, TrialPhase.RollingBack, boot);
             if (trial.Boot != boot && trial.Phase == TrialPhase.RollbackAwaitingRestart
                 && SetOriginalLoaded(inventory, trial))
@@ -240,24 +240,28 @@ internal sealed partial class UpdaterService
             TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "Any restart can load this mod set.", ["cancel"]),
             TrialPhase.Armed when SetCandidateLoaded(inventory, trial) => ("Trial is running", "The server loaded every approved ZIP and the world ticked.", ["accept", "rollback"]),
             TrialPhase.Armed => ("Trial startup unconfirmed", "The server did not confirm every approved ZIP.", ["rollback"]),
-            TrialPhase.Accepted => ("Plan kept", "The prior directory is retained for rollback.", ["rollback"]),
+            TrialPhase.Accepted => ("Plan kept", "The prior directory is retained for rollback. Rolling back also moves aside files added to Mods since arming.", ["rollback"]),
             TrialPhase.RollbackAwaitingRestart when trial.Boot != boot && inventory.Ready =>
                 ("Original startup unconfirmed", "Check what loaded and confirm recovery before closing it.", ["close-recovery"]),
             TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "The prior files are in place.", []),
             TrialPhase.Restored => ("Original mod set restored", "The restored inventory was confirmed after startup.", []),
-            TrialPhase.Cancelled => ("Plan withdrawn", "No changes from this plan will load at the next restart.", []),
+            TrialPhase.Cancelled => ("Plan withdrawn", "The updater will no longer activate this plan.", []),
             TrialPhase.RecoveryClosed => ("Recovery closed", "The original files are in place. Check startup logs.", []),
             _ => ("Recovery action needed", "An interrupted filesystem operation needs reconciliation.", ["resume"])
         };
         var changes = string.Join('\n', trial.Members.Select(item =>
             $"{item.ModId} · {item.OriginalVersion ?? "Not installed"} → {item.CandidateVersion} · ModDB {item.ReleaseId}"));
-        var recovery = SetRecovery(journal, trial);
+        if (trial.PreserveDisplaced && trial.Phase is (TrialPhase.RollbackAwaitingRestart or TrialPhase.Restored
+            or TrialPhase.RecoveryClosed or TrialPhase.Cancelled))
+            summary += $" The displaced directory, including later file changes, is preserved at {trial.Evidence.ReplacementRoot}.";
+        var recovery = trial.Phase is TrialPhase.Restored or TrialPhase.RecoveryClosed or TrialPhase.Cancelled
+            ? "" : SetRecovery(journal, trial);
         var presentation = new UpdatePresentation
         {
             Heading = heading, Summary = summary, Context = $"{trial.Members.Length} planned change(s)",
             DetailsLabel = "Reviewed releases", Details = changes
         };
-        return new($"{heading}\n{summary}\n{changes}\n\n{recovery}", actions, TrialId: trial.Id,
+        return new($"{heading}\n{summary}\n{changes}" + (recovery.Length == 0 ? "" : $"\n\n{recovery}"), actions, TrialId: trial.Id,
             Presentation: presentation, TrialSummary: $"{trial.Members.Length} planned change(s) · {heading}",
             RecoveryInstructions: recovery);
     }

@@ -663,7 +663,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
         {
             "arm" => "Load these changes on the next restart? Any restart can activate them. Have a restorable world backup and access to the host files.",
             "accept" => "Keep these changes? The updater retains the files needed to roll back.",
-            "rollback" => "Restore the prior files? Restart the server to finish rollback. Restore the world backup if the trial changed persistent data.",
+            "rollback" => "Restore the prior files? Restart the server to finish rollback. For a set plan, the entire active Mods directory moves aside, including later additions. Restore the world backup if the trial changed persistent data.",
             "close-recovery" => "Close recovery after verifying the restored files? Check the restored mod’s startup separately.",
             _ => null
         };

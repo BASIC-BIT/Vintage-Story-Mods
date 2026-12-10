@@ -121,11 +121,8 @@ internal static class ModSetActivation
     {
         if (!OperatingSystem.IsLinux())
             throw new PlatformNotSupportedException("Atomic mod-set exchange requires the supported Linux server.");
-        var parents = CheckRecordedParents(evidence, effectiveRoots);
-        var active = ReadStat(evidence.ActiveRoot, isDirectory: true);
-        if (!active.SameMount(parents.Active) || active.Identity != evidence.Original.Identity)
-            throw new IOException($"The original active root moved. Check {evidence.ActiveRoot}");
-        var (tree, entries) = ReadTree(evidence.ReplacementRoot, parents.Replacement.Mount);
+        var replacementParent = CheckOriginalActive(evidence, effectiveRoots);
+        var (tree, entries) = ReadTree(evidence.ReplacementRoot, replacementParent.Mount);
         if (tree != evidence.Replacement)
             throw new IOException($"The prepared replacement changed. Check {evidence.ReplacementRoot}");
         var created = entries.OrderBy(pair => pair.Key, StringComparer.Ordinal)
@@ -136,8 +133,6 @@ internal static class ModSetActivation
 
     internal static ModSetState Inspect(ModSetEvidence evidence, IReadOnlyCollection<string> effectiveRoots)
     {
-        if (!OperatingSystem.IsLinux())
-            throw new PlatformNotSupportedException("Atomic mod-set exchange requires the supported Linux server.");
         var parents = CheckRecordedParents(evidence, effectiveRoots);
         var active = ReadTree(evidence.ActiveRoot, parents.Active.Mount).Tree;
         var other = ReadTree(evidence.ReplacementRoot, parents.Replacement.Mount).Tree;
@@ -147,6 +142,25 @@ internal static class ModSetActivation
             return ModSetState.Activated;
         throw new IOException($"The recorded mod sets cannot be reconciled. Check {evidence.ActiveRoot} and {evidence.ReplacementRoot}");
     }
+
+    internal static (ModSetEvidence Evidence, ModSetState State) SnapshotRollback(
+        ModSetEvidence evidence, IReadOnlyCollection<string> effectiveRoots)
+    {
+        var parents = CheckRecordedParents(evidence, effectiveRoots);
+        var active = ReadTree(evidence.ActiveRoot, parents.Active.Mount).Tree;
+        var retained = ReadTree(evidence.ReplacementRoot, parents.Replacement.Mount).Tree;
+        if (retained == evidence.Original && active.Identity == evidence.Replacement.Identity)
+            return (evidence with { Replacement = active }, ModSetState.Activated);
+        if (active == evidence.Original && retained.Identity == evidence.Replacement.Identity)
+            return (evidence with { Replacement = retained }, ModSetState.Original);
+        throw new IOException($"The original mod set or recorded root identities changed. Check {evidence.ActiveRoot} and {evidence.ReplacementRoot}");
+    }
+
+    internal static bool IsOriginalActive(ModSetEvidence evidence, IReadOnlyCollection<string> effectiveRoots) =>
+        IsOriginalActive(evidence, CheckRecordedParents(evidence, effectiveRoots).Active);
+
+    internal static void RequireOriginalActive(ModSetEvidence evidence, IReadOnlyCollection<string> effectiveRoots) =>
+        _ = CheckOriginalActive(evidence, effectiveRoots);
 
     internal static ModSetState Activate(ModSetEvidence evidence, IReadOnlyCollection<string> effectiveRoots) =>
         ExchangeTo(evidence, effectiveRoots, ModSetState.Activated);
@@ -166,9 +180,25 @@ internal static class ModSetActivation
         return desired;
     }
 
+    private static LinuxStat CheckOriginalActive(ModSetEvidence evidence, IReadOnlyCollection<string> effectiveRoots)
+    {
+        var parents = CheckRecordedParents(evidence, effectiveRoots);
+        if (!IsOriginalActive(evidence, parents.Active))
+            throw new IOException($"The original active root moved. Check {evidence.ActiveRoot}");
+        return parents.Replacement;
+    }
+
+    private static bool IsOriginalActive(ModSetEvidence evidence, LinuxStat activeParent)
+    {
+        var active = ReadStat(evidence.ActiveRoot, isDirectory: true);
+        return active.SameMount(activeParent) && active.Identity == evidence.Original.Identity;
+    }
+
     private static (LinuxStat Active, LinuxStat Replacement) CheckRecordedParents(ModSetEvidence evidence,
         IReadOnlyCollection<string> effectiveRoots)
     {
+        if (!OperatingSystem.IsLinux())
+            throw new PlatformNotSupportedException("Atomic mod-set exchange requires the supported Linux server.");
         var parents = CheckRoots(evidence.ActiveRoot, evidence.ReplacementRoot, effectiveRoots);
         if (parents.Active.Identity != evidence.ActiveParent || parents.Replacement.Identity != evidence.ReplacementParent)
             throw new IOException($"A recorded parent directory changed. Check {evidence.ActiveRoot} and {evidence.ReplacementRoot}");

@@ -256,6 +256,45 @@ public sealed class ModSetActivationTests : IDisposable
         Assert.Equal("old", File.ReadAllText(Current));
     }
 
+    [Theory(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RollbackPreservesAnUnrelatedFileFromTheCandidateTree(bool alreadyRestored)
+    {
+        var evidence = Prepare();
+        Assert.Equal(ModSetState.Activated, ModSetActivation.Activate(evidence, Roots));
+        const string unrelated = "notes-from-the-trial.txt";
+        File.WriteAllText(Path.Combine(Active, unrelated), "keep me");
+        if (alreadyRestored)
+            Paths.ExchangeDirectories(Active, Other);
+
+        var (rollback, state) = ModSetActivation.SnapshotRollback(evidence, Roots);
+
+        Assert.Equal(alreadyRestored ? ModSetState.Original : ModSetState.Activated, state);
+        Assert.Equal(alreadyRestored, ModSetActivation.IsOriginalActive(evidence, Roots));
+        Assert.Equal(evidence.Original, rollback.Original);
+        Assert.Equal(evidence.Replacement.Identity, rollback.Replacement.Identity);
+        Assert.NotEqual(evidence.Replacement.Hash, rollback.Replacement.Hash);
+        Assert.Equal(alreadyRestored ? ModSetState.Original : ModSetState.Activated, ModSetActivation.Inspect(rollback, Roots));
+        Assert.Equal(ModSetState.Original, ModSetActivation.Rollback(rollback, Roots));
+        Assert.Equal("old", File.ReadAllText(Current));
+        Assert.False(File.Exists(Path.Combine(Active, unrelated)));
+        Assert.Equal("keep me", File.ReadAllText(Path.Combine(Other, unrelated)));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void RollbackSnapshotRejectsAChangedOriginal()
+    {
+        var evidence = Prepare();
+        Assert.Equal(ModSetState.Activated, ModSetActivation.Activate(evidence, Roots));
+        File.WriteAllText(Path.Combine(Other, "existing.zip"), "changed original");
+
+        Assert.Throws<IOException>(() => ModSetActivation.SnapshotRollback(evidence, Roots));
+
+        Assert.Equal("updated", File.ReadAllText(Current));
+        Assert.Equal("changed original", File.ReadAllText(Path.Combine(Other, "existing.zip")));
+    }
+
     private ModSetEvidence Prepare(DateTime? rootModifiedUtc = null)
     {
         Directory.CreateDirectory(Active);

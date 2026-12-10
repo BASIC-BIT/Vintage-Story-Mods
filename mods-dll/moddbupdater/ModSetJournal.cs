@@ -7,7 +7,8 @@ internal sealed record ModSetMember(string ModId, string? OriginalVersion, strin
     string CandidateVersion, string CandidatePath, string CandidateHash, int ReleaseId, int FileId = 0);
 
 internal sealed record ModSetTrial(int SchemaVersion, Guid Id, ModSetMember[] Members, ModSetEvidence Evidence,
-    TrialPhase Phase, Guid Boot, string[] EffectiveRoots);
+    TrialPhase Phase, Guid Boot, string[] EffectiveRoots,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PreserveDisplaced = false);
 
 internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string> effectiveRoots)
 {
@@ -81,37 +82,61 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
     internal ModSetState Inspect(ModSetTrial trial)
     {
         Validate(trial);
+        RequireExpectedRoots(trial);
+        return ModSetActivation.Inspect(trial.Evidence, effectiveRoots);
+    }
+
+    private void RequireExpectedRoots(ModSetTrial trial)
+    {
         if (!HasExpectedRoots(trial))
             throw new IOException($"Mod search paths changed. Check {trial.Evidence.ActiveRoot} and {trial.Evidence.ReplacementRoot}.");
-        return ModSetActivation.Inspect(trial.Evidence, effectiveRoots);
     }
 
     internal ModSetTrial Transition(ModSetTrial trial, TrialPhase phase, Guid boot)
     {
         RequireCurrent(trial);
-        if (trial.Phase == TrialPhase.Verified && phase == TrialPhase.Cancelled)
-            return Cancel(trial, boot);
-
-        var state = (trial.Phase, phase) switch
+        RequireExpectedRoots(trial);
+        switch (trial.Phase, phase)
         {
-            (TrialPhase.Verified, TrialPhase.Arming) => ModSetState.Original,
-            (TrialPhase.Armed, TrialPhase.Cancelling) when trial.Boot == boot => ModSetState.Activated,
-            (TrialPhase.Armed, TrialPhase.Accepted) when trial.Boot != boot => ModSetState.Activated,
-            (TrialPhase.Armed or TrialPhase.Accepted, TrialPhase.RollingBack) => (ModSetState?)null,
-            (TrialPhase.RollbackAwaitingRestart, TrialPhase.Restored or TrialPhase.RecoveryClosed)
-                when trial.Boot != boot => ModSetState.Original,
-            _ => throw new InvalidOperationException($"Cannot move set trial from {trial.Phase} to {phase}.")
-        };
-        var actual = Inspect(trial);
-        if (state.HasValue && actual != state)
+            case (TrialPhase.Verified, TrialPhase.Cancelled):
+                return Finish(trial, phase, boot);
+            case (TrialPhase.Armed, TrialPhase.Cancelling) when trial.Boot == boot:
+            case (TrialPhase.Armed or TrialPhase.Accepted, TrialPhase.RollingBack):
+                return BeginRollback(trial, phase, boot);
+            case (TrialPhase.RollbackAwaitingRestart, TrialPhase.Restored or TrialPhase.RecoveryClosed) when trial.Boot != boot:
+                return Finish(trial, phase, boot);
+            case (TrialPhase.Verified, TrialPhase.Arming):
+                RequireState(trial, ModSetState.Original);
+                return Reconcile(Record(trial, phase, boot), boot);
+            case (TrialPhase.Armed, TrialPhase.Accepted) when trial.Boot != boot:
+                RequireState(trial, ModSetState.Activated);
+                return Record(trial, phase, boot);
+            default:
+                throw new InvalidOperationException($"Cannot move set trial from {trial.Phase} to {phase}.");
+        }
+    }
+
+    private void RequireState(ModSetTrial trial, ModSetState expected)
+    {
+        if (Inspect(trial) != expected)
             throw new IOException($"The mod set does not match the trial phase. Check {trial.Evidence.ActiveRoot} and {trial.Evidence.ReplacementRoot}.");
+    }
 
-        if (trial.Phase == TrialPhase.Accepted)
-            RemoveCurrentHistory(trial);
+    private ModSetTrial BeginRollback(ModSetTrial trial, TrialPhase phase, Guid boot)
+    {
+        var (evidence, state) = ModSetActivation.SnapshotRollback(trial.Evidence, effectiveRoots);
+        if (trial.Phase == TrialPhase.Accepted) RemoveCurrentHistory(trial);
 
-        // Preserve the recorded boot if an operator already exchanged the directories offline.
-        var operationBoot = phase == TrialPhase.RollingBack && actual == ModSetState.Original ? trial.Boot : boot;
-        return Reconcile(Record(trial, phase, operationBoot), boot);
+        // Keep the earlier boot if an operator already restored the directories offline.
+        var pending = trial with
+        {
+            Evidence = evidence,
+            Phase = phase,
+            Boot = state == ModSetState.Original ? trial.Boot : boot,
+            PreserveDisplaced = trial.PreserveDisplaced || evidence.Replacement != trial.Evidence.Replacement
+        };
+        Save(pending, trial);
+        return Reconcile(pending, boot);
     }
 
     internal ModSetTrial Reconcile(ModSetTrial trial, Guid boot)
@@ -145,21 +170,32 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
             ModSetActivation.Activate(trial.Evidence, effectiveRoots);
         else
             ModSetActivation.Rollback(trial.Evidence, effectiveRoots);
-        return complete == TrialPhase.Cancelled ? Cancel(trial, trial.Boot) : Record(trial, complete, trial.Boot);
+        return complete == TrialPhase.Cancelled ? Finish(trial, complete, trial.Boot) : Record(trial, complete, trial.Boot);
     }
 
-    private ModSetTrial Cancel(ModSetTrial trial, Guid boot)
+    private ModSetTrial Finish(ModSetTrial trial, TrialPhase phase, Guid boot)
     {
-        var cancelled = Record(trial, TrialPhase.Cancelled, boot);
+        ModSetActivation.RequireOriginalActive(trial.Evidence, effectiveRoots);
+        if (phase != TrialPhase.Cancelled)
+        {
+            foreach (var member in trial.Members)
+            {
+                if (member.OriginalPath is not null) TrialJournal.Expect(member.OriginalPath, member.OriginalHash!);
+                if (member.CandidatePath != member.OriginalPath) TrialJournal.ExpectAbsent(member.CandidatePath);
+            }
+        }
+        var finished = Record(trial, phase, boot);
+        if (finished.PreserveDisplaced) return finished;
         try
         {
             ModSetActivation.DiscardUnexchanged(trial.Evidence, effectiveRoots);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
         {
-            throw new IOException($"The set trial was cancelled. Could not safely remove the prepared copy at {trial.Evidence.ReplacementRoot}. {error.Message}", error);
+            var outcome = phase == TrialPhase.Cancelled ? "The set trial was cancelled." : "Rollback recovery is closed.";
+            throw new IOException($"{outcome} Could not safely remove the displaced copy at {trial.Evidence.ReplacementRoot}. {error.Message}", error);
         }
-        return cancelled;
+        return finished;
     }
 
     private ModSetTrial Record(ModSetTrial trial, TrialPhase phase, Guid boot)
