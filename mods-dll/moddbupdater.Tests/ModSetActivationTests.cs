@@ -215,6 +215,47 @@ public sealed class ModSetActivationTests : IDisposable
         Assert.Equal("old", File.ReadAllText(Current));
     }
 
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void DiscardUnexchangedAllowsUnrelatedChangesUnderTheOriginalRoot()
+    {
+        var evidence = Prepare();
+        var change = Path.Combine(Active, "added-after-preparation.txt");
+        File.WriteAllText(change, "keep me");
+
+        ModSetActivation.DiscardUnexchanged(evidence, Roots);
+
+        Assert.False(Directory.Exists(Other));
+        Assert.Equal("keep me", File.ReadAllText(change));
+        Assert.Equal("old", File.ReadAllText(Current));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void DiscardUnexchangedPreservesBothTreesIfTheActiveRootMoved()
+    {
+        var evidence = Prepare();
+        Directory.Move(Active, Active + "-saved");
+        Directory.CreateDirectory(Active);
+        File.WriteAllText(Current, "new active root");
+
+        Assert.Throws<IOException>(() => ModSetActivation.DiscardUnexchanged(evidence, Roots));
+
+        Assert.Equal("new active root", File.ReadAllText(Current));
+        Assert.Equal("updated", File.ReadAllText(Path.Combine(Other, "existing.zip")));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void DiscardUnexchangedPreservesTheChangedReplacement()
+    {
+        var evidence = Prepare();
+        var change = Path.Combine(Other, "added-after-preparation.txt");
+        File.WriteAllText(change, "keep me");
+
+        Assert.Throws<IOException>(() => ModSetActivation.DiscardUnexchanged(evidence, Roots));
+
+        Assert.Equal("keep me", File.ReadAllText(change));
+        Assert.Equal("old", File.ReadAllText(Current));
+    }
+
     private ModSetEvidence Prepare(DateTime? rootModifiedUtc = null)
     {
         Directory.CreateDirectory(Active);

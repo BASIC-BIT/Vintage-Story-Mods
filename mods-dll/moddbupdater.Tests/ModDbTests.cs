@@ -112,6 +112,24 @@ public sealed class ModDbTests
     }
 
     [Fact]
+    public async Task DownloadRejectsOversizedContentBeforeCreatingAStagedFile()
+    {
+        using var handler = new Handler(_ =>
+        {
+            var content = new ByteArrayContent([]);
+            content.Headers.ContentLength = Archive.DownloadLimit + 1;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        });
+        using var client = new ModDb(handler);
+        var path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.zip");
+        await Assert.ThrowsAsync<IOException>(() =>
+            client.Download(new Uri("https://mods.vintagestory.at/download/200/probe.zip"),
+                path, TestContext.Current.CancellationToken));
+        Assert.False(File.Exists(path));
+    }
+
+
+    [Fact]
     public async Task DownloadStopsAtRedirectLimit()
     {
         using var handler = new Handler(_ => Redirect("https://moddbcdn.vintagestory.at/candidate.zip"));

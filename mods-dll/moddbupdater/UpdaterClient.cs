@@ -22,7 +22,10 @@ internal sealed class UpdaterClient : IDisposable
     internal UpdaterClient(ICoreClientAPI api, IClientNetworkChannel channel)
     {
         this.api = api;
-        safe = new SafeClientNetworkChannel(channel, api);
+        safe = new SafeClientNetworkChannel(channel, api, new SafeClientNetworkChannel.SafeNetworkChannelConfig
+        {
+            EnableDebugLogging = false
+        });
         dialog = new ServerModsDialog(api, Send);
         pauseMenu = new PauseMenu(api, () => allowed, Open);
         channel.SetMessageHandler<UpdateResponse>(Receive);

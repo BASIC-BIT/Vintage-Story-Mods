@@ -58,14 +58,14 @@ internal static class ModSetActivation
         var created = new List<CreatedEntry>();
         try
         {
-            CreateTrackedDirectory(replacementRoot, created);
+            CreateTrackedDirectory(activeRoot, replacementRoot, expected[""], created);
             foreach (var (relative, entry) in expected.OrderBy(pair => pair.Key, StringComparer.Ordinal))
             {
                 if (relative.Length == 0) continue;
                 var destination = Path.Combine(replacementRoot, relative);
                 if (entry.Hash is null)
                 {
-                    CreateTrackedDirectory(destination, created);
+                    CreateTrackedDirectory(Path.Combine(activeRoot, relative), destination, entry, created);
                     continue;
                 }
 
@@ -112,13 +112,21 @@ internal static class ModSetActivation
 
     internal static void DiscardPrepared(ModSetEvidence evidence, IReadOnlyCollection<string> effectiveRoots)
     {
-        if (!OperatingSystem.IsLinux())
-            throw new PlatformNotSupportedException("Atomic mod-set exchange requires the supported Linux server.");
         if (Inspect(evidence, effectiveRoots) != ModSetState.Original)
             throw new IOException($"Only an unpublished replacement can be discarded. Check {evidence.ReplacementRoot}");
-        var parent = ReadStat(Path.GetDirectoryName(evidence.ReplacementRoot)!, isDirectory: true);
-        var (tree, entries) = ReadTree(evidence.ReplacementRoot, parent.Mount);
-        if (parent.Identity != evidence.ReplacementParent || tree != evidence.Replacement)
+        DiscardUnexchanged(evidence, effectiveRoots);
+    }
+
+    internal static void DiscardUnexchanged(ModSetEvidence evidence, IReadOnlyCollection<string> effectiveRoots)
+    {
+        if (!OperatingSystem.IsLinux())
+            throw new PlatformNotSupportedException("Atomic mod-set exchange requires the supported Linux server.");
+        var parents = CheckRecordedParents(evidence, effectiveRoots);
+        var active = ReadStat(evidence.ActiveRoot, isDirectory: true);
+        if (!active.SameMount(parents.Active) || active.Identity != evidence.Original.Identity)
+            throw new IOException($"The original active root moved. Check {evidence.ActiveRoot}");
+        var (tree, entries) = ReadTree(evidence.ReplacementRoot, parents.Replacement.Mount);
+        if (tree != evidence.Replacement)
             throw new IOException($"The prepared replacement changed. Check {evidence.ReplacementRoot}");
         var created = entries.OrderBy(pair => pair.Key, StringComparer.Ordinal)
             .Select(pair => new CreatedEntry(Path.Combine(evidence.ReplacementRoot, pair.Key),
@@ -130,10 +138,7 @@ internal static class ModSetActivation
     {
         if (!OperatingSystem.IsLinux())
             throw new PlatformNotSupportedException("Atomic mod-set exchange requires the supported Linux server.");
-        var parents = CheckRoots(evidence.ActiveRoot, evidence.ReplacementRoot, effectiveRoots);
-        if (parents.Active.Identity != evidence.ActiveParent || parents.Replacement.Identity != evidence.ReplacementParent)
-            throw new IOException($"A recorded parent directory changed. Check {evidence.ActiveRoot} and {evidence.ReplacementRoot}");
-
+        var parents = CheckRecordedParents(evidence, effectiveRoots);
         var active = ReadTree(evidence.ActiveRoot, parents.Active.Mount).Tree;
         var other = ReadTree(evidence.ReplacementRoot, parents.Replacement.Mount).Tree;
         if (active == evidence.Original && other == evidence.Replacement)
@@ -159,6 +164,15 @@ internal static class ModSetActivation
         if (state != desired && Inspect(evidence, effectiveRoots) != desired)
             throw new IOException($"The mod sets changed during the exchange. Check {evidence.ActiveRoot} and {evidence.ReplacementRoot}");
         return desired;
+    }
+
+    private static (LinuxStat Active, LinuxStat Replacement) CheckRecordedParents(ModSetEvidence evidence,
+        IReadOnlyCollection<string> effectiveRoots)
+    {
+        var parents = CheckRoots(evidence.ActiveRoot, evidence.ReplacementRoot, effectiveRoots);
+        if (parents.Active.Identity != evidence.ActiveParent || parents.Replacement.Identity != evidence.ReplacementParent)
+            throw new IOException($"A recorded parent directory changed. Check {evidence.ActiveRoot} and {evidence.ReplacementRoot}");
+        return parents;
     }
 
     private static (LinuxStat Active, LinuxStat Replacement) CheckRoots(string active, string replacement,
@@ -235,10 +249,19 @@ internal static class ModSetActivation
         Paths.SyncDirectory(Path.GetDirectoryName(created[0].Path)!);
     }
 
-    private static void CreateTrackedDirectory(string path, List<CreatedEntry> created)
+    private static void CreateTrackedDirectory(string source, string destination, Entry expected, List<CreatedEntry> created)
     {
-        CreateDirectory(path);
-        created.Add(new CreatedEntry(path, ReadStat(path, isDirectory: true).Identity, true));
+        CreateDirectory(destination);
+        var staged = ReadStat(destination, isDirectory: true);
+        created.Add(new CreatedEntry(destination, staged.Identity, true));
+        CheckStagedOwnership(source, destination, expected, staged);
+    }
+
+    private static void CheckStagedOwnership(string source, string destination, Entry expected, LinuxStat staged)
+    {
+        if (expected.User != staged.User || expected.Group != staged.Group)
+            throw new IOException($"Staging cannot preserve ownership of {source}. Its UID:GID is {expected.User}:{expected.Group}. "
+                + $"The staging filesystem created {destination} with UID:GID {staged.User}:{staged.Group}.");
     }
 
     private static void ProbeExchange(string active, string replacement)
@@ -368,6 +391,7 @@ internal static class ModSetActivation
         {
             var outputStat = ReadStat("", isDirectory: false, directory: output.SafeFileHandle.DangerousGetHandle().ToInt32());
             created.Add(new CreatedEntry(destination, outputStat.Identity, false));
+            CheckStagedOwnership(source, destination, expected, outputStat);
             Span<byte> buffer = stackalloc byte[8192];
             for (var remaining = expected.Size; remaining != 0;)
             {

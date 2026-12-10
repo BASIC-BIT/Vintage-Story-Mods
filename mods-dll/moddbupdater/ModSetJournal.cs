@@ -89,9 +89,12 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
     internal ModSetTrial Transition(ModSetTrial trial, TrialPhase phase, Guid boot)
     {
         RequireCurrent(trial);
+        if (trial.Phase == TrialPhase.Verified && phase == TrialPhase.Cancelled)
+            return Cancel(trial, boot);
+
         var state = (trial.Phase, phase) switch
         {
-            (TrialPhase.Verified, TrialPhase.Arming or TrialPhase.Cancelled) => ModSetState.Original,
+            (TrialPhase.Verified, TrialPhase.Arming) => ModSetState.Original,
             (TrialPhase.Armed, TrialPhase.Cancelling) when trial.Boot == boot => ModSetState.Activated,
             (TrialPhase.Armed, TrialPhase.Accepted) when trial.Boot != boot => ModSetState.Activated,
             (TrialPhase.Armed or TrialPhase.Accepted, TrialPhase.RollingBack) => (ModSetState?)null,
@@ -142,7 +145,21 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
             ModSetActivation.Activate(trial.Evidence, effectiveRoots);
         else
             ModSetActivation.Rollback(trial.Evidence, effectiveRoots);
-        return Record(trial, complete, trial.Boot);
+        return complete == TrialPhase.Cancelled ? Cancel(trial, trial.Boot) : Record(trial, complete, trial.Boot);
+    }
+
+    private ModSetTrial Cancel(ModSetTrial trial, Guid boot)
+    {
+        var cancelled = Record(trial, TrialPhase.Cancelled, boot);
+        try
+        {
+            ModSetActivation.DiscardUnexchanged(trial.Evidence, effectiveRoots);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            throw new IOException($"The set trial was cancelled. Could not safely remove the prepared copy at {trial.Evidence.ReplacementRoot}. {error.Message}", error);
+        }
+        return cancelled;
     }
 
     private ModSetTrial Record(ModSetTrial trial, TrialPhase phase, Guid boot)

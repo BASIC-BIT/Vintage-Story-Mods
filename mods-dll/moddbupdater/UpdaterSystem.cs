@@ -286,7 +286,7 @@ public sealed class UpdaterSystem : ModSystem
             {
                 api.Logger.Warning("[ModDB Updater] {0}: {1}", request.Action, ex);
                 result = new UpdaterResult(ex is OperationCanceledException ? "ModDB request expired."
-                    : ex.GetBaseException().Message + "\nCheck pending status before retrying.");
+                    : ex.Message + "\nCheck pending status before retrying.");
             }
             api.Event.EnqueueMainThreadTask(() =>
             {
@@ -328,7 +328,7 @@ public sealed class UpdaterSystem : ModSystem
             _ => throw new InvalidOperationException("The server's disabled mod list has an unsupported format.")
         };
         var roots = loader.ModSearchPaths.Select(path => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)))
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).ToArray();
         return new Inventory(enabled, roots,
             disabled, options.PinnedMods ?? [],
             Path.GetFullPath(GamePaths.DataPath), version, worldTicked, loaded.Length - enabled.Length);
