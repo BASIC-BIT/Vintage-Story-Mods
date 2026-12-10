@@ -6,7 +6,7 @@ ModDB Updater is a standalone Vintage Story mod for dedicated servers. Install t
 
 1. Pick an installed mod and review its release. Download verifies the exact release ZIP and checks its dependencies on the server.
 2. Review the recovery instructions and arm the trial to place the candidate alongside the original. Any restart can activate it while it remains armed. You can withdraw the candidate before restarting.
-3. Restart normally. Check the pending trial and test the updated mod in game. Accept it to archive the original, or roll back and restart. The original archive stays available for rollback until a later trial replaces the active record. Discard removes an unarmed download after verifying its bytes. Withdrawn or rolled-back trial packages and older archives stay outside Mods. Operators can remove those retained files after checking that the completed trial is no longer needed for recovery.
+3. Restart normally. Check the pending trial and test the updated mod in game. Accept it to archive the original, or roll back and restart. The original archive stays available for rollback until a later trial replaces the active record. Discard removes an unarmed download after verifying its bytes. Withdrawn or rolled-back trial packages and older archives stay outside Mods. Check the trial status for the storage directory. Operators can remove retained files after checking that the completed trial is no longer needed for recovery. Keep the directory for the pending or accepted trial while you still need its rollback option.
 
 For headless use, `/servermods` prints the console syntax. Review prints the release ID needed for download. Status prints the trial ID used by the subsequent commands.
 

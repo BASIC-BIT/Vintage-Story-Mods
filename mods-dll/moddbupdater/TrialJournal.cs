@@ -45,9 +45,13 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
         if (input.Length > 32768) throw new IOException("Pending record exceeds the size limit.");
         var trial = JsonSerializer.Deserialize<Trial>(input, Json)
             ?? throw new IOException("Unreadable pending record.");
-        Validate(trial);
+        ValidateStructure(trial);
         return trial;
     }
+
+    internal bool HasExpectedRoots(Trial trial) =>
+        inModRoots(trial.OriginalPath) && inModRoots(trial.CandidatePath)
+        && !inModRoots(directory) && !inModRoots(Staged(trial)) && !inModRoots(Archived(trial));
 
     internal void Begin(Trial trial)
     {
@@ -100,11 +104,13 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
             case TrialPhase.Cancelling:
                 Expect(trial.OriginalPath, trial.OriginalHash);
                 var withdrewDuringThisBoot = Paths.Exists(trial.CandidatePath);
+                EnsureTrialDirectory(trial);
                 MoveOnce(trial.CandidatePath, Staged(trial), trial.CandidateHash);
                 if (trial.Boot == boot) return Record(trial, TrialPhase.Cancelled);
                 return Record(withdrewDuringThisBoot ? trial with { Boot = boot } : trial, TrialPhase.RollbackAwaitingRestart);
             case TrialPhase.Accepting:
                 Expect(trial.CandidatePath, trial.CandidateHash);
+                EnsureTrialDirectory(trial);
                 MoveOnce(trial.OriginalPath, Archived(trial), trial.OriginalHash);
                 return Record(trial, TrialPhase.Accepted);
             case TrialPhase.RollingBack:
@@ -117,6 +123,7 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
                 else
                     Expect(trial.OriginalPath, trial.OriginalHash);
                 var changedDuringThisBoot = hasArchive || Paths.Exists(trial.CandidatePath);
+                EnsureTrialDirectory(trial);
                 MoveOnce(trial.CandidatePath, Staged(trial), trial.CandidateHash);
                 if (hasArchive) MoveOnce(Archived(trial), trial.OriginalPath, trial.OriginalHash);
                 return Record(changedDuringThisBoot ? trial with { Boot = boot } : trial, TrialPhase.RollbackAwaitingRestart);
@@ -169,14 +176,29 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
 
     private void Validate(Trial trial)
     {
+        ValidateStructure(trial);
+        if (!HasExpectedRoots(trial))
+            throw new IOException("Mod search paths changed. Inspect the recorded file locations before resuming.");
+    }
+
+    private static void ValidateStructure(Trial trial)
+    {
         if (trial.Id == Guid.Empty || !Enum.IsDefined(trial.Phase)
             || !Path.IsPathFullyQualified(trial.OriginalPath) || !Path.IsPathFullyQualified(trial.CandidatePath)
-            || !inModRoots(trial.OriginalPath) || !inModRoots(trial.CandidatePath)
+            || trial.OriginalPath != Path.GetFullPath(trial.OriginalPath)
+            || trial.CandidatePath != Path.GetFullPath(trial.CandidatePath)
             || Path.GetDirectoryName(trial.OriginalPath) != Path.GetDirectoryName(trial.CandidatePath)
             || trial.CandidatePath != Path.Combine(Path.GetDirectoryName(trial.OriginalPath)!, $"moddb-trial-{trial.Id:N}.zip")
-            || trial.OriginalPath == trial.CandidatePath || inModRoots(directory)
-            || inModRoots(Staged(trial)) || inModRoots(Archived(trial)))
+            || trial.OriginalPath == trial.CandidatePath)
             throw new IOException("Pending record has unexpected paths or state. Inspect pending.json.");
+    }
+
+    private void EnsureTrialDirectory(Trial trial)
+    {
+        var work = TrialDirectory(trial.Id);
+        if (Directory.Exists(work)) return;
+        Directory.CreateDirectory(work);
+        Paths.SyncDirectory(directory);
     }
 
     private void GuardTrialPaths(Trial trial)

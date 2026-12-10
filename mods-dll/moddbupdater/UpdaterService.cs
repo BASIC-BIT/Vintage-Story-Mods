@@ -43,9 +43,6 @@ internal sealed class UpdaterService : IDisposable
             timeout.CancelAfter(action == "download" ? TimeSpan.FromMinutes(12) : TimeSpan.FromMinutes(2));
             var cancel = timeout.Token;
             var directory = Path.GetFullPath(Path.Combine(inventory.DataPath, "ModConfig", ModId));
-            if (inventory.InRoots(directory))
-                return new($"The updater state directory is inside a mod search path. Check {directory}");
-
             if (action == "installed")
             {
                 var items = inventory.Mods.Where(item => item.Id is not ("game" or "survival" or "creative" or ModId))
@@ -85,6 +82,15 @@ internal sealed class UpdaterService : IDisposable
             }
             var journal = new TrialJournal(directory, inventory.InRoots);
             var trial = journal.Read();
+            if (trial is not null && !journal.HasExpectedRoots(trial)
+                && (inventory.InRoots(directory) || trial.Phase is not
+                    (TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed)))
+                return new UpdaterResult($"Trial files no longer match the mod search paths. Check the recorded paths before changing files."
+                    + $"\nOriginal: {trial.OriginalPath}\nCandidate: {trial.CandidatePath}"
+                    + $"\nTrial storage: {journal.TrialDirectory(trial.Id)}\nSearch paths: {string.Join(", ", inventory.Roots)}",
+                    TrialId: trial.Id);
+            if (inventory.InRoots(directory))
+                return new($"The updater state directory is inside a mod search path. Check {directory}");
             if (action == "download")
             {
                 if (trial is not null && trial.Phase is not (TrialPhase.Accepted or TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed))
@@ -352,8 +358,10 @@ internal sealed class UpdaterService : IDisposable
             state += " Arming is available on Linux.";
             actions = ["recheck", "discard"];
         }
-        if (trial.Phase is TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed
-            or TrialPhase.RollbackAwaitingRestart)
+        if (trial.Phase is TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed)
+            return new UpdaterResult($"{title}\n{state}\nAny retained trial files are in {journal.TrialDirectory(trial.Id)}.",
+                actions, trial.ReleaseId, trial.Id);
+        if (trial.Phase == TrialPhase.RollbackAwaitingRestart)
             return new UpdaterResult($"{title}\n{state}", actions, trial.ReleaseId, trial.Id);
 
         var recovery = $"\n\nBefore restarting, have a restorable world backup and know how to access host files."

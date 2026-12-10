@@ -283,6 +283,48 @@ public sealed class ArchiveAndJournalTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LinuxRecreatesMissingTrialDirectoryDuringAcceptanceOrRollback(bool accept)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var (journal, trial) = MakeTrial();
+        journal.Begin(trial);
+        var armed = journal.Transition(trial, TrialPhase.Arming, trial.Boot);
+        Directory.Delete(journal.TrialDirectory(armed.Id));
+        var result = journal.Transition(armed,
+            accept ? TrialPhase.Accepting : TrialPhase.RollingBack, Guid.NewGuid());
+
+        Assert.Equal(accept ? TrialPhase.Accepted : TrialPhase.RollbackAwaitingRestart, result.Phase);
+        if (accept)
+            Assert.Equal(armed.OriginalHash, Archive.Hash(journal.Archived(armed)));
+        else
+            Assert.True(journal.OriginalRestored(result));
+    }
+
+    [Fact]
+    public async Task ChangedRootsPreserveReadableRecoveryPathsWithoutMovingFiles()
+    {
+        var (journal, trial) = MakeTrial();
+        journal.Begin(trial);
+        File.Move(journal.Staged(trial), trial.CandidatePath);
+        var armed = journal.Transition(trial, TrialPhase.Arming, trial.Boot);
+        var newRoot = Path.Combine(folder, "DifferentMods");
+        var inventory = RuntimeInventory(trial, []) with { Roots = [newRoot] };
+        using var updater = new UpdaterService();
+
+        var status = await updater.Execute(inventory, "status", "", 0, armed.Id, () => Task.FromResult(true));
+        var rollback = await updater.Execute(inventory, "rollback", "", 0, armed.Id, () => Task.FromResult(true));
+        Assert.Contains(armed.OriginalPath, status.Text);
+        Assert.Contains(armed.CandidatePath, status.Text);
+        Assert.Contains(newRoot, status.Text);
+        Assert.Null(status.Actions);
+        Assert.Equal(status, rollback);
+        Assert.Equal(TrialPhase.Armed, journal.Read()!.Phase);
+        Assert.True(File.Exists(armed.CandidatePath));
+    }
+
     private Inventory RuntimeInventory(Trial trial, Installed[] mods) =>
         new(mods, [Path.GetDirectoryName(trial.OriginalPath)!], [], [], folder, "1.22.7", true, 0);
 
