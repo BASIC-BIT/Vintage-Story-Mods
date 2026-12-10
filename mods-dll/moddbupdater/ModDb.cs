@@ -48,7 +48,7 @@ internal sealed partial class ModDb : IDisposable
         var knownInstalled = Stable(installed, out var current);
         var knownGame = Stable(game, out var gamePatch);
         using var doc = await GetJson(new Uri(Site, $"api/mod/{id}"), cancel);
-        if (doc is null || Integer(doc.RootElement, "statuscode") == 404)
+        if (doc is null || StatusCode(doc.RootElement) == 404)
             return new([], null, [], []);
         if (!Property(doc.RootElement, "mod", JsonValueKind.Object, out var mod)
             || !Property(mod, "releases", JsonValueKind.Array, out var rows))

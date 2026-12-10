@@ -133,7 +133,7 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
 
     private ModSetTrial? ReadAt(string path)
     {
-        Paths.RequireUnlinked(path);
+        Paths.RequireUnlinked(path, directory);
         if (!Paths.Exists(path)) return null;
         try
         {

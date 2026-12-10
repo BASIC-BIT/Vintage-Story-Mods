@@ -96,7 +96,7 @@ internal sealed partial class ModDb
     {
         if (!ValidId(id)) return null;
         using var doc = await GetJson(new Uri(Site, $"api/mod/{id}"), cancel);
-        if (doc is null || Integer(doc.RootElement, "statuscode") == 404) return null;
+        if (doc is null || StatusCode(doc.RootElement) == 404) return null;
         if (!Property(doc.RootElement, "mod", JsonValueKind.Object, out var row)
             || Integer(row, "assetid") is not (> 0) || Text(row, "name") is null)
             throw new IOException("ModDB returned invalid mod details.");
@@ -125,11 +125,15 @@ internal sealed partial class ModDb
 
     private static JsonElement CatalogRows(JsonDocument? doc, string name)
     {
-        if (doc is null || Integer(doc.RootElement, "statuscode") != 200
+        if (doc is null || StatusCode(doc.RootElement) != 200
             || !Property(doc.RootElement, name, JsonValueKind.Array, out var rows))
             throw new IOException("ModDB returned an invalid catalog response.");
         return rows;
     }
+
+    private static int StatusCode(JsonElement row) =>
+        int.TryParse(Text(row, "statuscode"), NumberStyles.None, CultureInfo.InvariantCulture, out var status)
+            ? status : Integer(row, "statuscode");
 
     private static int Integer(JsonElement row, string field) =>
         Property(row, field, JsonValueKind.Number, out var value) && value.TryGetInt32(out var number) ? number : 0;

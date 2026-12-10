@@ -127,13 +127,13 @@ public sealed class ModDbTests
         using var handler = new Handler(request =>
         {
             if (request.RequestUri!.AbsolutePath == "/api/gameversions")
-                return Json("""{"statuscode":200,"gameversions":[{"tagid":-281569466515455,"name":"1.22.7"}]}""");
+                return Json("""{"statuscode":"200","gameversions":[{"tagid":-281569466515455,"name":"1.22.7"}]}""");
             var rows = Enumerable.Range(1, 14).Select(i => new
             {
                 modid = i, assetid = 100 + i, name = $"Probe {i}", modidstrs = new[] { $"probe{i}" },
                 author = "Builder", summary = "Literal <name>", side = "both", tags = new[] { "Utility" }
             });
-            return Json(JsonSerializer.Serialize(new { statuscode = 200, mods = rows }));
+            return Json(JsonSerializer.Serialize(new { statuscode = "200", mods = rows }));
         });
         using var client = new ModDb(handler);
         var cancel = TestContext.Current.CancellationToken;
@@ -158,7 +158,7 @@ public sealed class ModDbTests
         {
             modid = i, assetid = i, name = $"Probe {i}", modidstrs = new[] { $"probe{i}" }
         });
-        using var handler = new Handler(_ => Json(JsonSerializer.Serialize(new { statuscode = 200, mods = rows })));
+        using var handler = new Handler(_ => Json(JsonSerializer.Serialize(new { statuscode = "200", mods = rows })));
         using var client = new ModDb(handler);
 
         var result = await client.Search(null, null, [], CatalogSort.Newest, 19,
@@ -174,7 +174,7 @@ public sealed class ModDbTests
     [Fact]
     public async Task UnknownGameVersionDoesNotFallBackToAllVersions()
     {
-        using var handler = new Handler(_ => Json("""{"statuscode":200,"gameversions":[]}"""));
+        using var handler = new Handler(_ => Json("""{"statuscode":"200","gameversions":[]}"""));
         using var client = new ModDb(handler);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
@@ -187,7 +187,7 @@ public sealed class ModDbTests
     public async Task CatalogDetailsUseLiteralDescriptionAndOfficialMedia()
     {
         const string json = """
-            {"statuscode":200,"mod":{"name":"Probe","assetid":9551,"urlalias":"../bad","author":"Builder",
+            {"statuscode":"200","mod":{"name":"Probe","assetid":9551,"urlalias":"../bad","author":"Builder",
             "text":"<p>For &lt;stone&gt;.</p><p><a href='https://other.example/'>Guide</a></p>","side":"both",
             "tags":["Utility","Utility"],"logofile":"https://other.example/logo.png",
             "screenshots":[{"thumbnailfilename":"http://moddbcdn.vintagestory.at/insecure.png"},
@@ -210,7 +210,7 @@ public sealed class ModDbTests
     public async Task CatalogTagsUseProviderIds()
     {
         using var client = new ModDb(new Handler(_ => Json("""
-            {"statuscode":200,"tags":[{"tagid":77,"name":"Utility"},{"tagid":10,"name":"Gameplay"},
+            {"statuscode":"200","tags":[{"tagid":77,"name":"Utility"},{"tagid":10,"name":"Gameplay"},
             {"tagid":77,"name":"Duplicate"},{"tagid":-99,"name":"Game version"}]}
             """)));
 
@@ -251,8 +251,8 @@ public sealed class ModDbTests
     [Fact]
     public async Task ReleaseListDistinguishesMissingModFromMalformedUpstreamData()
     {
-        using var missing = new ModDb(new Handler(_ => Json("""{"statuscode":404}""")));
-        using var malformed = new ModDb(new Handler(_ => Json("""{"statuscode":200,"mod":{}}""")));
+        using var missing = new ModDb(new Handler(_ => Json("""{"statuscode":"404"}""")));
+        using var malformed = new ModDb(new Handler(_ => Json("""{"statuscode":"200","mod":{}}""")));
         var cancel = TestContext.Current.CancellationToken;
 
         Assert.Empty((await missing.Releases("probe", "1.0.0", "1.22.7", cancel)).Catalog);
