@@ -5,7 +5,7 @@
   "description": "Review and trial ModDB updates for this dedicated server.",
   "version": "0.1.0",
   "side": "universal",
-  "requiredOnClient": true,
+  "requiredOnClient": false,
   "requiredOnServer": true,
   "dependencies": { "game": "1.22.7" }
 }

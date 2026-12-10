@@ -12,12 +12,16 @@ internal sealed class ModDb : IDisposable
     private static readonly Uri Site = new("https://mods.vintagestory.at/");
     private const string DownloadHost = "moddbcdn.vintagestory.at";
     private const int MetadataLimit = 8 * 1024 * 1024;
-    private readonly HttpClient client = new(new HttpClientHandler { AllowAutoRedirect = false })
-    {
-        Timeout = Timeout.InfiniteTimeSpan
-    };
+    private readonly HttpClient client;
 
-    internal ModDb() => client.DefaultRequestHeaders.UserAgent.ParseAdd("VintageStory-ModDBUpdater/0.1");
+    internal ModDb(HttpMessageHandler? handler = null)
+    {
+        client = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false })
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("VintageStory-ModDBUpdater/0.1");
+    }
 
     internal static bool Stable(string? version, out SemVer parsed)
     {
@@ -36,21 +40,28 @@ internal sealed class ModDb : IDisposable
         if (!ValidId(id) || !Stable(installed, out var current) || !Stable(game, out var gamePatch))
             return ([], null);
         using var doc = await GetJson(new Uri(Site, $"api/mod/{id}"), cancel);
-        if (doc is null) return ([], null);
+        if (doc is null || !Property(doc.RootElement, "mod", JsonValueKind.Object, out var mod)
+            || !Property(mod, "releases", JsonValueKind.Array, out var rows))
+            return ([], null);
 
         var exact = new List<(Release Release, SemVer Version)>();
         var older = new List<(SemVer Version, string Tag)>();
-        foreach (var row in doc.RootElement.GetProperty("mod").GetProperty("releases").EnumerateArray())
+        foreach (var row in rows.EnumerateArray())
         {
-            if (row.GetProperty("modidstr").GetString() != id) continue;
-            var version = row.GetProperty("modversion").GetString();
+            if (Text(row, "modidstr") != id
+                || !Property(row, "releaseid", JsonValueKind.Number, out var releaseId)
+                || !releaseId.TryGetInt32(out var releaseKey) || releaseKey <= 0
+                || !Property(row, "fileid", JsonValueKind.Number, out var fileId)
+                || !fileId.TryGetInt32(out var fileKey) || fileKey <= 0
+                || !Property(row, "tags", JsonValueKind.Array, out var tagList))
+                continue;
+            var version = Text(row, "modversion");
             if (!Stable(version, out var parsed) || parsed.CompareTo(current) <= 0) continue;
-            var tags = row.GetProperty("tags").EnumerateArray().Select(tag => tag.GetString()).ToArray();
+            var tags = tagList.EnumerateArray().Where(tag => tag.ValueKind == JsonValueKind.String)
+                .Select(tag => tag.GetString()).ToArray();
             if (tags.Any(tag => Stable(tag, out var candidate) && candidate.CompareTo(gamePatch) == 0))
             {
-                exact.Add((new Release(row.GetProperty("releaseid").GetInt32(),
-                    row.GetProperty("fileid").GetInt32(), version!, game,
-                    row.TryGetProperty("changelog", out var notes) ? PlainText(notes.GetString()) : null), parsed));
+                exact.Add((new Release(releaseKey, fileKey, version!, game, PlainText(Text(row, "changelog"))), parsed));
                 continue;
             }
             foreach (var tag in tags)
@@ -67,14 +78,13 @@ internal sealed class ModDb : IDisposable
         var spec = Uri.EscapeDataString($"{modId}@{release.Version}");
         using var doc = await GetJson(new Uri(Site, $"api/v2/mods/install-information?ids={spec}"), cancel)
             ?? throw new InvalidOperationException("ModDB did not find the selected release.");
-        if (!doc.RootElement.GetProperty("data").TryGetProperty(modId, out var exact)
+        if (!Property(doc.RootElement, "data", JsonValueKind.Object, out var data)
+            || !Property(data, modId, JsonValueKind.Object, out var exact)
             || exact.TryGetProperty("errorCode", out _) || exact.TryGetProperty("retractionReason", out _)
-            || !exact.TryGetProperty("fileUrl", out var fileUrl) || fileUrl.ValueKind != JsonValueKind.String
-            || !exact.TryGetProperty("fileName", out var name)
-            || name.GetString()?.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) != true)
+            || Text(exact, "fileName")?.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) != true
+            || !Uri.TryCreate(Site, Text(exact, "fileUrl"), out var uri))
             throw new InvalidOperationException("ModDB does not offer an eligible ZIP for the exact release.");
 
-        var uri = new Uri(Site, fileUrl.GetString()!);
         if (!ValidHost(uri, Site.Host) ||
             !uri.AbsolutePath.StartsWith($"/download/{release.FileId}/", StringComparison.Ordinal))
             throw new InvalidOperationException("ModDB's release list and exact installer disagree on the download.");
@@ -127,6 +137,16 @@ internal sealed class ModDb : IDisposable
             await output.WriteAsync(buffer.AsMemory(0, count), cancel);
         }
     }
+
+    private static bool Property(JsonElement value, string key, JsonValueKind kind, out JsonElement property)
+    {
+        property = default;
+        return value.ValueKind == JsonValueKind.Object && value.TryGetProperty(key, out property)
+            && property.ValueKind == kind;
+    }
+
+    private static string? Text(JsonElement value, string key) =>
+        Property(value, key, JsonValueKind.String, out var property) ? property.GetString() : null;
 
     private static bool ValidHost(Uri uri, string host) =>
         uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.UserInfo.Length == 0 && uri.IdnHost == host;

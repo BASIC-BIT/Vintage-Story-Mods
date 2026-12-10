@@ -87,7 +87,7 @@ internal sealed class UpdaterService : IDisposable
             var trial = journal.Read();
             if (action == "download")
             {
-                if (trial is not null && trial.Phase is not (TrialPhase.Accepted or TrialPhase.Cancelled or TrialPhase.Restored))
+                if (trial is not null && trial.Phase is not (TrialPhase.Accepted or TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed))
                     return new("Finish the pending trial before downloading another candidate.");
                 var local = inventory.Find(id) ?? throw new InvalidOperationException("The enabled mod is absent or has an ambiguous loaded source.");
                 CheckOriginal(inventory, local);
@@ -101,13 +101,20 @@ internal sealed class UpdaterService : IDisposable
                 Paths.SyncDirectory(Path.GetDirectoryName(directory)!);
                 Paths.SyncDirectory(directory);
                 var partial = Path.Combine(work, "download.part");
-                await modDb.Download(uri, partial, cancel);
-                var candidate = Archive.Verify(partial);
-                CheckPackage(inventory, local, release.Version, candidate);
-                if (!await mayMutate()) return new("Server control permission is required.");
-                CheckOriginal(inventory, local);
                 var staged = Path.Combine(work, "candidate.zip");
-                File.Move(partial, staged);
+                try
+                {
+                    await modDb.Download(uri, partial, cancel);
+                    var candidate = Archive.Verify(partial);
+                    CheckPackage(inventory, local, release.Version, candidate);
+                    if (!await mayMutate()) return new("Server control permission is required.");
+                    CheckOriginal(inventory, local);
+                    File.Move(partial, staged);
+                }
+                finally
+                {
+                    File.Delete(partial);
+                }
                 Paths.SyncDirectory(work);
                 trial = new Trial(newId, id, local.Version, release.Version, release.Id, local.Path,
                     Archive.Hash(local.Path), Path.Combine(Path.GetDirectoryName(local.Path)!, $"moddb-trial-{newId:N}.zip"),
@@ -132,6 +139,14 @@ internal sealed class UpdaterService : IDisposable
             {
                 await Recheck(inventory, journal, trial, cancel);
                 return Status(inventory, journal, trial) with { Text = "Candidate revalidated.\n" + Status(inventory, journal, trial).Text };
+            }
+            if (action == "close-recovery" && trial.Phase == TrialPhase.RollbackAwaitingRestart
+                && trial.Boot != boot && inventory.Ready)
+            {
+                if (!await mayMutate()) return new("Server control permission is required.");
+                journal.OriginalRestored(trial);
+                trial = journal.Transition(trial, TrialPhase.RecoveryClosed, boot);
+                return Status(inventory, journal, trial);
             }
             if (action == "discard" && trial.Phase == TrialPhase.Verified)
             {
@@ -240,12 +255,19 @@ internal sealed class UpdaterService : IDisposable
                         continue;
                     if (!File.Exists(metadata))
                         throw new InvalidOperationException($"Mod folder ID could not be established: {entry}");
-                    using var stream = File.OpenRead(metadata);
-                    if (stream.Length > 262144) throw new InvalidDataException($"Oversized modinfo.json: {entry}");
-                    using var doc = JsonDocument.Parse(stream, new JsonDocumentOptions {
-                        CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
-                    id = doc.RootElement.EnumerateObject().Single(property =>
-                        property.Name.Equals("modid", StringComparison.OrdinalIgnoreCase)).Value.GetString();
+                    id = InspectMetadata(metadata, () =>
+                    {
+                        using var stream = File.OpenRead(metadata);
+                        if (stream.Length > 262144) throw new InvalidDataException("modinfo.json exceeds the size limit.");
+                        using var doc = JsonDocument.Parse(stream, new JsonDocumentOptions
+                        {
+                            CommentHandling = JsonCommentHandling.Skip,
+                            AllowTrailingCommas = true
+                        });
+                        return doc.RootElement.EnumerateObject().Single(property =>
+                            property.Name.Equals("modid", StringComparison.OrdinalIgnoreCase)).Value.GetString()
+                            ?? throw new InvalidDataException("Missing folder mod ID.");
+                    });
                 }
                 else if (extension == ".zip")
                 {
@@ -263,12 +285,17 @@ internal sealed class UpdaterService : IDisposable
             throw new InvalidOperationException("The original ZIP differs from the loaded version.");
     }
 
-    internal static Package ReadArchiveMetadata(string path)
+    internal static Package ReadArchiveMetadata(string path) => InspectMetadata(path, () =>
+    {
+        using var zip = ZipFile.OpenRead(path);
+        return Archive.ReadMetadata(zip);
+    });
+
+    private static T InspectMetadata<T>(string path, Func<T> read)
     {
         try
         {
-            using var zip = ZipFile.OpenRead(path);
-            return Archive.ReadMetadata(zip);
+            return read();
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
             or JsonException or ArgumentException or KeyNotFoundException or InvalidOperationException)
@@ -309,9 +336,12 @@ internal sealed class UpdaterService : IDisposable
             TrialPhase.Armed when candidateLoaded => ("The expected ZIP loaded and the world ticked. Test the mod before accepting.", ["accept", "rollback"]),
             TrialPhase.Armed => ("Startup did not confirm the expected ZIP. Check the server logs.", ["rollback"]),
             TrialPhase.Accepted => ("Accepted. The original ZIP is archived.", ["rollback"]),
+            TrialPhase.RollbackAwaitingRestart when trial.Boot != boot && inventory.Ready =>
+                ("The server restarted, but the original mod was not confirmed. Check its startup logs. You can close recovery after verifying the restored files.", ["close-recovery"]),
             TrialPhase.RollbackAwaitingRestart => ("Rollback files are in place. Restart to verify the original ZIP.", Array.Empty<string>()),
             TrialPhase.Restored => ("The original ZIP loaded and the world ticked after rollback.", []),
             TrialPhase.Cancelled => ("Trial withdrawn. The candidate is outside all active mod roots.", []),
+            TrialPhase.RecoveryClosed => ("Recovery closed with the original ZIP restored. Check the mod's startup logs.", []),
             _ => ($"File operation pending ({trial.Phase}). Inspect pending.json and file hashes if resume fails.", ["resume"])
         };
         if (!OperatingSystem.IsLinux() && trial.Phase == TrialPhase.Verified)

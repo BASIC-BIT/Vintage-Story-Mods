@@ -88,7 +88,7 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
     {
         ["download"] = "Verify download", ["arm"] = "Arm trial", ["recheck"] = "Revalidate",
         ["cancel"] = "Withdraw", ["discard"] = "Discard", ["accept"] = "Accept trial",
-        ["rollback"] = "Roll back", ["resume"] = "Resume"
+        ["rollback"] = "Roll back", ["resume"] = "Resume", ["close-recovery"] = "Close recovery"
     };
 
     private UpdateResponse result = new();
@@ -195,6 +195,7 @@ internal sealed class ServerModsDialog(ICoreClientAPI clientApi, Func<string, st
             "arm" => "Arm this verified release? Any restart can load it. Keep a restorable world backup and know how to access host files.",
             "accept" => "Accept this trial and archive the original ZIP? You can still roll back its files.",
             "rollback" => "Restore the prior ZIPs? Restart the server to finish the rollback.",
+            "close-recovery" => "Close this recovery after verifying the restored files? The original mod still needs a separate startup check.",
             _ => null
         };
         if (prompt is null) return Send(action);

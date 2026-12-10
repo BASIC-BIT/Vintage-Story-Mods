@@ -45,7 +45,7 @@ public sealed class UpdaterSystem : ModSystem
     private const string Permission = "controlserver";
     private static readonly string[] Actions = [
         "installed", "review", "download", "status", "arm", "recheck",
-        "cancel", "discard", "accept", "rollback", "resume"
+        "cancel", "discard", "accept", "rollback", "resume", "close-recovery"
     ];
 
     private ICoreServerAPI? server;
@@ -114,7 +114,7 @@ public sealed class UpdaterSystem : ModSystem
     {
         var action = args[0] as string;
         if (string.IsNullOrEmpty(action))
-            return TextCommandResult.Success("/servermods installed | status | review <modid> [release] | download <modid> <release> | arm/recheck/cancel/discard/accept/rollback/resume <trial ID>");
+            return TextCommandResult.Success("/servermods installed | status | review <modid> [release] | download <modid> <release> | arm/recheck/cancel/discard/accept/rollback/resume/close-recovery <trial ID>");
 
         var id = args[1] as string ?? "";
         _ = int.TryParse(args[2] as string, out var release);

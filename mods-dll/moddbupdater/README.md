@@ -1,6 +1,6 @@
 # ModDB Updater
 
-ModDB Updater is a standalone Vintage Story mod for dedicated servers. Install the universal ZIP on the server and client to try the unpublished build. In game, use **Ctrl+Shift+U** to open **Server Mods**. You can change this shortcut in controls. The window requires the existing `controlserver` privilege.
+ModDB Updater is a standalone Vintage Story mod for dedicated servers. Install the preview ZIP on the server and on the admin clients testing the dialog. Ordinary players can join without the preview. In game, use **Ctrl+Shift+U** to open **Server Mods**. You can change this shortcut in controls. The window requires the existing `controlserver` privilege.
 
 ## Trial a release
 
@@ -14,10 +14,10 @@ To pin a mod, add its ID to `PinnedMods` in `ModConfig/moddbupdater.json`, for e
 
 ## Recover without a running server
 
-Keep a restorable backup of the world, configs and mod data before a trial. If the server fails to start, stop restart attempts. In `ModConfig/moddbupdater/pending.json`, look up `CandidatePath` and `OriginalPath`. Move the candidate out of every mod search folder. If the original has already been archived, move `<trial ID without hyphens>/original.zip` from the updater state directory back to `OriginalPath`. Restore the world backup if the trial has changed persistent data. Start the server normally.
+Keep a restorable backup of the world, configs and mod data before a trial. If the server fails to start, stop restart attempts. In `ModConfig/moddbupdater/pending.json`, look up `CandidatePath` and `OriginalPath`. Move the candidate out of every mod search folder. If the original has already been archived, move `<trial ID without hyphens>/original.zip` from the updater state directory back to `OriginalPath`. Restore the world backup if the trial has changed persistent data. Start the server normally. If startup succeeds and the original ZIP is restored but the game still cannot load the mod, fix the reported issue or use **Close recovery** to close the trial after the updater verifies the restored files. If a file-operation conflict prevents the UI from resolving the trial, first resolve the conflicting files and verify the intended active ZIP and preserved copies. With the server stopped, retain a copy of `pending.json` outside the updater state directory before moving it out of that directory.
 
 The first milestone supports existing ZIP updates on stock Linux dedicated servers running 1.22.7. Arming requires atomic no-overwrite moves on the same filesystem. Hosts that cannot make that move can still verify downloads outside the mod folders. Archive checks verify structure, internal checksums, expected metadata, and file identity. ModDB does not supply a publisher signature. Self-updates, the ModDB catalog, new installs, and unattended activation come after the existing-ZIP milestone.
 
 ## Build
 
-Set `VINTAGE_STORY` to the game directory and run `pwsh -File mods-dll/moddbupdater/package.ps1`. Run the focused tests with `dotnet test mods-dll/moddbupdater.Tests/moddbupdater.Tests.csproj`.
+Set `VINTAGE_STORY` to the game directory and run `pwsh -File mods-dll/moddbupdater/package.ps1`. For the ModDB release artifact, use `-RequireClient` after arranging ModDB client acquisition. Run the focused tests with `dotnet test mods-dll/moddbupdater.Tests/moddbupdater.Tests.csproj`.

@@ -256,6 +256,31 @@ public sealed class ArchiveAndJournalTests : IDisposable
             UpdaterService.CheckPackage(inventory, installed, trial.CandidateVersion, reverse)).Message);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ClosingRecoveryRequiresTheExactRestoredOriginal(bool originalMatches)
+    {
+        var (journal, trial) = MakeTrial();
+        journal.Begin(trial);
+        trial = journal.Transition(trial, TrialPhase.RollbackAwaitingRestart, trial.Boot);
+        if (!originalMatches) File.WriteAllText(trial.OriginalPath, "external change");
+        using var updater = new UpdaterService();
+        var inventory = RuntimeInventory(trial, []);
+        Task<UpdaterResult> Close() => updater.Execute(inventory, "close-recovery", "", 0, trial.Id, () => Task.FromResult(true));
+
+        if (originalMatches)
+        {
+            Assert.Contains("Recovery closed", (await Close()).Text);
+            Assert.Equal(TrialPhase.RecoveryClosed, journal.Read()!.Phase);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<IOException>(Close);
+            Assert.Equal(TrialPhase.RollbackAwaitingRestart, journal.Read()!.Phase);
+        }
+    }
+
     private Inventory RuntimeInventory(Trial trial, Installed[] mods) =>
         new(mods, [Path.GetDirectoryName(trial.OriginalPath)!], [], [], folder, "1.22.7", true, 0);
 

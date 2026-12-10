@@ -1,6 +1,7 @@
 param(
     [string]$Configuration = 'Release',
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'bin')
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'bin'),
+    [switch]$RequireClient
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,4 +16,15 @@ $paths = @(Join-Path $build 'moddbupdater.dll'; Join-Path $build 'modinfo.json')
 $assets = Join-Path $build 'assets'
 if (Test-Path -LiteralPath $assets) { $paths += $assets }
 Compress-Archive -LiteralPath $paths -DestinationPath $archive -Force
+if ($RequireClient) {
+    $manifest.requiredOnClient = $true
+    $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Update)
+    try {
+        $zip.GetEntry('modinfo.json').Delete()
+        $writer = [IO.StreamWriter]::new($zip.CreateEntry('modinfo.json').Open())
+        try { $writer.Write(($manifest | ConvertTo-Json -Depth 10)) } finally { $writer.Dispose() }
+    } finally {
+        $zip.Dispose()
+    }
+}
 Get-Item -LiteralPath $archive

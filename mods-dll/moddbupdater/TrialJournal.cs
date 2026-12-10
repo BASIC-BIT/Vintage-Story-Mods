@@ -15,7 +15,8 @@ internal enum TrialPhase
     Accepted,
     RollingBack,
     RollbackAwaitingRestart,
-    Restored
+    Restored,
+    RecoveryClosed
 }
 
 internal sealed record Trial(
@@ -52,7 +53,7 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
     {
         var previous = Read();
         if (previous is not null && previous.Phase is not (
-            TrialPhase.Accepted or TrialPhase.Cancelled or TrialPhase.Restored))
+            TrialPhase.Accepted or TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed))
             throw new InvalidOperationException("Finish the pending trial before starting another.");
 
         Expect(Staged(trial), trial.CandidateHash);
