@@ -130,8 +130,14 @@ public sealed class ModDbTests
                 return Json("""{"statuscode":"200","gameversions":[{"tagid":-281569466515455,"name":"1.22.7"}]}""");
             var rows = Enumerable.Range(1, 14).Select(i => new
             {
-                modid = i, assetid = 100 + i, name = $"Probe {i}", modidstrs = new[] { $"probe{i}" },
-                author = "Builder", summary = "Literal <name>", side = "both", tags = new[] { "Utility" }
+                modid = i,
+                assetid = 100 + i,
+                name = $"Probe {i}",
+                modidstrs = new[] { $"probe{i}" },
+                author = "Builder",
+                summary = "Literal <name>",
+                side = "both",
+                tags = new[] { "Utility" }
             });
             return Json(JsonSerializer.Serialize(new { statuscode = "200", mods = rows }));
         });
@@ -156,7 +162,10 @@ public sealed class ModDbTests
     {
         var rows = Enumerable.Range(1, 241).Select(i => new
         {
-            modid = i, assetid = i, name = $"Probe {i}", modidstrs = new[] { $"probe{i}" }
+            modid = i,
+            assetid = i,
+            name = $"Probe {i}",
+            modidstrs = new[] { $"probe{i}" }
         });
         using var handler = new Handler(_ => Json(JsonSerializer.Serialize(new { statuscode = "200", mods = rows })));
         using var client = new ModDb(handler);

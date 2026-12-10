@@ -93,7 +93,8 @@ public sealed class UpdatePlannerTests
     {
         var inventory = Server(Local("duplicate", "1.0.0"), Local("duplicate", "2.0.0")) with
         {
-            Disabled = ["disabled@4.2.0"], Pins = ["pinned"]
+            Disabled = ["disabled@4.2.0"],
+            Pins = ["pinned"]
         };
 
         var result = UpdatePlanner.Validate(inventory, [Candidate(id, "3.0.0")]);
@@ -116,7 +117,8 @@ public sealed class UpdatePlannerTests
     public void ADisabledOrUnavailableDependencyCannotSatisfyARequirement()
     {
         var inventory = Server(Local("disabled", "2.0.0"), Local("unloaded", "2.0.0") with { Ready = false })
-            with { Disabled = ["disabled@2.0.0"] };
+            with
+        { Disabled = ["disabled@2.0.0"] };
         var result = UpdatePlanner.Validate(inventory, [Candidate("alpha", "1.0.0", ("disabled", "*"), ("unloaded", "*"))]);
 
         Assert.Collection(result.Issues,
