@@ -23,6 +23,18 @@ public sealed class ModDbTests
         Assert.Equal(100, Assert.Single(releases.Exact).Id);
     }
 
+    [Fact]
+    public async Task ReleaseNotesKeepParagraphsAndDisplayEscapedMarkupLiterally()
+    {
+        const string json = """
+            {"mod":{"releases":[{"modidstr":"probe","modversion":"2.0.0","releaseid":100,"fileid":200,
+            "tags":["1.22.7"],"changelog":"<h3>Changes</h3><p>Supports &lt;stone&gt;.<br>Fixes <b>lighting</b>.</p>"}]}}
+            """;
+        using var client = new ModDb(new Handler(_ => Json(json)));
+        var releases = await client.Releases("probe", "1.0.0", "1.22.7", TestContext.Current.CancellationToken);
+        Assert.Equal("Changes\n\nSupports <stone>.\n\nFixes lighting.", Assert.Single(releases.Exact).Changelog);
+    }
+
     [Theory]
     [InlineData("/download/201/probe.zip")]
     [InlineData("https://example.invalid/download/200/probe.zip")]

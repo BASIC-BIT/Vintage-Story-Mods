@@ -23,7 +23,7 @@ internal sealed record Inventory(Installed[] Mods, string[] Roots, string[] Disa
 }
 
 internal sealed record UpdaterResult(string Text, string[]? Actions = null, int ReleaseId = 0,
-    Guid TrialId = default, InstalledModEntry[]? InstalledMods = null);
+    Guid TrialId = default, InstalledModEntry[]? InstalledMods = null, UpdatePresentation? Presentation = null);
 
 internal sealed class UpdaterService : IDisposable
 {
@@ -66,6 +66,14 @@ internal sealed class UpdaterService : IDisposable
                 if (selected is null)
                     return new($"{local.Name} {local.Version}. No newer stable release tags game {inventory.Game}."
                         + (advisory is null ? "" : $"\nAn older game patch is tagged for {advisory}"));
+                var presentation = new UpdatePresentation
+                {
+                    Heading = "Update available",
+                    Context = $"{local.Name}  ·  {local.Version} → {selected.Version}",
+                    Summary = $"Vintage Story {selected.Tag}  ·  ModDB release {selected.Id}",
+                    DetailsLabel = "Release notes",
+                    Details = selected.Changelog ?? ""
+                };
                 var summary = $"{local.Name} {local.Version} → {selected.Version} (release {selected.Id})"
                     + $"\nGame tag: {selected.Tag}\n{selected.Changelog}";
                 try
@@ -75,10 +83,13 @@ internal sealed class UpdaterService : IDisposable
                 }
                 catch (InvalidOperationException invalid)
                 {
-                    return new($"{summary}\n\nBlocked: {invalid.Message}");
+                    presentation.Heading = "Update blocked";
+                    presentation.Summary += $"\n{invalid.Message}";
+                    return new($"{summary}\n\nBlocked: {invalid.Message}", Presentation: presentation);
                 }
+                presentation.Summary += "\nThe updater checks ZIP metadata and dependencies during download.";
                 return new($"{summary}\n\nThe updater checks ZIP metadata and dependencies after download.",
-                    ["download"], selected.Id);
+                    ["download"], selected.Id, Presentation: presentation);
             }
             var journal = new TrialJournal(directory, inventory.InRoots);
             var trial = journal.Read();
@@ -338,38 +349,51 @@ internal sealed class UpdaterService : IDisposable
         var title = $"{trial.ModId} {trial.OriginalVersion} → {trial.CandidateVersion}";
         var candidateLoaded = trial.Boot != boot
             && Matches(inventory, trial.ModId, trial.CandidateVersion, trial.CandidatePath);
-        var (state, actions) = trial.Phase switch
+        var (heading, state, actions) = trial.Phase switch
         {
-            TrialPhase.Verified => ("Verified outside Mods. Arm to place the candidate alongside the original.", new[] { "arm", "recheck", "discard" }),
-            TrialPhase.Armed when trial.Boot == boot => ("Armed. Any restart can activate the candidate.", ["recheck", "cancel"]),
-            TrialPhase.Armed when candidateLoaded => ("The expected ZIP loaded and the world ticked. Test the mod before accepting.", ["accept", "rollback"]),
-            TrialPhase.Armed => ("Startup did not confirm the expected ZIP. Check the server logs.", ["rollback"]),
-            TrialPhase.Accepted => ("Accepted. The original ZIP is archived.", ["rollback"]),
+            TrialPhase.Verified => ("Download verified", "The candidate is staged outside Mods. Choose Load on next restart to start the trial.", new[] { "arm", "recheck", "discard" }),
+            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The next restart can activate the candidate, even if the restart is unplanned.", ["recheck", "cancel"]),
+            TrialPhase.Armed when candidateLoaded => ("Trial is running", "The expected ZIP loaded and the world ticked. Test the mod before accepting.", ["accept", "rollback"]),
+            TrialPhase.Armed => ("Trial startup unconfirmed", "Startup did not confirm the expected ZIP. Check the server logs.", ["rollback"]),
+            TrialPhase.Accepted => ("Update kept", "Accepted. The original ZIP is archived.", ["rollback"]),
             TrialPhase.RollbackAwaitingRestart when trial.Boot != boot && inventory.Ready =>
-                ("The server restarted, but the original mod was not confirmed. Check its startup logs. You can close recovery after verifying the restored files.", ["close-recovery"]),
-            TrialPhase.RollbackAwaitingRestart => ("Rollback files are in place. Restart to verify the original ZIP.", Array.Empty<string>()),
-            TrialPhase.Restored => ("The original ZIP loaded and the world ticked after rollback.", []),
-            TrialPhase.Cancelled => ("Trial withdrawn. The candidate is outside all active mod roots.", []),
-            TrialPhase.RecoveryClosed => ("Recovery closed with the original ZIP restored. Check the mod's startup logs.", []),
-            _ => ($"File operation pending ({trial.Phase}). Inspect pending.json and file hashes if resume fails.", ["resume"])
+                ("Original startup unconfirmed", "The server restarted, but the original mod was not confirmed. Check its startup logs. You can close recovery after verifying the restored files.", ["close-recovery"]),
+            TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "Rollback files are in place. Restart to verify the original ZIP.", Array.Empty<string>()),
+            TrialPhase.Restored => ("Original version restored", "The original ZIP loaded and the world ticked after rollback.", []),
+            TrialPhase.Cancelled => ("Trial withdrawn", "Trial withdrawn. The candidate is outside all active mod roots.", []),
+            TrialPhase.RecoveryClosed => ("Recovery closed", "Recovery closed with the original ZIP restored. Check the mod's startup logs.", []),
+            _ => ("Recovery action needed", $"File operation pending ({trial.Phase}). Inspect pending.json and file hashes if resume fails.", ["resume"])
         };
         if (!OperatingSystem.IsLinux() && trial.Phase == TrialPhase.Verified)
         {
             state += " Arming is available on Linux.";
             actions = ["recheck", "discard"];
         }
+        var name = inventory.Mods.FirstOrDefault(mod => mod.Id == trial.ModId)?.Name ?? trial.ModId;
+        var presentation = new UpdatePresentation
+        {
+            Heading = heading,
+            Context = $"{name}  ·  Original {trial.OriginalVersion}  ·  Candidate {trial.CandidateVersion}",
+            Summary = state
+        };
         if (trial.Phase is TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed)
-            return new UpdaterResult($"{title}\n{state}\nAny retained trial files are in {journal.TrialDirectory(trial.Id)}.",
-                actions, trial.ReleaseId, trial.Id);
+        {
+            presentation.DetailsLabel = "Retained files";
+            presentation.Details = journal.TrialDirectory(trial.Id);
+            return new UpdaterResult($"{title}\n{state}\nAny retained trial files are in {presentation.Details}.",
+                actions, trial.ReleaseId, trial.Id, Presentation: presentation);
+        }
         if (trial.Phase == TrialPhase.RollbackAwaitingRestart)
-            return new UpdaterResult($"{title}\n{state}", actions, trial.ReleaseId, trial.Id);
+            return new UpdaterResult($"{title}\n{state}", actions, trial.ReleaseId, trial.Id, Presentation: presentation);
 
         var recovery = $"\n\nBefore restarting, have a restorable world backup and know how to access host files."
             + $"\nIf the server cannot start, stop it and move the candidate outside all mod roots:"
-            + $"\n{trial.CandidatePath}\nFor example, move it to {journal.Staged(trial)}."
-            + $"\nIf the original was archived, restore {journal.Archived(trial)} to {trial.OriginalPath}."
+            + $"\n{trial.CandidatePath}\nFor example, move it here:\n{journal.Staged(trial)}"
+            + $"\nIf the original was archived, move this file:\n{journal.Archived(trial)}\nBack to:\n{trial.OriginalPath}"
             + "\nRestart after restoring files. Restore the world backup if the trial changed persistent data.";
-        return new UpdaterResult($"{title}\n{state}{recovery}", actions, trial.ReleaseId, trial.Id);
+        presentation.DetailsLabel = "Host recovery";
+        presentation.Details = recovery.TrimStart();
+        return new UpdaterResult($"{title}\n{state}{recovery}", actions, trial.ReleaseId, trial.Id, Presentation: presentation);
     }
 
     internal static bool Matches(Inventory inventory, string id, string version, string path)

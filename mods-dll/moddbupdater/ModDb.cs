@@ -161,9 +161,12 @@ internal sealed class ModDb : IDisposable
     {
         if (string.IsNullOrEmpty(html)) return "";
         var markup = html[..Math.Min(html.Length, 12000)];
-        var decoded = WebUtility.HtmlDecode(markup);
-        var text = Regex.Replace(decoded, "<[^>]*>", " ", RegexOptions.NonBacktracking);
-        text = Regex.Replace(text, @"\s+", " ", RegexOptions.NonBacktracking).Trim();
+        var lines = Regex.Replace(markup, @"<(?:br\b[^>]*|/(?:p|h[1-6]|li|div|blockquote|pre)\s*)>", "\n",
+            RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
+        var text = WebUtility.HtmlDecode(Regex.Replace(lines, "<[^>]*>", "", RegexOptions.NonBacktracking));
+        text = string.Join("\n\n", text.Split('\n')
+            .Select(line => Regex.Replace(line, @"\s+", " ", RegexOptions.NonBacktracking).Trim())
+            .Where(line => line.Length > 0));
         return text[..Math.Min(text.Length, 1800)];
     }
 

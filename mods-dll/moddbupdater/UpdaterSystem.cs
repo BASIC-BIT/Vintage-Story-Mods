@@ -37,6 +37,17 @@ public sealed class UpdateResponse
     [ProtoMember(6)] public string Action { get; set; } = "";
     [ProtoMember(7)] public int Sequence { get; set; }
     [ProtoMember(8)] public InstalledModEntry[] InstalledMods { get; set; } = [];
+    [ProtoMember(9)] public UpdatePresentation? Presentation { get; set; }
+}
+
+[ProtoContract]
+public sealed class UpdatePresentation
+{
+    [ProtoMember(1)] public string Heading { get; set; } = "";
+    [ProtoMember(2)] public string Context { get; set; } = "";
+    [ProtoMember(3)] public string Summary { get; set; } = "";
+    [ProtoMember(4)] public string DetailsLabel { get; set; } = "";
+    [ProtoMember(5)] public string Details { get; set; } = "";
 }
 
 public sealed class UpdaterSystem : ModSystem
@@ -105,7 +116,8 @@ public sealed class UpdaterSystem : ModSystem
             {
                 Allowed = true, Text = result.Text, Actions = result.Actions ?? [],
                 ReleaseId = result.ReleaseId, TrialId = result.TrialId == default ? "" : result.TrialId.ToString("N"),
-                Action = request.Action, Sequence = request.Sequence, InstalledMods = result.InstalledMods ?? []
+                Action = request.Action, Sequence = request.Sequence, InstalledMods = result.InstalledMods ?? [],
+                Presentation = result.Presentation
             }, player);
         });
     }
