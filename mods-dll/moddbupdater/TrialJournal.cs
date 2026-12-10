@@ -64,6 +64,19 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
         Save(trial);
     }
 
+    internal Trial DiscardDownload(Trial trial, Guid boot)
+    {
+        if (trial.Phase != TrialPhase.Verified)
+            throw new InvalidOperationException("Only a verified download can be discarded.");
+        var staged = Staged(trial);
+        Expect(staged, trial.CandidateHash);
+        ExpectAbsent(trial.CandidatePath);
+        var cancelled = Transition(trial, TrialPhase.Cancelled, boot);
+        File.Delete(staged);
+        Paths.SyncDirectory(TrialDirectory(trial.Id));
+        return cancelled;
+    }
+
     internal Trial Transition(Trial trial, TrialPhase phase, Guid boot)
     {
         var pending = trial with { Phase = phase, Boot = boot };

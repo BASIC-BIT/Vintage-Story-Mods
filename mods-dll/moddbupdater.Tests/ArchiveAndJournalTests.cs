@@ -209,7 +209,9 @@ public sealed class ArchiveAndJournalTests : IDisposable
         var result = await updater.Execute(inventory, "discard", "", 0, trial.Id, () => Task.FromResult(true));
         Assert.Contains("Trial withdrawn", result.Text);
         Assert.Equal(TrialPhase.Cancelled, journal.Read()!.Phase);
-        Assert.True(File.Exists(journal.Staged(trial)));
+        Assert.False(File.Exists(journal.Staged(trial)));
+        Assert.True(File.Exists(trial.OriginalPath));
+        Assert.DoesNotContain(trial.CandidatePath, result.Text);
     }
 
     [Fact]

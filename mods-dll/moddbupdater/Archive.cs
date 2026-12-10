@@ -55,7 +55,9 @@ internal static class Archive
         foreach (var entry in zip.Entries)
         {
             var name = entry.FullName.TrimEnd('/');
-            if (!names.Add(name) || name.IndexOfAny(['\\', ':', '\0']) >= 0 ||
+            if (name.Contains('\\'))
+                throw new InvalidDataException("ZIP entries must use forward slashes for loading on Linux.");
+            if (!names.Add(name) || name.IndexOfAny([':', '\0']) >= 0 ||
                 name.Split('/').Any(part => part is "" or "." or "..") ||
                 (entry.ExternalAttributes >> 16 & 0xf000) == 0xa000)
                 throw new InvalidDataException("ZIP contains an unsafe or duplicate entry path.");

@@ -40,7 +40,7 @@ internal sealed class UpdaterService : IDisposable
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-            timeout.CancelAfter(TimeSpan.FromMinutes(2));
+            timeout.CancelAfter(action == "download" ? TimeSpan.FromMinutes(12) : TimeSpan.FromMinutes(2));
             var cancel = timeout.Token;
             var directory = Path.GetFullPath(Path.Combine(inventory.DataPath, "ModConfig", ModId));
             if (inventory.InRoots(directory))
@@ -106,6 +106,7 @@ internal sealed class UpdaterService : IDisposable
                 {
                     await modDb.Download(uri, partial, cancel);
                     var candidate = Archive.Verify(partial);
+                    cancel.ThrowIfCancellationRequested();
                     CheckPackage(inventory, local, release.Version, candidate);
                     if (!await mayMutate()) return new("Server control permission is required.");
                     CheckOriginal(inventory, local);
@@ -114,6 +115,8 @@ internal sealed class UpdaterService : IDisposable
                 finally
                 {
                     File.Delete(partial);
+                    if (!Directory.EnumerateFileSystemEntries(work).Any())
+                        Directory.Delete(work);
                 }
                 Paths.SyncDirectory(work);
                 trial = new Trial(newId, id, local.Version, release.Version, release.Id, local.Path,
@@ -151,7 +154,7 @@ internal sealed class UpdaterService : IDisposable
             if (action == "discard" && trial.Phase == TrialPhase.Verified)
             {
                 if (!await mayMutate()) return new("Server control permission is required.");
-                trial = journal.Transition(trial, TrialPhase.Cancelled, boot);
+                trial = journal.DiscardDownload(trial, boot);
                 return Status(inventory, journal, trial);
             }
             if (!OperatingSystem.IsLinux())
@@ -349,6 +352,10 @@ internal sealed class UpdaterService : IDisposable
             state += " Arming is available on Linux.";
             actions = ["recheck", "discard"];
         }
+        if (trial.Phase is TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed
+            or TrialPhase.RollbackAwaitingRestart)
+            return new UpdaterResult($"{title}\n{state}", actions, trial.ReleaseId, trial.Id);
+
         var recovery = $"\n\nBefore restarting, have a restorable world backup and know how to access host files."
             + $"\nIf the server cannot start, stop it and move the candidate outside all mod roots:"
             + $"\n{trial.CandidatePath}\nFor example, move it to {journal.Staged(trial)}."

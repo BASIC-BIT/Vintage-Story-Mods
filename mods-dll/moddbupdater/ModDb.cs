@@ -93,6 +93,9 @@ internal sealed class ModDb : IDisposable
 
     internal async Task Download(Uri uri, string path, CancellationToken cancel)
     {
+        using var transfer = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        transfer.CancelAfter(TimeSpan.FromMinutes(10));
+        cancel = transfer.Token;
         for (var hop = 0; hop < 4; hop++)
         {
             if (!ValidHost(uri, Site.Host) && !ValidHost(uri, DownloadHost))
@@ -114,6 +117,9 @@ internal sealed class ModDb : IDisposable
 
     private async Task<JsonDocument?> GetJson(Uri uri, CancellationToken cancel)
     {
+        using var metadata = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        metadata.CancelAfter(TimeSpan.FromSeconds(15));
+        cancel = metadata.Token;
         using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancel);
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();

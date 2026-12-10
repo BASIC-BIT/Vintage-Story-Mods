@@ -44,7 +44,7 @@ internal sealed class UpdaterClient : IDisposable
         {
             if (request == sequence && dialog.Busy)
                 dialog.Receive(new UpdateResponse { Text = "No reply yet. Refresh pending status before trying again." });
-        }, 125_000);
+        }, action == "download" ? 725_000 : 125_000);
         return true;
     }
 
