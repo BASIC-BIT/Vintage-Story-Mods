@@ -121,16 +121,30 @@ public class CharacterSheetDialog : GuiDialog
     private readonly Action _onSettings;
     private bool _closing;
     private DialogDraftState _draftState;
+    private SheetDraft _localDraft;
+    private string[] _submittedValues;
+    private bool _recovering;
+    private bool _listening;
+    private bool _storageWarning;
     private Dictionary<(string Id, int Occurrence), string> _preservedInputs;
 
-    public CharacterSheetDialog(ICoreClientAPI capi, CharacterSheetViewMessage view, Action<CharacterSheetSaveRequest> onSave, HeadshotDialogCallbacks headshotCallbacks = null, Action onClosed = null, Action onSettings = null) : base(capi)
+    public CharacterSheetDialog(ICoreClientAPI capi, CharacterSheetViewMessage view, Action<CharacterSheetSaveRequest> onSave, HeadshotDialogCallbacks headshotCallbacks = null, Action onClosed = null, Action onSettings = null)
+        : this(capi, view, onSave, null, headshotCallbacks, onClosed, onSettings) { }
+
+    private readonly System.Func<CharacterSheetViewMessage, SheetDraft> _draftFactory;
+
+    internal CharacterSheetDialog(ICoreClientAPI capi, CharacterSheetViewMessage view, Action<CharacterSheetSaveRequest> onSave,
+        System.Func<CharacterSheetViewMessage, SheetDraft> draftFactory, HeadshotDialogCallbacks headshotCallbacks = null,
+        Action onClosed = null, Action onSettings = null) : base(capi)
     {
+        _draftFactory = draftFactory ?? CreateDraft;
         _view = view;
         _draftState = new DialogDraftState(SnapshotValues(view));
         _onSave = onSave;
         _headshotCallbacks = headshotCallbacks;
         _onClosed = onClosed;
         _onSettings = onSettings;
+        LoadDraft();
         ComposeDialog();
     }
 
@@ -214,27 +228,132 @@ public class CharacterSheetDialog : GuiDialog
 
     public void SetView(CharacterSheetViewMessage view)
     {
-        var sameView = _view.TargetPlayerUid == view.TargetPlayerUid && _view.IsAdminView == view.IsAdminView;
-        var inputs = CaptureInputValues();
-        if (sameView && _draftState.ApplyResponse(JsonConvert.SerializeObject(inputs), SnapshotValues(view), view.Success, view.IsSaveResponse))
+        var sameView = _view.TargetPlayerUid == view.TargetPlayerUid && _view.IsAdminView == view.IsAdminView
+            && _view.CharacterId == view.CharacterId && _view.WorldKey == view.WorldKey && _view.CanEdit == view.CanEdit;
+        if (!sameView || _recovering)
         {
-            _preservedInputs = inputs;
-        }
-        else if (!sameView)
-        {
+            _view = view;
             _draftState = new DialogDraftState(SnapshotValues(view));
+            LoadDraft();
         }
-        _view = view;
+        else
+        {
+            // Never silently rebase unsent answers onto someone else's changes.
+            if (!view.IsSaveResponse && _view.Revision != view.Revision && HasUnsavedChanges()) return;
+            var inputs = CaptureInputValues();
+            if (_draftState.ApplyResponse(JsonConvert.SerializeObject(inputs), SnapshotValues(view), view.Success, view.IsSaveResponse))
+                _preservedInputs = inputs;
+            if (view.IsSaveResponse)
+            {
+                WithStorage(() => _localDraft?.Complete(view.Success, _submittedValues, view.Revision));
+                _submittedValues = null;
+            }
+            _view = view;
+            if (!view.IsSaveResponse && _preservedInputs == null) LoadDraft();
+        }
         try { ComposeDialog(); }
         finally { _preservedInputs = null; }
     }
 
     internal void OnSaveRejected()
     {
+        _submittedValues = null;
         _draftState.ApplyResponse(JsonConvert.SerializeObject(CaptureInputValues()), SnapshotValues(_view), false);
     }
 
-    internal void OnRequestFailed() => _draftState.CancelRequest();
+    internal void OnRequestFailed()
+    {
+        _submittedValues = null;
+        _draftState.CancelRequest();
+    }
+
+    private bool WithStorage(Action action)
+    {
+        try { action(); return true; }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            if (!_storageWarning) capi.TriggerIngameError(capi.World, "sheetdraft", Lang.Get("thebasics:charsheet-draft-error"));
+            _storageWarning = true;
+            return false;
+        }
+    }
+
+    private void LoadDraft()
+    {
+        _localDraft = null;
+        _submittedValues = null;
+        _recovering = false;
+        if (_onSave == null || !_view.CanEdit || !_view.Success || string.IsNullOrEmpty(_view.Revision)
+            || string.IsNullOrEmpty(_view.WorldKey) || string.IsNullOrEmpty(_view.TargetPlayerUid)) return;
+        WithStorage(() => _localDraft = _draftFactory(_view));
+        _recovering = _localDraft?.Values != null;
+    }
+
+    private SheetDraft CreateDraft(CharacterSheetViewMessage view)
+    {
+        var account = capi.World?.Player?.PlayerUID;
+        var connection = (capi.World as Vintagestory.Client.NoObf.ClientMain)?.Connectdata;
+        if (string.IsNullOrEmpty(account) || (!capi.IsSinglePlayer && string.IsNullOrEmpty(connection?.Host))) return null;
+        var server = capi.IsSinglePlayer ? "local" : $"{connection.Host}:{connection.Port}";
+        return new SheetDraft(System.IO.Path.Combine(capi.GetOrCreateDataPath("ModData"),
+            "thebasics", "sheet-drafts"), server, account, view);
+    }
+
+    private string[] EditableValues(int changed = -1, string value = null) => _view.Fields
+        .Select((field, index) => (field, index)).Where(item => item.field.CanEdit)
+        .Select(item => (item.index == changed ? value : GetFieldInputValue(item.index, item.field)) ?? string.Empty).ToArray();
+
+    private void RecordEdit(int index, string value)
+    {
+        if (!_listening || _localDraft == null) return;
+        var values = EditableValues(index, value);
+        // Reverting an edit during a save is itself an edit against the pending version.
+        if (_submittedValues == null && values.SequenceEqual(_view.Fields.Where(f => f.CanEdit).Select(f => f.Value ?? string.Empty)))
+        {
+            if (_localDraft.Values != null) WithStorage(_localDraft.Discard);
+            return;
+        }
+        WithStorage(() => _localDraft.Write(values));
+    }
+
+    private void ComposeRecovery()
+    {
+        var layout = CreateDialogLayout(false, 0, 120);
+        var restore = _localDraft.CanRestore;
+        SingleComposer = capi.Gui.CreateCompo("thebasics-character-sheet-recovery", layout.DialogBounds)
+            .AddShadedDialogBG(layout.BodyBounds).AddDialogTitleBar(GetDialogTitle(), OnTitleBarCloseClicked)
+            .BeginChildElements(layout.BodyBounds)
+            .AddStaticText(Lang.Get(restore ? "thebasics:charsheet-draft-found" : "thebasics:charsheet-draft-conflict"),
+                CairoFont.WhiteSmallText(), ElementBounds.Fixed(0, layout.HeadshotTop, DialogWidth - 36, 115))
+            .AddSmallButton(Lang.Get("thebasics:charsheet-draft-discard"), DiscardDraft, ElementBounds.Fixed(0, layout.ButtonY, 180, 30))
+            .AddSmallButton(Lang.Get(restore ? "thebasics:charsheet-draft-restore" : "thebasics:charsheet-draft-copy"),
+                RecoverDraft, ElementBounds.Fixed(285, layout.ButtonY, 195, 30))
+            .EndChildElements().Compose(focusFirstElement: false);
+    }
+
+    private bool RecoverDraft()
+    {
+        if (!_localDraft.CanRestore)
+        {
+            capi.Input.ClipboardText = _localDraft.CopyText();
+            return true;
+        }
+        _recovering = false;
+        _preservedInputs = _view.Fields.Select((field, index) => (field, index)).Where(item => item.field.CanEdit)
+            .Select((item, i) => (Key: FieldKey(_view, item.index), Value: _localDraft.Values[i]))
+            .ToDictionary(item => item.Key, item => item.Value);
+        try { ComposeDialog(); }
+        finally { _preservedInputs = null; }
+        return true;
+    }
+
+    private bool DiscardDraft()
+    {
+        if (!WithStorage(() => _localDraft.Discard())) return true;
+        _recovering = false;
+        ComposeDialog();
+        return true;
+    }
 
     private Dictionary<(string Id, int Occurrence), string> CaptureInputValues() => _view.Fields
         .Select((field, index) => (field, index)).Where(item => item.field.CanEdit)
@@ -253,6 +372,8 @@ public class CharacterSheetDialog : GuiDialog
 
     private void ComposeDialog()
     {
+        _listening = false;
+        if (_recovering) { ComposeRecovery(); return; }
         var oldScroll = _templateBounds == null ? 0 : -(_scrollContainer?.Bounds.fixedY ?? 0);
         var focusedId = _templateSelections.Values.FirstOrDefault(item => item.HasFocus)?.FieldId;
         _templateScrollClip = null;
@@ -323,6 +444,7 @@ public class CharacterSheetDialog : GuiDialog
         SingleComposer = composer.EndChildElements().Compose(focusFirstElement: false);
         SingleComposer.GetScrollbar("scrollbar").SetHeights((float)layout.ScrollHeight, (float)_scrollContainer.Bounds.fixedHeight);
         SetDeferredTextAreaValues();
+        _listening = _templateBounds == null;
         RecalculateScrolledBounds(_scrollContainer.Bounds);
         if (_templateBounds != null)
         {
@@ -624,6 +746,7 @@ public class CharacterSheetDialog : GuiDialog
         base.OnGuiClosed();
         _urlPrompt?.TryClose();
         _urlPrompt = null;
+        _listening = false;
         var unsavedCloseConfirm = _unsavedCloseConfirm;
         _unsavedCloseConfirm = null;
         unsavedCloseConfirm?.TryClose();
@@ -757,7 +880,7 @@ public class CharacterSheetDialog : GuiDialog
         var selectedIndex = string.IsNullOrWhiteSpace(initialValue) && field.Optional
             ? 0
             : Math.Max(0, Array.FindIndex(values, option => option.Equals(initialValue, StringComparison.OrdinalIgnoreCase)));
-        var dropDown = new GuiElementDropDown(capi, values, displayValues, selectedIndex, null, inputBounds, CairoFont.WhiteSmallText(), multiSelect: false);
+        var dropDown = new GuiElementDropDown(capi, values, displayValues, selectedIndex, (value, _) => RecordEdit(index, value), inputBounds, CairoFont.WhiteSmallText(), multiSelect: false);
         _dropDowns[index] = dropDown;
         add(dropDown);
     }
@@ -766,7 +889,7 @@ public class CharacterSheetDialog : GuiDialog
     {
         var viewport = new TextAreaContainer(capi, inputBounds) { Tabbable = true, unscaledCellSpacing = 0 };
         var textBounds = ElementBounds.Fixed(0, 0, inputBounds.fixedWidth - GuiElementScrollbar.DefaultScrollbarWidth - 7, inputBounds.fixedHeight);
-        var textArea = new ScrollableTextArea(capi, textBounds, null, CairoFont.TextInput());
+        var textArea = new ScrollableTextArea(capi, textBounds, value => RecordEdit(index, value), CairoFont.TextInput());
         textArea.Scrollbar = new GuiElementScrollbar(capi, textArea.OnScroll, ElementStdBounds.VerticalScrollbar(textBounds));
         viewport.Add(textArea);
         viewport.Add(textArea.Scrollbar);
@@ -784,7 +907,7 @@ public class CharacterSheetDialog : GuiDialog
 
     private void AddTextField(Action<GuiElement> add, ElementBounds inputBounds, CharacterSheetFieldViewMessage field, int index)
     {
-        var textInput = new ScrollClippedTextInput(capi, inputBounds, null, CairoFont.TextInput());
+        var textInput = new ScrollClippedTextInput(capi, inputBounds, value => RecordEdit(index, value), CairoFont.TextInput());
         textInput.SetValue(InitialValue(field));
         if (field.MaxLength > 0)
         {
@@ -815,9 +938,11 @@ public class CharacterSheetDialog : GuiDialog
     {
         if (_templateBounds != null) return true;
         if (!_draftState.TryBeginRequest(JsonConvert.SerializeObject(CaptureInputValues()))) return true;
+        _submittedValues = EditableValues();
         var request = new CharacterSheetSaveRequest
         {
             TargetPlayerUid = _view.TargetPlayerUid,
+            ExpectedRevision = _view.Revision,
             IsAdminAction = _view.IsAdminView
         };
 
@@ -847,7 +972,7 @@ public class CharacterSheetDialog : GuiDialog
 
     private bool HasUnsavedChanges()
     {
-        if (_view == null || !_view.CanEdit || !_view.Success || _view.Fields == null)
+        if (_recovering || _view == null || !_view.CanEdit || !_view.Success || _view.Fields == null)
         {
             return false;
         }
@@ -871,6 +996,7 @@ public class CharacterSheetDialog : GuiDialog
                 return;
             }
 
+            if (!WithStorage(() => _localDraft?.Discard())) return;
             var afterClose = _afterDiscardConfirmed;
             _afterDiscardConfirmed = null;
             _forceClose = true;

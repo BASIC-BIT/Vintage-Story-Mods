@@ -564,6 +564,20 @@ public class CharacterSheetSystemTests
         GetStoredSheetData(player).Fields.Should().BeEmpty();
     }
 
+    [Fact]
+    public void RecoveredSaveCannotReplaceANewerServerAnswer()
+    {
+        EnsureLangInitialized();
+        var player = CreatePlayer();
+        var system = CreateSystem(player, CreateConfig(new CharacterSheetFieldDefinition { Id = "summary", Label = "Summary" }));
+        var original = system.BuildClientView(player, new CharacterSheetOpenRequest());
+        var request = CreateSaveRequest("summary", "draft");
+        request.ExpectedRevision = original.Revision;
+        system.SaveClientFields(player, CreateSaveRequest("summary", "newer")).Success.Should().BeTrue();
+        system.SaveClientFields(player, request).Success.Should().BeFalse();
+        system.BuildClientView(player, new CharacterSheetOpenRequest()).Fields[0].Value.Should().Be("newer");
+    }
+
     private static ModConfig CreateConfig(params CharacterSheetFieldDefinition[] fields)
     {
         return new ModConfig

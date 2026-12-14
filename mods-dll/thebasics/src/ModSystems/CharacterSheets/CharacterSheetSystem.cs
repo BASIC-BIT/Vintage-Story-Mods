@@ -281,6 +281,16 @@ public class CharacterSheetSystem : BaseBasicModSystem
             return CreateErrorView(Lang.Get("thebasics:charsheet-error-player-not-found"));
         }
 
+        // Older clients do not send a revision. New clients must still be editing
+        // the same character and answers, even if the dialog was open during a switch.
+        if (!string.IsNullOrEmpty(request?.ExpectedRevision))
+        {
+            var current = BuildSheetViewMessage(editor, target, isAdminAction ? CharacterSheetViewMode.Admin : CharacterSheetViewMode.Full,
+                includeEmpty: true, canEdit: true, isAdminView: isAdminAction);
+            if (request.ExpectedRevision != current.Revision)
+                return CreateErrorView(Lang.Get("thebasics:charsheet-stale"));
+        }
+
         if (!TryBuildClientFieldChanges(editor, target, request, isAdminAction, out var changes, out var errorMessage))
         {
             return CreateErrorView(errorMessage);
@@ -771,6 +781,9 @@ public class CharacterSheetSystem : BaseBasicModSystem
         return BuildSheetViewMessage(viewer, target, CharacterSheetViewMode.Look, includeEmpty: false, canEdit: false, isAdminView: false);
     }
 
+    private static string Digest(string value) => Convert.ToHexString(
+        System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
     private CharacterSheetViewMessage BuildSheetViewMessage(IServerPlayer viewer, IServerPlayer target, CharacterSheetViewMode mode, bool includeEmpty, bool canEdit, bool isAdminView)
     {
         var data = GetSheetData(target);
@@ -802,6 +815,18 @@ public class CharacterSheetSystem : BaseBasicModSystem
             }
 
             view.Fields.Add(CreateFieldView(viewer, target, field, value, canEdit, isAdminView));
+        }
+
+        if (canEdit)
+        {
+            view.CharacterId = target.GetActiveRpCharacterId();
+            var world = API?.World?.SavegameIdentifier;
+            if (!string.IsNullOrWhiteSpace(world)) view.WorldKey = Digest(world);
+            view.Revision = Digest(Newtonsoft.Json.JsonConvert.SerializeObject(new
+            {
+                view.WorldKey, view.TargetPlayerUid, view.CharacterId, view.IsAdminView,
+                Fields = view.Fields.Where(field => field.CanEdit)
+            }));
         }
 
         if (view.Fields.Count == 0 && view.Headshot == null)

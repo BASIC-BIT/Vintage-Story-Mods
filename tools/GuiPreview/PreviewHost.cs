@@ -27,6 +27,7 @@ public sealed class PreviewHost : IDisposable
     private readonly List<GuiDialog> loaded = [], opened = [];
     private readonly Dictionary<string, object> settingsValues = new() { ["guiScale"] = 1f, ["dialogTransparency"] = 0.8f, ["showBlockInteractionHelp"] = true, ["language"] = "en" };
     private int mouseX = -1, mouseY = -1;
+    private string clipboardText = string.Empty;
     private long elapsed;
     private bool disposed;
     private readonly float oldScale;
@@ -104,7 +105,18 @@ public sealed class PreviewHost : IDisposable
         if (m.Name is "Debug" or "VerboseDebug" or "Notification" or "Warning" or "Event" or "Audit") { RecordedEffects.Add("log:" + m.Name + ":" + string.Join(" ", a.Select(v => v?.ToString()))); return null; }
         return Unknown(m);
     }
-    private object? Input(MethodInfo m, object?[] a) => m.Name switch { "get_MouseX" => mouseX, "get_MouseY" => mouseY, "get_KeyboardKeyStateRaw" or "get_KeyboardKeyState" => new bool[512], "GetHotKeyByCode" => null, "get_MouseGrabbed" => false, _ => Unknown(m) };
+    private object? Input(MethodInfo m, object?[] a)
+    {
+        // Keep preview copy/paste local to this host, including on developer machines.
+        if (m.Name == "set_ClipboardText") { clipboardText = (string)a[0]!; return null; }
+        return m.Name switch
+        {
+            "get_ClipboardText" => clipboardText,
+            "get_MouseX" => mouseX, "get_MouseY" => mouseY,
+            "get_KeyboardKeyStateRaw" or "get_KeyboardKeyState" => new bool[512],
+            "GetHotKeyByCode" => null, "get_MouseGrabbed" => false, _ => Unknown(m)
+        };
+    }
     private object? Settings(MethodInfo m, object?[] a) => m.Name switch
     {
         "get_Bool" => Setting<bool>(),

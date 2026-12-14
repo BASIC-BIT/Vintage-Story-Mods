@@ -509,6 +509,13 @@ public class ChatUiSystem : ModSystem
             return;
         }
 
+        if (message.IsSaveResponse && _characterSheetDialog?.IsOpened() == true)
+        {
+            // The open editor covers the game's error toast.
+            ShowCharacterSheetMessage(message.Message);
+            return;
+        }
+
         _characterSheetMessageDialog?.TryClose();
         _api.TriggerIngameError(_api.World, "charsheet", message.Message);
     }

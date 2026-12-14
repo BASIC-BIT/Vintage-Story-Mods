@@ -69,4 +69,13 @@ public class CharacterSheetViewMessage
     public long AutoOpenRequestId { get; set; }
     [ProtoMember(18)]
     public long RequestId { get; set; }
+
+    [ProtoMember(19)]
+    public string CharacterId { get; set; } = string.Empty;
+
+    [ProtoMember(20)]
+    public string Revision { get; set; } = string.Empty;
+
+    [ProtoMember(21)]
+    public string WorldKey { get; set; } = string.Empty;
 }
