@@ -20,7 +20,7 @@ internal sealed partial class ServerModsDialog
     private float previousScroll;
 
     private string InventorySummary() =>
-        inventorySearch.Length > 0 || updatesOnly ? $"{VisibleInventory().Length} of {installed.Length} shown  ·  Esc clears filters"
+        inventorySearch.Length > 0 || updatesOnly ? $"{VisibleInventory().Length} of {installed.Length} shown"
             : OperatorView.Summary(installed);
 
     private void ClearInventory()
@@ -47,10 +47,10 @@ internal sealed partial class ServerModsDialog
         {
             ClearVersions();
             if (installed.Length > 0 && installed.All(item => item.Status is "Pinned" or "Blocked" && item.CheckedAt == ""))
-                feedback = "No eligible ZIPs to check. Select a mod to see why.";
+                feedback = "No eligible ZIPs to check.";
             else if (installed.Any(item => item.ReusedCheck))
             {
-                const string recent = "Reused recent checks. Retry in 30 seconds.";
+                const string recent = "Showing checks from the last 30 seconds.";
                 feedback = recent;
                 var notice = ++checkNotice;
                 capi.Event.RegisterCallback(_ =>
@@ -158,8 +158,8 @@ internal sealed partial class ServerModsDialog
     {
         if (inventoryFailed || installed.Length == 0)
         {
-            AddEmpty(composer, inventoryFailed ? "Couldn’t read the server mods" : "Find your first server mod",
-                inventoryMessage.Length > 0 ? inventoryMessage : "Browse ModDB to find a mod for this game version. You can read the release notes and check a ZIP before changing what loads.",
+            AddEmpty(composer, inventoryFailed ? "Couldn’t read the server mods" : "No installed server mods",
+                inventoryMessage,
                 inventoryFailed ? "Retry" : "Browse ModDB",
                 () => inventoryFailed ? Request("installed") : SwitchSection(Section.Browse), top, width, bottom);
             return;
@@ -209,9 +209,8 @@ internal sealed partial class ServerModsDialog
         if (selected is null)
         {
             var search = inventorySearch.Trim().Length > 0;
-            AddEmpty(composer, search ? "No matching mods" : installed.Any(OperatorView.Unchecked)
-                    ? "Check for updates first" : "No confirmed updates",
-                search ? "Search by mod ID or clear your filters." : OperatorView.EmptyUpdates(installed),
+            AddEmpty(composer, search ? "No matching mods" : "No confirmed updates",
+                search ? "" : OperatorView.EmptyUpdates(installed),
                 "Clear filters", ResetFilters, top, width, bottom);
             return;
         }
@@ -258,29 +257,26 @@ internal sealed partial class ServerModsDialog
         var room = actionTop - top;
         var version = item.Version.Length > 0 ? $"Installed {item.Version}  ·  {item.Id}" : item.Id;
         top = AddModHeader(composer, OperatorView.Name(item), version, x, top, width, room);
-        var checkedAt = DateTimeOffset.TryParseExact(item.CheckedAt, "O", CultureInfo.InvariantCulture,
-            DateTimeStyles.None, out var stamp) ? $"  ·  {stamp.ToLocalTime():g}" : "";
-        var status = uncheckedMod ? "Ready to check" : OperatorView.RowStatus(item);
+        var end = actionTop - 12;
+        var canReview = item.Status != "Pinned" && (item.Status != "Blocked" || item.CheckedAt.Length > 0);
+        var status = uncheckedMod ? "Not checked" : available ? $"{item.AvailableVersion} available" : OperatorView.RowStatus(item);
         if (item.Status == "Blocked" && item.AvailableVersion.Length > 0 && !item.Stale)
             status = $"{item.AvailableVersion} unavailable";
-        Caption(composer, status + checkedAt,
-            Body(available ? Positive : OperatorView.NeedsAttention(item) ? Warning : Accent), x, top, width);
-        top += 23;
-        var explanation = uncheckedMod
-            ? compactDetail ? "“Check this mod” looks for a stable update on ModDB without changing any files."
-                : "“Check all” looks for stable updates on ModDB. It won’t download or change any files."
-            : item.Stale ? "The last check failed. Check this mod again before choosing a version."
-            : item.CheckDetail;
-        var canReview = item.Status != "Pinned" && (item.Status != "Blocked" || item.CheckedAt.Length > 0);
-        var end = actionTop - 12;
-        if (end - top >= 20)
-            top = AddText(composer, explanation, Body(), x, top, width, Math.Min(80, end - top)) + 13;
-        if (end - top >= 115 && uncheckedMod && !HasTrial && draft.Count == 0 && canReview)
+        var statusColor = available ? Positive : OperatorView.NeedsAttention(item) ? Warning : White;
+        Caption(composer, "ModDB", Detail(), x, top + 2, 83);
+        Caption(composer, status, Body(statusColor), x + 89, top, width - 89);
+        top += 24;
+        if (end - top >= 45 && DateTimeOffset.TryParseExact(item.CheckedAt, "O", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var stamp))
         {
-            AddSteps(composer, "How updates work", "Choose a version and verify the download.",
-                "Confirm what to load on restart.", "Restart through your host and rejoin.", x, top, width);
+            Caption(composer, item.Stale ? "Last result" : "Last check", Detail(), x, top + 2, 83);
+            Caption(composer, $"{stamp.ToLocalTime():g}", Body(), x + 89, top, width - 89);
+            top += 24;
         }
-        else if (end - top >= 45 && draft.TryGetValue(item.Id, out var change))
+        if (end - top >= 20 && (OperatorView.NeedsAttention(item) || item.Status == "Pinned"))
+            top = AddText(composer, item.CheckDetail, Body(), x, top, width, Math.Min(80, end - top));
+        top += 9;
+        if (end - top >= 45 && draft.TryGetValue(item.Id, out var change))
         {
             Caption(composer, "Selected version", Detail(Positive), x, top, width);
             Caption(composer, change.Label, Body(), x, top + 21, width);

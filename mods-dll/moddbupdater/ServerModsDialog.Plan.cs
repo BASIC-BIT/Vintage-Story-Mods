@@ -18,7 +18,7 @@ internal sealed partial class ServerModsDialog
         if (prior is null && selected.Kind != "downgrade") return QueueChange(selected);
         var older = selected.Kind == "downgrade";
         var body = older ? "This version may not read data saved by a newer version. Selecting it won’t download or replace any files."
-            : "You can select one version per mod. Switching versions here leaves the server files alone.";
+            : "This changes the selected version only. Server files stay as they are.";
         var details = prior is null ? selected.Label : $"Selected now\n{prior.Label}\n\nNew selection\n{selected.Label}";
         return Ask(new Decision(older ? "Select this older version?" : "Switch versions?", body, details,
             older ? "Select downgrade" : "Switch versions", () => QueueChange(selected), older, "add-to-plan"));
@@ -26,7 +26,7 @@ internal sealed partial class ServerModsDialog
 
     private bool QueueChange(ChangeTarget selected)
     {
-        feedback = section == Section.Plan ? "Selection updated." : "Select more mods or review your changes.";
+        feedback = $"Selected {selected.Label}";
         removed = null;
         draft[selected.ModId] = selected;
         draftSelection = selected.ModId;
@@ -47,8 +47,7 @@ internal sealed partial class ServerModsDialog
         }
         if (draft.Count == 0)
         {
-            AddEmpty(composer, "No versions selected",
-                "Select a version of each mod to check them together. For just one mod, download and verify it directly from the release page.",
+            AddEmpty(composer, "No versions selected", "",
                 installed.Length > 0 ? "View installed" : "Browse ModDB",
                 () => SwitchSection(installed.Length > 0 ? Section.Installed : Section.Browse), top, width, bottom);
             return;
@@ -60,13 +59,8 @@ internal sealed partial class ServerModsDialog
         Button(composer, "View version", () => draft.TryGetValue(draftSelection, out var selected)
             && Request("review", selected.ReleaseId), width - 133, top, 133, "review-draft");
         top += 42;
-        var hasRoom = bottom - top > 200;
-        if (hasRoom && draftFailure is null)
-        {
-            var hint = HasTrial ? "Finish the pending changes in Update status before downloading more mods."
-                : "Downloading leaves Mods untouched. You’ll confirm the folder swap separately.";
-            top = AddText(composer, hint, Body(), 0, top, width, 47) + 7;
-        }
+        if (HasTrial && draftFailure is null && bottom - top > 200)
+            top = AddText(composer, "Pending changes block new downloads.", Body(Warning), 0, top, width, 47) + 7;
         var rows = draft.Values.Select(item => new Row(item.ModId, item.Label,
             $"{char.ToUpperInvariant(item.Kind.FirstOrDefault())}{(item.Kind.Length > 1 ? item.Kind[1..] : "")}  ·  ModDB {item.ReleaseId}",
             item.Kind == "downgrade" ? Warning : Positive, ChangeIcon(item.Kind))).ToArray();

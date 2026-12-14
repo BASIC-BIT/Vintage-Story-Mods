@@ -35,7 +35,7 @@ internal sealed partial class ServerModsDialog
         var entries = compatibleOnly ? versions.Releases.Where(OperatorView.Compatible).ToArray() : versions.Releases;
         if (entries.Length == 0)
         {
-            AddText(composer, compatibleOnly ? "No compatible versions. Turn off the filter to see all releases and why they’re unavailable."
+            AddText(composer, compatibleOnly ? "No compatible versions for this server."
                 : versions.Presentation?.Summary ?? versions.Text, Body(), x, top, width, bottom - top);
             return;
         }
@@ -152,7 +152,7 @@ internal sealed partial class ServerModsDialog
                 Button(composer, label, () => full ? SwitchSection(Section.Plan) : AddToPlan(target),
                     showSingle ? x : x + width - w, y, w, "add-to-plan",
                     showSingle || full ? Style.Secondary : older ? Style.Caution : Style.Primary);
-                if (full) Caption(composer, width < 430 ? "12 of 12 selected" : "Deselect a mod to add another.", Detail(Warning), x, y + 7, width - w - 6);
+                if (full) Caption(composer, "12 of 12 selected", Detail(Warning), x, y + 7, width - w - 6);
             }
             bottom = y - 12;
         }
@@ -164,7 +164,7 @@ internal sealed partial class ServerModsDialog
     {
         if (Busy || HasTrial || draft.Count != 0 || review?.ReviewedTarget != target || target.Kind != "downgrade") return false;
         return Ask(new Decision("Download this older version?",
-            "Older versions may not read data saved by a newer mod. You can check the download before deciding whether to load it."
+            "This version may not read data saved by a newer mod. Downloading leaves the installed version in place."
             + (trialState == nameof(TrialPhase.Accepted) ? "\n\n" + RollbackWarning : ""), target.Label, "Download and verify",
             () => Dispatch(new UpdateRequest { Action = "plan", Targets = [target] }), true, "download-older"));
     }

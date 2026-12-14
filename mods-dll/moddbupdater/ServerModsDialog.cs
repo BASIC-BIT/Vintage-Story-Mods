@@ -239,7 +239,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             {
                 if (HasTrial && section != Section.Trial && height >= 410)
                 {
-                    composer.AddInset(ElementBounds.Fixed(0, top, width, 37), 2);
+                    RaisedPanel(composer, 0, top, width, 37);
                     Caption(composer, trialSummary, Detail(Accent), 10, top + 10, width - 134);
                     Button(composer, "View status", OpenTrial, width - 113, top + 3, 109, "open-trial");
                     top += 45;
@@ -327,12 +327,10 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             "rollback" => "Restoring the previous files…",
             _ when Busy => "Waiting for the server…",
             _ when feedback.Length > 0 => feedback,
-            _ when decision is not null || guide || recoveryOpen && section == Section.Trial => "Esc to go back",
+            _ when decision is not null || guide || recoveryOpen && section == Section.Trial => "",
             _ when section == Section.Installed && view == View.List && !compactDetail => InventorySummary(),
-            _ when section == Section.Plan && view == View.List => "Leaving the server clears your selections.",
-            _ when section == Section.Browse && view == View.List => "Select a mod for details and versions.",
-            _ when section == Section.Trial => trial is null ? "" : OperatorView.TrialHint(trialState, trial.Actions),
-            _ => "Esc to go back"
+            _ when section == Section.Plan && view == View.List && draft.Count > 0 => "Selections expire on disconnect.",
+            _ => ""
         };
         var showGame = gameVersion.Length > 0 && width >= 555;
         Caption(composer, status, Detail(Busy ? Accent : feedback.Length > 0 ? Positive : Muted),

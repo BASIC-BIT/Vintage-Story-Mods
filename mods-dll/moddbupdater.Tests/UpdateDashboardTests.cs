@@ -38,6 +38,7 @@ public sealed class UpdateDashboardTests
         var available = Row(rows, "available");
         Assert.Equal("Update available", available.Status);
         Assert.Equal("2.0.0", available.AvailableVersion);
+        Assert.Empty(available.CheckDetail);
         Assert.Equal("available", available.Name);
         Assert.Equal("1.0.0", available.Version);
         Assert.Equal(100, available.AvailableReleaseId);
@@ -109,6 +110,7 @@ public sealed class UpdateDashboardTests
 
         Assert.Equal("Current", stale.Status);
         Assert.Equal(first.CheckedAt, stale.CheckedAt);
+        Assert.Equal("The last successful result is out of date.", stale.CheckDetail);
         Assert.True(stale.Stale);
         Assert.False(stale.ReusedCheck);
         Assert.True(Assert.Single(dashboard.Snapshot(inventory)).Stale);

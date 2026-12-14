@@ -75,9 +75,8 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
                 try
                 {
                     await modDb.Resolve(key.Id, selected, cancel);
-                    cache[key] = new("Update available", selected.Version,
-                        "Review the release notes before downloading.", time, time, false, revision, selected.Id,
-                        Preview(selected.Changelog));
+                    cache[key] = new("Update available", selected.Version, "", time, time, false, revision,
+                        selected.Id, Preview(selected.Changelog));
                 }
                 catch (InvalidOperationException error)
                 {
@@ -104,7 +103,7 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or JsonException
             || error is OperationCanceledException)
         {
-            const string detail = "Could not check ModDB. Retry this check.";
+            const string detail = "The ModDB check failed.";
             cache[key] = cache.TryGetValue(key, out var previous) && previous.Status != "Check failed"
                 ? previous with { Stale = true, Revision = revision, LastAttempt = time }
                 : new("Check failed", "", detail, time, time, false, revision);
@@ -165,9 +164,7 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
                 + (inventory.Pins.Contains(row.Mod.Id) ? " (pinned)" : ""),
             Status = row.Status ?? result?.Status ?? "Unchecked",
             AvailableVersion = result?.Version ?? "",
-            CheckDetail = result is { Stale: true }
-                ? $"{result.Detail} The latest ModDB check failed."
-                : result?.Detail ?? row.Detail,
+            CheckDetail = result is { Stale: true } ? "The last successful result is out of date." : result?.Detail ?? row.Detail,
             CheckedAt = result?.CheckedAt.ToString("O", CultureInfo.InvariantCulture) ?? "",
             Stale = result?.Stale ?? false,
             ReusedCheck = result is not null && result.Revision < revision

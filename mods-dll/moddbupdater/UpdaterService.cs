@@ -95,7 +95,7 @@ internal sealed partial class UpdaterService : IDisposable
                     {
                         Heading = "All versions",
                         Context = local is null ? name : $"{name}  ·  Installed {local.Version}",
-                        Summary = versions.Length == 0 ? text : "Select a release to review."
+                        Summary = versions.Length == 0 ? text : ""
                     }, Releases: versions);
                 }
 
@@ -154,9 +154,8 @@ internal sealed partial class UpdaterService : IDisposable
                     presentation.Summary += $"\n{invalid.Message}";
                     return new($"{summary}\n\nBlocked: {invalid.Message}", Presentation: presentation);
                 }
-                presentation.Summary += kind == "downgrade"
-                    ? "\nOlder versions may not read newer save data. You’ll review the downgrade before downloading."
-                    : "\nDownloads stay outside Mods. To check several mods together, select a version for each.";
+                if (kind == "downgrade")
+                    presentation.Summary += "\nOlder versions may not read newer save data.";
                 return new($"{summary}\n\nThe updater checks ZIP metadata and dependencies after download.",
                     kind == "downgrade" ? [] : [kind == "install" ? "install" : "download"], release.Id, Presentation: presentation,
                     ReviewedTarget: new ChangeTarget { ModId = id, ReleaseId = release.Id, Kind = kind, Label = change, Version = release.Version });
@@ -470,14 +469,14 @@ internal sealed partial class UpdaterService : IDisposable
             && Matches(inventory, trial.ModId, trial.CandidateVersion, trial.CandidatePath);
         var (heading, state, actions) = trial.Phase switch
         {
-            TrialPhase.Verified => ("Download verified", "ZIP and dependency checks passed. The file stays outside Mods until you confirm what to load on restart. Only load mods from authors you trust.", new[] { "arm", "recheck", "discard" }),
-            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The server is still running the previous files. Any restart can now load this version. Restart through your host, then rejoin.", ["recheck", "cancel"]),
-            TrialPhase.Armed when candidateLoaded => ("New version loaded", "The server loaded the selected ZIP and started the world. Check that the mod works before you keep the change.", ["accept", "rollback"]),
+            TrialPhase.Verified => ("Download verified", "ZIP and dependency checks passed. The download is outside Mods.", new[] { "arm", "recheck", "discard" }),
+            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The new ZIP is in Mods. The previous files are still running until the server restarts.", ["recheck", "cancel"]),
+            TrialPhase.Armed when candidateLoaded => ("New version loaded", "The server loaded the selected ZIP and started the world.", ["accept", "rollback"]),
             TrialPhase.Armed => ("Couldn’t confirm the new version", "The server did not confirm that the expected ZIP loaded. Check the server log.", ["rollback"]),
-            TrialPhase.Accepted => ("Update kept", "You can roll back to the previous version until another download is verified.", ["rollback"]),
+            TrialPhase.Accepted => ("Update kept", "Rollback is available until the next download is verified.", ["rollback"]),
             TrialPhase.RollbackAwaitingRestart when trial.Boot != boot && inventory.Ready =>
                 ("Original startup unconfirmed", "The server restarted, but the original mod was not confirmed. Check its startup logs. You can close recovery after verifying the restored files.", ["close-recovery"]),
-            TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "The previous files are in place. Restart the server and rejoin to verify the original ZIP.", Array.Empty<string>()),
+            TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "The previous files are back in Mods. Startup is still unconfirmed.", Array.Empty<string>()),
             TrialPhase.Restored => ("Original version restored", "The server loaded the previous version after rollback.", []),
             TrialPhase.Cancelled => ("Changes cancelled", "The current mods remain in place. No restart is needed.", []),
             TrialPhase.RecoveryClosed => ("Recovery closed", "The previous files are in place. Check the server log to confirm startup.", []),
@@ -489,13 +488,13 @@ internal sealed partial class UpdaterService : IDisposable
             actions = ["recheck", "discard"];
         }
         if (trial.Phase == TrialPhase.Armed && candidateLoaded && !trial.IsInstall)
-            state = $"The expected ZIP loaded and the world started. A duplicate ID warning for {trial.ModId} is expected while both versions are in Mods. Keeping or rolling back leaves one ZIP.";
+            state = $"The expected ZIP loaded and the world started. A duplicate ID warning for {trial.ModId} is expected while both versions are in Mods.";
         if (trial.IsInstall)
         {
-            if (trial.Phase == TrialPhase.Accepted) (heading, state) = ("Install kept", "You can roll back to remove this mod until another download is verified.");
+            if (trial.Phase == TrialPhase.Accepted) (heading, state) = ("Install kept", "Removal by rollback is available until the next download is verified.");
             if (trial.Phase == TrialPhase.Restored) (heading, state) = ("Install removed", "The server restarted without the new mod.");
             if (trial.Phase == TrialPhase.RollbackAwaitingRestart && actions.Length == 0)
-                state = "The new ZIP is outside Mods. Restart to verify its removal.";
+                state = "The new ZIP is outside Mods. Removal is still unconfirmed.";
         }
         if (trial.Phase == TrialPhase.Accepted && inventory.Ready
             && !Matches(inventory, trial.ModId, trial.CandidateVersion, trial.CandidatePath))

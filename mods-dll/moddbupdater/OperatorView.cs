@@ -37,10 +37,10 @@ internal static class OperatorView
 
     internal static string EmptyUpdates(InstalledModEntry[] items)
     {
-        if (items.Any(Unchecked)) return "Check all to look for updates.";
-        if (items.Any(NeedsAttention)) return "No confirmed updates. Show all mods to review failed or blocked checks.";
+        if (items.Any(Unchecked)) return "Some mods haven’t been checked yet.";
+        if (items.Any(NeedsAttention)) return "Some checks failed or were blocked.";
         return items.Any(row => row.Status == "Pinned")
-            ? "No updates found for unpinned mods." : "Your checked mods are up to date.";
+            ? "Unpinned mods have no confirmed updates." : "Your checked mods are up to date.";
     }
 
     internal static string UpdateFilter(InstalledModEntry[] items)
@@ -50,17 +50,9 @@ internal static class OperatorView
             ? "Updates only" : $"Updates ({count})";
     }
 
-    internal static string TrialHint(string phase, string[] actions) => phase switch
-    {
-        nameof(TrialPhase.Verified) => "The next restart still uses the current files.",
-        nameof(TrialPhase.Armed) when actions.Contains("cancel") => "Restart from your host, then rejoin.",
-        nameof(TrialPhase.Armed) when actions.Contains("accept") => "Check that the mods work before keeping these changes.",
-        nameof(TrialPhase.RollbackAwaitingRestart) when actions.Length == 0 => "Restart from your host to finish rollback.",
-        nameof(TrialPhase.Accepted) when actions.Contains("rollback") => "You can roll back until you verify another download.",
-        _ when Finished(phase) => "No pending changes.",
-        _ when phase.Length == 0 => "",
-        _ => "Check the server files and startup logs."
-    };
+    internal static bool RestartRequired(string phase, string[] actions) =>
+        phase == nameof(TrialPhase.Armed) && actions.Contains("cancel")
+        || phase == nameof(TrialPhase.RollbackAwaitingRestart) && actions.Length == 0;
 
     internal static string RowStatus(InstalledModEntry item)
     {

@@ -23,12 +23,11 @@ internal sealed partial class ServerModsDialog
             if (Busy) return;
             if (trial is null)
             {
-                AddEmpty(composer, "Check update status", "Refresh to see what the server will load on restart.",
+                AddEmpty(composer, "Update status unavailable", "",
                     "Refresh", OpenTrial, top, width, bottom);
                 return;
             }
-            AddEmpty(composer, "No pending changes",
-                "After you download a mod, you’ll see what will load on restart and how to restore your files if the server can’t start.",
+            AddEmpty(composer, "No pending changes", "",
                 draft.Count > 0 ? "Review changes" : "Find a release",
                 () => SwitchSection(draft.Count > 0 ? Section.Plan : installed.Length > 0 ? Section.Installed : Section.Browse),
                 top, width, bottom);
@@ -51,15 +50,14 @@ internal sealed partial class ServerModsDialog
 
         var completed = OperatorView.Finished(trialState) || trialState == nameof(TrialPhase.Accepted);
         var narrow = width < 510;
-        var label = completed ? "Last change" : trial.Actions.Contains("arm") ? "1 of 3   ·   Before restart"
-            : trial.Actions.Contains("cancel") ? "2 of 3   ·   Restart"
-            : trial.Actions.Contains("accept") ? "3 of 3   ·   Check mods" : "Server files";
+        var label = OperatorView.RestartRequired(trialState, trial.Actions) ? "Restart required"
+            : completed ? "Last change" : "Pending changes";
         Caption(composer, label, Detail(), 0, top + 7, width - (bottom - top < 190 && recovery.Length > 0 ? 202 : 102));
         Button(composer, "Refresh", OpenTrial, width - 92, top, 92, "refresh-trial");
         top += 43;
         var presentation = trial.Presentation ?? new UpdatePresentation
         {
-            Heading = trial.TrialId.Length == 0 ? "Refresh to check update status" : "Review the server files",
+            Heading = trial.TrialId.Length == 0 ? "Update status unavailable" : "Server files",
             Summary = trial.Text
         };
         if (presentation.DetailsLabel == "Host recovery")
@@ -82,23 +80,16 @@ internal sealed partial class ServerModsDialog
             contentEnd += 49;
             Button(composer, "Recovery", ToggleRecovery, width - 194, top - 43, 95, "recovery-guide");
         }
-        var showSteps = !trial.IsPlan && presentation.Details.Length == 0
-            && contentEnd - top >= 260 && width >= 600 && (main is "arm" or "accept" || actions.Contains("cancel"));
         var icon = main == "arm" ? Icon.Download
             : actions.Contains("cancel") || trialState == nameof(TrialPhase.RollbackAwaitingRestart) ? Icon.Restart
             : main == "accept" || completed ? Icon.Check : Icon.Caution;
-        AddPresentation(composer, presentation, 0, top, width, showSteps ? contentEnd - 126 : contentEnd,
+        AddPresentation(composer, presentation, 0, top, width, contentEnd,
             trial.Actions.Contains("accept") || completed && (trialState != nameof(TrialPhase.Accepted) || actions.Length > 0)
                 ? Positive : Accent, icon);
-        if (showSteps) AddTrialChecklist(composer, width, contentEnd - 112, main);
         if (recoveryHeight > 0)
         {
             var y = actionY - extras - recoveryHeight;
             var right = width - 140;
-            if (width > 596)
-                Caption(composer, main == "arm" || actions.Contains("cancel")
-                    ? "Save these steps before restarting." : "Keep these steps in case the server won’t start.",
-                    Detail(), 0, y + 7, width - 309);
             Button(composer, "Host recovery", ToggleRecovery, right - 151, y, 144, "recovery-guide");
             Button(composer, "Copy steps", () => CopyRecovery(recovery), right, y, 140, "copy-recovery");
         }
@@ -118,26 +109,6 @@ internal sealed partial class ServerModsDialog
                 () => SwitchSection(draft.Count > 0 ? Section.Plan : Section.Installed), width - 146, bottom - 31, 146, "trial-done");
     }
 
-    private static void AddTrialChecklist(GuiComposer composer, double width, double y, string? main)
-    {
-        var (heading, first, second, third) = main switch
-        {
-            "arm" => ("What happens next",
-                "Once you confirm, the verified ZIP goes into Mods immediately.",
-                "Restart the server from your host when you’re ready.",
-                "Rejoin and open Server Mods to keep the change or roll back."),
-            "accept" => ("Before you decide",
-                "Check that the updated features work as expected.",
-                "Check the server log for new errors.",
-                "Rollback restores mod files. Saved world data needs a separate backup."),
-            _ => ("Before and after restart",
-                "You can undo these changes until the server restarts.",
-                "If startup fails, stop the server and use the saved recovery steps.",
-                "After startup, rejoin and check that the mod works.")
-        };
-        AddSteps(composer, heading, first, second, third, 0, y, width);
-    }
-
     private bool ToggleRecovery()
     {
         recoveryOpen = !recoveryOpen;
@@ -152,7 +123,7 @@ internal sealed partial class ServerModsDialog
         try
         {
             capi.Forms.SetClipboardText(recovery);
-            feedback = "Recovery steps copied. Save them outside the game.";
+            feedback = "Recovery steps copied.";
         }
         catch (Exception)
         {
@@ -172,10 +143,12 @@ internal sealed partial class ServerModsDialog
         var (title, body) = action switch
         {
             "arm" => ("Load these changes on the next restart?",
-                "This puts the files in place now. Any restart can load them. Keep a restorable backup and the recovery steps where you can reach them if the server won’t start."),
+                (trial.IsPlan ? "This replaces the entire Mods folder now and keeps the original for rollback."
+                    : "This puts the verified ZIP in Mods now.")
+                + " Any restart can load the new files. Rolling back mod files won’t restore saved world data."),
             "accept" => ("Keep these changes?", "The new files will stay active. You can roll back until you verify another download."),
             "rollback" => ("Restore the previous files?", OperatorView.RestoreNotice(trial.IsPlan, beforeRestart: false)),
-            "discard" => ("Discard verified files?", "Your installed mods stay as they are. You can download these versions again later."),
+            "discard" => ("Discard verified files?", "Your installed mods stay as they are."),
             "cancel" => ("Undo changes before restart?", OperatorView.RestoreNotice(trial.IsPlan, beforeRestart: true)),
             "close-recovery" => ("Close recovery?", "The updater will check the restored files. Check the server log to confirm the mod started."),
             _ => ("Resume recovery?", "The updater will check the recorded files and finish the interrupted operation.")

@@ -21,7 +21,7 @@ public sealed class OperatorViewTests
         Assert.Equal("Review 2.1", OperatorView.ReviewLabel(rows[0]));
         Assert.Equal("Retry check", OperatorView.ReviewLabel(rows[1]));
         Assert.DoesNotContain("up to date", OperatorView.EmptyUpdates(rows[1..]));
-        Assert.Contains("Check all", OperatorView.EmptyUpdates(rows[4..]));
+        Assert.Contains("haven’t been checked", OperatorView.EmptyUpdates(rows[4..]));
         Assert.Contains("blocked", OperatorView.EmptyUpdates(rows[1..4]));
     }
 
@@ -132,8 +132,7 @@ public sealed class OperatorViewTests
     [InlineData("Unknown", "", false)]
     public void OnlyPromptForAHostRestartWhenTheFilesAreInPlace(string phase, string action, bool restart)
     {
-        var hint = OperatorView.TrialHint(phase, action.Length == 0 ? [] : [action]);
-        Assert.Equal(restart, hint.StartsWith("Restart", StringComparison.Ordinal));
+        Assert.Equal(restart, OperatorView.RestartRequired(phase, action.Length == 0 ? [] : [action]));
     }
 
     [Fact]

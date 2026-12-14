@@ -24,8 +24,8 @@ internal sealed partial class ServerModsDialog
         top += 38;
         var steps = new (string Title, string Text)[]
         {
-            ("Choose a version", "Check for updates in Installed or find a mod in Browse ModDB. Open All versions to compare releases for this server."),
-            ("Download and verify", "Download from a release page, or select one version per mod and open Changes. The server checks the files outside the Mods folder."),
+            ("Choose a version", "Use Check all in Installed or find a mod in Browse ModDB. Open All versions to compare releases for this server."),
+            ("Download and verify", "Download from a release page or select versions and open Changes. The server checks ZIPs and dependencies outside Mods. Only load mods you trust."),
             ("Load on next restart", "Save the recovery steps and back up the world. Confirm to put the files in place now. Restart the server through your host."),
             ("Keep changes or roll back", "Rejoin and check the mods. Open Update status to keep changes or roll back and restart. If startup fails, stop the server and follow your saved recovery steps.")
         };
@@ -34,7 +34,7 @@ internal sealed partial class ServerModsDialog
             var h = Math.Floor((bottom - top - 46 - 3 * 6) / 4);
             for (var i = 0; i < steps.Length; i++)
             {
-                Panel(composer, x, top, contentWidth, h, Icon.None, Accent, i + 1);
+                RaisedPanel(composer, x, top, contentWidth, h, Icon.None, Accent, i + 1);
                 Caption(composer, steps[i].Title, Body(Accent), x + 62, top + 7, contentWidth - 70);
                 AddText(composer, steps[i].Text, Detail(White), x + 62, top + 30, contentWidth - 65, h - 34);
                 top += h + 6;
@@ -61,23 +61,6 @@ internal sealed partial class ServerModsDialog
             ResetFilters();
             return Request("checkall");
         }, x + contentWidth - 153, bottom - 31, 153, "guide-start", Style.Primary);
-    }
-
-    private static void AddSteps(GuiComposer composer, string title, string first, string second, string third,
-        double x, double y, double width)
-    {
-        var bounds = ElementBounds.Fixed(x, y, width, 112);
-        composer.AddInset(bounds, 2)
-            .AddStaticCustomDraw(bounds, (ctx, _, b) =>
-            {
-                var unit = GuiElement.scaled(1d);
-                for (var i = 0; i < 3; i++)
-                    Badge(ctx, b.drawX + 22 * unit, b.drawY + (44 + i * 23) * unit, 18 * unit, Accent, Icon.None, i + 1);
-            });
-        Caption(composer, title, Body(Accent), x + 12, y + 9, width - 24);
-        Caption(composer, first, Detail(White), x + 39, y + 36, width - 49);
-        Caption(composer, second, Detail(White), x + 39, y + 59, width - 49);
-        Caption(composer, third, Detail(White), x + 39, y + 82, width - 49);
     }
 
     private void AddEmpty(GuiComposer composer, string title, string content, string action, ActionConsumable apply,
@@ -111,7 +94,7 @@ internal sealed partial class ServerModsDialog
         top = AddText(composer, target, Body(Positive), x, top, w, 46) + 12;
         var text = multiple ? "The server is checking the ZIPs and their dependencies together."
             : "The server is checking this ZIP and its dependencies.";
-        top = AddText(composer, text + " You can keep playing and check Update status when you return.",
+        top = AddText(composer, text,
             Body(), x, top, w, bottom - top - 47);
         // Downloads continue on the server. This is the only control besides Close available in this state.
         composer.AddInteractiveElement(new Choice(capi, ElementBounds.Fixed(x, Math.Min(top + 16, bottom - 31), 172, 31),
@@ -147,7 +130,7 @@ internal sealed partial class ServerModsDialog
         {
             var detailTop = AddText(composer, prompt.Body, Body(), x, y, w, room - 92) + 15;
             var icon = prompt.ReturnFocus is "rollback" or "cancel" ? Icon.Undo : prompt.Caution ? Icon.Caution : Icon.Package;
-            var panel = Panel(composer, x, detailTop, w, 0, icon, prompt.Caution ? Warning : Accent);
+            var panel = RaisedPanel(composer, x, detailTop, w, 0, icon, prompt.Caution ? Warning : Accent);
             var end = AddText(composer, prompt.Details, Body(), x + 62, detailTop + 16, w - 62, bottom - detailTop - 84);
             panel.fixedHeight = Math.Max(56, end - detailTop + 13);
         }
@@ -170,7 +153,7 @@ internal sealed partial class ServerModsDialog
     private double AddModHeader(GuiComposer composer, string name, string meta,
         double x, double top, double width, double room)
     {
-        var panel = room >= 180 ? Panel(composer, x, top, width, 0, Icon.Package, Accent) : null;
+        var panel = room >= 180 ? RaisedPanel(composer, x, top, width, 0, Icon.Package, Accent) : null;
         var indent = panel is null ? 0 : 62;
         var y = AddText(composer, name, Title(), x + indent, top + (panel is null ? 0 : 7), width - indent,
             room < 165 ? 33 : 59);
@@ -192,7 +175,7 @@ internal sealed partial class ServerModsDialog
         }
         var start = top;
         var panel = icon != Icon.None && height >= (content.Details.Length > 0 ? 212 : 140)
-            ? Panel(composer, x, top, width, 0, icon, color ?? Accent) : null;
+            ? RaisedPanel(composer, x, top, width, 0, icon, color ?? Accent) : null;
         var indent = panel is null ? 0 : 62;
         var left = x + indent;
         var w = width - indent;

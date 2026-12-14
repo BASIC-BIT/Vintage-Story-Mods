@@ -135,8 +135,7 @@ internal sealed partial class ServerModsDialog
         if (catalog.Length == 0)
         {
             if (Busy) return;
-            AddEmpty(composer, catalogLoaded ? "No matches" : "Find a mod",
-                catalogLoaded ? "Use fewer keywords, another tag or all game versions." : "Search the public ModDB catalog for server mods.",
+            AddEmpty(composer, catalogLoaded ? "No matches" : "Find a mod", "",
                 catalogLoaded ? "Clear filters" : "Search ModDB", () => catalogLoaded ? ResetCatalog() : SearchCatalog(1), top, width, bottom);
             return;
         }

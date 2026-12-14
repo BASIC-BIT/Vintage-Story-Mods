@@ -71,7 +71,7 @@ internal sealed partial class UpdaterService
                 return new(details, Presentation: new UpdatePresentation
                 {
                     Heading = "Couldn’t verify changes",
-                    Summary = "Resolve the conflicts below and verify your changes again.",
+                    Summary = "The selected versions have conflicts.",
                     DetailsLabel = "Conflicts",
                     Details = details
                 });
@@ -238,16 +238,16 @@ internal sealed partial class UpdaterService
     {
         var (heading, summary, actions) = trial.Phase switch
         {
-            TrialPhase.Verified => (trial.Members.Length == 1 ? "Download verified" : "Downloads verified", "ZIP and dependency checks passed. Once you confirm, the server swaps the Mods folder and keeps the original for rollback. Only load mods from authors you trust.", new[] { "arm", "recheck", "discard" }),
-            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The new files are in place. Any restart can now load these changes. Restart through your host, then rejoin.", ["cancel"]),
-            TrialPhase.Armed when SetCandidateLoaded(inventory, trial) => ("Changes loaded", "The server loaded every selected ZIP and started the world. Check that the mods work before you keep the changes.", ["accept", "rollback"]),
+            TrialPhase.Verified => (trial.Members.Length == 1 ? "Download verified" : "Downloads verified", "ZIP and dependency checks passed. The active Mods folder is unchanged.", new[] { "arm", "recheck", "discard" }),
+            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The replacement Mods folder is in place. The previous files are still running until the server restarts.", ["cancel"]),
+            TrialPhase.Armed when SetCandidateLoaded(inventory, trial) => ("Changes loaded", "The server loaded every selected ZIP and started the world.", ["accept", "rollback"]),
             TrialPhase.Armed => ("Couldn’t confirm all changes", "Check the server log to see which versions loaded.", ["rollback"]),
             TrialPhase.Accepted when inventory.Ready && !SetCandidateLoaded(inventory, trial) =>
                 ("Changes kept", "The server couldn’t confirm every kept ZIP is running now. Check Installed and the server log. Rollback still moves the entire Mods folder aside, including later edits.", ["rollback"]),
-            TrialPhase.Accepted => ("Changes kept", "You can roll back until another download is verified. Rollback moves the entire Mods folder aside, including later edits.", ["rollback"]),
+            TrialPhase.Accepted => ("Changes kept", "Rollback is available until the next download is verified. It moves the entire Mods folder aside, including later edits.", ["rollback"]),
             TrialPhase.RollbackAwaitingRestart when trial.Boot != boot && inventory.Ready =>
                 ("Original startup unconfirmed", "Check what loaded and confirm recovery before closing it.", ["close-recovery"]),
-            TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "The prior files are in place. Restart the server from your host, then rejoin to verify them.", []),
+            TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "The previous Mods folder is back in place. Startup is still unconfirmed.", []),
             TrialPhase.Restored => ("Original mod set restored", "The restored inventory was confirmed after startup.", []),
             TrialPhase.Cancelled => ("Changes cancelled", "The current mods remain in place. No restart is needed.", []),
             TrialPhase.RecoveryClosed => ("Recovery closed", "The original files are in place. Check startup logs.", []),
@@ -274,7 +274,7 @@ internal sealed partial class UpdaterService
             ? "" : SetRecovery(journal, trial);
         if (trial.Phase == TrialPhase.Accepted && actions.Contains("rollback"))
             changes += $"\n\nPrevious Mods folder\n{trial.Evidence.ReplacementRoot}"
-                + "\nThis full copy stays on disk after the next update. Archive it once you no longer need it.";
+                + "\nThis full copy stays on disk after the next update.";
         var presentation = new UpdatePresentation
         {
             Heading = heading,

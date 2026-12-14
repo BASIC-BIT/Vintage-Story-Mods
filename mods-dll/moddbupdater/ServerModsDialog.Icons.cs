@@ -140,22 +140,41 @@ internal sealed partial class ServerModsDialog
         ctx.Restore();
     }
 
-    // The caller lays out the text, then sizes the panel to the actual wrapped height before composition.
-    private static ElementBounds Panel(GuiComposer composer, double x, double y, double width, double height,
-        Icon icon, double[] color, int number = 0)
+    // Use the same top-left light as the buttons. Reserve inset edges for scrollable content.
+    private static ElementBounds RaisedPanel(GuiComposer composer, double x, double y, double width, double height,
+        Icon icon = Icon.None, double[]? color = null, int number = 0)
     {
+        // The caller can still adjust fixedHeight to the wrapped text before composition.
         var bounds = ElementBounds.Fixed(x, y, width, height);
-        composer.AddInset(bounds, 2, .76f)
-            .AddStaticCustomDraw(bounds, (ctx, _, b) =>
-            {
-                var unit = GuiElement.scaled(1d);
-                ctx.Save();
-                ctx.SetSourceRGBA(color[0], color[1], color[2], .50);
-                ctx.Rectangle(b.drawX, b.drawY, 2 * unit, b.OuterHeight);
-                ctx.Fill();
-                Badge(ctx, b.drawX + 31 * unit, b.drawY + b.OuterHeight / 2, 36 * unit, color, icon, number);
-                ctx.Restore();
-            });
+        composer.AddStaticCustomDraw(bounds, (ctx, _, b) =>
+        {
+            var unit = GuiElement.scaled(1d);
+            var w = b.OuterWidth;
+            var h = b.OuterHeight;
+            ctx.Save();
+            ctx.Translate(b.drawX, b.drawY);
+            ctx.NewPath();
+            ctx.SetSourceRGBA(.38, .30, .22, .86);
+            ctx.Rectangle(0, 0, w, h);
+            ctx.Fill();
+
+            ctx.LineWidth = unit;
+            ctx.SetSourceRGBA(1, .88, .68, .53);
+            ctx.MoveTo(unit / 2, h - unit);
+            ctx.LineTo(unit / 2, unit / 2);
+            ctx.LineTo(w - unit, unit / 2);
+            ctx.Stroke();
+            ctx.LineWidth = 2 * unit;
+            ctx.SetSourceRGBA(.10, .065, .035, .80);
+            ctx.MoveTo(w - unit, 0);
+            ctx.LineTo(w - unit, h - unit);
+            ctx.LineTo(0, h - unit);
+            ctx.Stroke();
+
+            if (icon != Icon.None || number > 0)
+                Badge(ctx, 31 * unit, h / 2, 36 * unit, color ?? Accent, icon, number);
+            ctx.Restore();
+        });
         return bounds;
     }
 }
