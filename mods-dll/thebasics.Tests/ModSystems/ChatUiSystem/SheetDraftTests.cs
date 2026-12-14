@@ -80,7 +80,19 @@ public class SheetDraftTests : IDisposable
     }
 
     [Fact]
-    public void OpeningADraftPrunesOnlyOldRecoveryDebris()
+    public void OpeningOneSheetLeavesUnrelatedCleanupForStartup()
+    {
+        Persist("old scope");
+        var original = Assert.Single(Directory.GetFiles(_root));
+        File.SetLastWriteTimeUtc(original, DateTime.UtcNow.AddDays(-91));
+        Assert.Null(Open(account: "new account").Values);
+        Assert.True(File.Exists(original));
+        SheetDraft.PruneExpired(_root);
+        Assert.False(File.Exists(original));
+    }
+
+    [Fact]
+    public void StartupPrunesOnlyOldRecoveryDebris()
     {
         Persist("still needed");
         var saved = Assert.Single(Directory.GetFiles(_root, "*.json"));
@@ -96,6 +108,7 @@ public class SheetDraftTests : IDisposable
         var recent = saved + "." + Guid.NewGuid().ToString("N") + ".invalid";
         File.WriteAllText(recent, "new");
 
+        SheetDraft.PruneExpired(_root);
         Assert.Equal("still needed", Assert.Single(Open().Values));
         Assert.All(stale, path => Assert.False(File.Exists(path)));
         Assert.True(File.Exists(unrelated));
@@ -130,6 +143,7 @@ public class SheetDraftTests : IDisposable
         File.WriteAllText(unrelated, "{}");
         File.SetLastWriteTimeUtc(unrelated, now.AddDays(-91));
 
+        SheetDraft.PruneExpired(_root);
         Assert.Equal("recent", Assert.Single(Open("new-address").Values));
         Assert.False(File.Exists(abandoned));
         Assert.True(File.Exists(unrelated));
@@ -342,6 +356,63 @@ public class SheetDraftTests : IDisposable
         Assert.Equal("first", Assert.Single(first.Values));
         first.Discard();
         Assert.Empty(Directory.GetFiles(_root));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriteInFlightCannotOverwriteAnAcknowledgementOrALaterEdit(bool typedMore)
+    {
+        var draft = Open();
+        draft.Stage(["sent"]);
+        draft.BeginWrite();
+        if (typedMore) draft.Stage(["newer"]);
+        draft.BeginWrite();
+        Assert.True(draft.Writing);
+        _view.Revision = "v2";
+        draft.Complete(_view, ["sent"]);
+        Assert.False(draft.Writing);
+        Assert.False(draft.Pending);
+        if (typedMore)
+        {
+            var stored = Open();
+            Assert.True(stored.CanRestore);
+            Assert.Equal("newer", Assert.Single(stored.Values));
+        }
+        else Assert.Empty(Directory.GetFiles(_root));
+    }
+
+    [Fact]
+    public void ABackgroundWriteAcknowledgesOnlyItsSnapshot()
+    {
+        var draft = Open();
+        draft.Stage(["first"]);
+        draft.BeginWrite();
+        draft.Stage(["next"]);
+        draft.BeginWrite();
+        draft.FinishWrite();
+        Assert.Equal("first", Assert.Single(Open().Values));
+        Assert.True(draft.Pending);
+        Assert.False(draft.Writing);
+        draft.Flush();
+        Assert.Equal("next", Assert.Single(Open().Values));
+    }
+
+    [Fact]
+    public void AFailedBackgroundWriteDoesNotPreventSavingNewerTextOnClose()
+    {
+        var folder = Path.Combine(_root, "blocked");
+        File.WriteAllText(folder, "blocked");
+        var draft = new SheetDraft(folder, "host", "me", _view);
+        draft.Stage(["earlier"]);
+        draft.BeginWrite();
+        Assert.True(SpinWait.SpinUntil(() => draft.WriteCompleted, TimeSpan.FromSeconds(15)));
+        File.Delete(folder);
+        draft.Stage(["latest"]);
+        draft.Flush();
+        Assert.False(draft.Writing);
+        Assert.False(draft.Pending);
+        Assert.Equal("latest", Assert.Single(new SheetDraft(folder, "host", "me", _view).Values));
     }
 
     [Fact]

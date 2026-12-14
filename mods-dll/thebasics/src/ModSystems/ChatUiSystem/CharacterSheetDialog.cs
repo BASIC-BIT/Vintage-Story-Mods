@@ -16,7 +16,7 @@ public class CharacterSheetDialog : GuiDialog
 {
     public override void OnRenderGUI(float deltaTime)
     {
-        if (_localDraft?.Pending == true && capi.ElapsedMilliseconds >= _nextDraftFlush) FlushDraft(automatic: true);
+        if (_localDraft?.Pending == true) UpdateAutosave();
         GuiPopupHoverGuard.RenderBackground(SingleComposer, false, () => base.OnRenderGUI(deltaTime));
     }
 
@@ -305,11 +305,18 @@ public class CharacterSheetDialog : GuiDialog
     {
         var stale = errorCode == CharacterSheetViewMessage.ErrorCodeStale && _submittedValues != null;
         _submittedValues = null;
-        _draftState.ApplyResponse(JsonConvert.SerializeObject(CaptureInputValues()), SnapshotValues(_view), false);
+        var inputs = CaptureInputValues();
+        _draftState.ApplyResponse(JsonConvert.SerializeObject(inputs), SnapshotValues(_view), false);
         if (!stale) return false;
         _keepDraftOnClose = true;
         if (SingleComposer?.GetButton("saveButton") is { } save) save.Enabled = false;
-        return _localDraft?.Values != null && FlushDraft();
+        if (_localDraft?.Values != null && FlushDraft()) return true;
+
+        // There is no reliable backup. Offer an explicit copy without rebasing a stale save.
+        _preservedInputs = inputs;
+        try { ComposeDialog(); }
+        finally { _preservedInputs = null; }
+        return false;
     }
 
     internal void OnRequestFailed()
@@ -335,10 +342,20 @@ public class CharacterSheetDialog : GuiDialog
         }
     }
 
-    private bool FlushDraft(bool automatic = false)
+    private void UpdateAutosave()
+    {
+        var now = capi.ElapsedMilliseconds;
+        if (_localDraft.WriteCompleted && !WithStorage(_localDraft.FinishWrite, automatic: true))
+            _nextDraftFlush = now + 5000;
+        if (!_localDraft.Pending || _localDraft.Writing || now < _nextDraftFlush) return;
+        _localDraft.BeginWrite();
+        _nextDraftFlush = now + 400;
+    }
+
+    private bool FlushDraft()
     {
         if (_localDraft?.Pending != true) return true;
-        if (WithStorage(_localDraft.Flush, automatic)) return true;
+        if (WithStorage(_localDraft.Flush)) return true;
         _nextDraftFlush = capi.ElapsedMilliseconds + 5000;
         return false;
     }
@@ -449,22 +466,41 @@ public class CharacterSheetDialog : GuiDialog
         return true;
     }
 
+    private bool CopyEdits()
+    {
+        if (!_keepDraftOnClose) return true;
+        // Staff notes are sensitive. Copy only changed inputs and only on a button click.
+        var changes = _view.Fields.Select((field, index) => (field, index))
+            .Where(item => item.field.CanEdit)
+            .Select(item => (item.field, text: GetFieldInputValue(item.index, item.field) ?? string.Empty))
+            .Where(item => item.text != (item.field.Value ?? string.Empty))
+            .Select(item => $"{item.field.FieldId}: {item.text}");
+        var text = string.Join(Environment.NewLine, changes);
+        var message = text.Length == 0 ? "thebasics:charsheet-no-edits" :
+            TryCopy(text) ? "thebasics:charsheet-edits-copied" : "thebasics:charsheet-edits-copy-failed";
+        ChatUiSystem.ShowCharacterSheetMessage(Lang.Get(message), capi);
+        return true;
+    }
+
+    private bool TryCopy(string text)
+    {
+        try
+        {
+            capi.Input.ClipboardText = text;
+            return capi.Input.ClipboardText?.ReplaceLineEndings() == text.ReplaceLineEndings();
+        }
+        catch (Exception ex)
+        {
+            capi.Logger.Warning("Could not copy character sheet text ({0}).", ex.GetType().Name);
+            return false;
+        }
+    }
+
     private bool RecoverDraft()
     {
         if (!_localDraft.CanRestore)
         {
-            var text = _localDraft.CopyText();
-            var copied = false;
-            try
-            {
-                capi.Input.ClipboardText = text;
-                copied = capi.Input.ClipboardText?.ReplaceLineEndings() == text.ReplaceLineEndings();
-            }
-            catch (Exception ex)
-            {
-                // Platform clipboard failures must leave the draft available to retry.
-                capi.Logger.Warning("Could not copy the character sheet draft ({0}).", ex.GetType().Name);
-            }
+            var copied = TryCopy(_localDraft.CopyText());
             _copyFeedback = Lang.Get(copied ? "thebasics:charsheet-draft-copied" : "thebasics:charsheet-draft-copy-failed");
             ComposeDialog();
             return true;
@@ -729,8 +765,12 @@ public class CharacterSheetDialog : GuiDialog
     {
         if (_templateBounds == null && _view?.CanEdit == true && _view.Success)
         {
-            composer.AddDynamicText("", CairoFont.WhiteSmallText().WithFontSize(14).WithColor(new[] { 1d, .8, .4, 1d }).WithOrientation(EnumTextOrientation.Center),
-                ElementBounds.Fixed(252, buttonY + 6, 124, 22), "sheetChanged");
+            if (_keepDraftOnClose && (_localDraft?.Values == null || _localDraft.Pending))
+                composer.AddSmallButton(Lang.Get("thebasics:charsheet-copy-edits"), CopyEdits,
+                    ElementBounds.Fixed(256, buttonY, 116, buttonHeight), EnumButtonStyle.Normal, "copyEdits");
+            else
+                composer.AddDynamicText("", CairoFont.WhiteSmallText().WithFontSize(14).WithColor(new[] { 1d, .8, .4, 1d }).WithOrientation(EnumTextOrientation.Center),
+                    ElementBounds.Fixed(252, buttonY + 6, 124, 22), "sheetChanged");
             composer.AddSmallButton(Lang.Get("Save"), OnSave, ElementBounds.Fixed(DialogWidth - 142, buttonY, 120, buttonHeight), EnumButtonStyle.Normal, "saveButton");
             if (_keepDraftOnClose) composer.GetButton("saveButton").Enabled = false;
         }

@@ -29,6 +29,14 @@ public class CharacterSheetTextTests
     private static void Invoke(CharacterSheetDialog dialog, string method) =>
         typeof(CharacterSheetDialog).GetMethod(method, PrivateInstance)!.Invoke(dialog, null);
 
+    private static void FinishAutosave(PreviewHost host, CharacterSheetDialog dialog, SheetDraft draft)
+    {
+        Assert.True(draft.Writing);
+        Assert.True(SpinWait.SpinUntil(() => draft.WriteCompleted, TimeSpan.FromSeconds(15)));
+        host.RenderGuiDialog(dialog, 0);
+        Assert.False(draft.Writing);
+    }
+
     private static void AnswerDiscard(PreviewHost host, bool confirm)
     {
         var dialog = Assert.Single(host.Api.Gui.OpenedGuis.OfType<GuiDialogConfirm>());
@@ -89,12 +97,14 @@ public class CharacterSheetTextTests
         SheetDraft Open(CharacterSheetViewMessage message) => new(root.FullName, "host", "alice", message);
         try
         {
-            using var dialog = new CharacterSheetDialog(host.Api, view, _ => { }, draftFactory: Open);
+            var draft = Open(view);
+            using var dialog = new CharacterSheetDialog(host.Api, view, _ => { }, draftFactory: _ => draft);
             var area = Area(dialog);
             area.OnFocusGained();
             area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'Z' });
             host.SetClock(450);
             host.RenderGuiDialog(dialog, 0);
+            FinishAutosave(host, dialog, draft);
             Assert.Equal("Z", Assert.Single(Open(view).Values));
             if (saving) Invoke(dialog, "OnSave");
             area.OnKeyDown(host.Api, new KeyEvent { KeyCode = (int)GlKeys.BackSpace });
@@ -103,6 +113,7 @@ public class CharacterSheetTextTests
             {
                 host.SetClock(900);
                 host.RenderGuiDialog(dialog, 0);
+                FinishAutosave(host, dialog, draft);
                 Assert.Null(Open(view).Values);
                 return;
             }
@@ -391,6 +402,7 @@ public class CharacterSheetTextTests
             {
                 host.SetClock(time);
                 host.RenderGuiDialog(dialog, 0);
+                FinishAutosave(host, dialog, draft);
             }
             Render(500);
             Render(6000);
@@ -463,7 +475,9 @@ public class CharacterSheetTextTests
         SheetDraft Open(CharacterSheetViewMessage message) => new(root.FullName, "host", "alice", message);
         try
         {
-            using var dialog = new CharacterSheetDialog(host.Api, view, _ => Assert.Fail("No automatic save"), draftFactory: Open);
+            var draft = Open(view);
+            using var dialog = new CharacterSheetDialog(host.Api, view, _ => Assert.Fail("No automatic save"),
+                draftFactory: message => ReferenceEquals(message, view) ? draft : Open(message));
             var area = Area(dialog);
             area.OnFocusGained();
             area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'A' });
@@ -473,6 +487,7 @@ public class CharacterSheetTextTests
             Assert.Null(Open(view).Values);
             host.SetClock(410);
             host.RenderGuiDialog(dialog, 0);
+            FinishAutosave(host, dialog, draft);
             Assert.Equal("AB", Assert.Single(Open(view).Values));
             area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'C' });
             Assert.Equal("AB", Assert.Single(Open(view).Values));
@@ -752,6 +767,77 @@ public class CharacterSheetTextTests
         Invoke(dialog, "OnSave");
         Assert.Equal("v1", sent!.ExpectedRevision);
         Assert.Equal("XY", Assert.Single(sent.Fields).Value);
+    }
+
+    [VisualTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Stale_edits_without_a_backup_only_copy_changed_fields_on_request(bool admin)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, 1);
+        var view = EditableSheet();
+        view.IsAdminView = admin;
+        view.Fields.Add(new() { FieldId = "other", Label = "Other", CanEdit = true, Value = "unchanged" });
+        view.Fields.Add(new() { FieldId = "hidden", Label = "Hidden", CanEdit = false, Value = "private" });
+        var saves = 0;
+        using var dialog = new CharacterSheetDialog(host.Api, view, _ => saves++, draftFactory: _ => null!);
+        host.Api.Input.ClipboardText = "untouched";
+        Assert.Null(dialog.SingleComposer.GetElement("copyEdits"));
+        Area(dialog).OnFocusGained();
+        Area(dialog).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'A' });
+        Invoke(dialog, "OnSave");
+        Assert.False(dialog.OnSaveRejected(CharacterSheetViewMessage.ErrorCodeStale));
+        Assert.Equal("untouched", host.Api.Input.ClipboardText);
+        Assert.NotNull(dialog.SingleComposer.GetElement("copyEdits"));
+        var changed = EditableSheet();
+        changed.IsAdminView = admin;
+        changed.Revision = "v2";
+        dialog.SetView(changed);
+        var area = Area(dialog);
+        area.OnFocusGained();
+        area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'B' });
+        Invoke(dialog, "CopyEdits");
+        Assert.Equal("bio: AB", host.Api.Input.ClipboardText);
+        Assert.Single(host.Api.Gui.OpenedGuis.OfType<CharacterSheetMessageDialog>()).TryClose();
+        Assert.Equal("AB", Area(dialog).GetText());
+        Assert.False(dialog.SingleComposer.GetButton("saveButton").Enabled);
+        Invoke(dialog, "OnSave");
+        Assert.Equal(1, saves);
+    }
+
+    [VisualTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Autosave_leaves_the_render_loop_before_completing_and_respects_the_latest_edit(bool discard)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, 1);
+        var root = Directory.CreateTempSubdirectory();
+        var view = EditableSheet();
+        SheetDraft Open() => new(root.FullName, "host", "alice", view);
+        try
+        {
+            var draft = Open();
+            using (var dialog = new CharacterSheetDialog(host.Api, view, _ => Assert.Fail("Unexpected save"), draftFactory: _ => draft))
+            {
+                Assert.True(dialog.TryOpen());
+                var area = Area(dialog);
+                area.OnFocusGained();
+                area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'A' });
+                host.SetClock(410);
+                host.RenderGuiDialog(dialog, 0);
+                Assert.True(draft.Pending);
+                area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'B' });
+                if (discard)
+                {
+                    Assert.False(dialog.TryClose());
+                    AnswerDiscard(host, true);
+                }
+            }
+            Assert.False(draft.Pending);
+            if (discard) Assert.Empty(root.GetFiles());
+            else Assert.Equal("AB", Assert.Single(Open().Values));
+        }
+        finally { root.Delete(true); }
     }
 
     [VisualTheory]

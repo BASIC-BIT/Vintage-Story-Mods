@@ -4,6 +4,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Tasks;
 using thebasics.Models;
 
 namespace thebasics.ModSystems.ChatUiSystem;
@@ -19,6 +20,8 @@ internal sealed class SheetDraft
     private string[] _ids;
     private string _revision;
     private Entry _entry;
+    private sealed record Write(Entry Active, Entry Document);
+    private Task<Write> _writer;
 
     public SheetDraft(string root, string server, string account, CharacterSheetViewMessage view)
     {
@@ -26,7 +29,7 @@ internal sealed class SheetDraft
         _path = Path.Combine(root, Convert.ToHexString(SHA256.HashData(key)) + ".json");
         _ids = EditableIds(view);
         _revision = view.Revision;
-        PruneExpired(root);
+        // Client startup prunes the whole directory. A refresh reads only this sheet.
         if (!File.Exists(_path)) return;
 
         try
@@ -113,6 +116,7 @@ internal sealed class SheetDraft
     // Only an authoritative sheet with all the same editable answers can settle it.
     public void RemoveAlreadySaved(CharacterSheetViewMessage view)
     {
+        WaitForWriter();
         if (_entry == null) return;
         var fields = view.Fields.Where(field => field.CanEdit).ToArray();
         var ids = fields.Select(field => field.FieldId).ToArray();
@@ -163,7 +167,8 @@ internal sealed class SheetDraft
 
     public void Discard(bool all = false)
     {
-        // A failed explicit discard must not write the abandoned edit back on close.
+        // A completed discard must never race a rename from the previous autosave.
+        WaitForWriter();
         _entry = null;
         if (all) _earlier = [];
         Pending = false;
@@ -172,34 +177,72 @@ internal sealed class SheetDraft
 
     public void Flush()
     {
-        if (!Pending) return;
-        Persist();
-        Pending = false;
+        WaitForWriter();
+        if (Pending) Persist();
     }
 
-    private void Persist()
+    // Only the UI thread changes draft state. The worker gets a fixed snapshot and a path.
+    public bool Writing => _writer != null;
+    public bool WriteCompleted => _writer?.IsCompleted == true;
+
+    public void BeginWrite()
+    {
+        if (!Pending || Writing) return;
+        var write = Snapshot();
+        var path = _path;
+        _writer = Task.Run(() => WriteFile(path, write));
+    }
+
+    public void FinishWrite()
+    {
+        var writer = _writer;
+        if (writer == null) return;
+        _writer = null;
+        Accept(writer.GetAwaiter().GetResult());
+    }
+
+    private void WaitForWriter()
+    {
+        // Save, discard, switching sheets and disconnect must settle any previous write first.
+        // On failure the current edit is still pending, so the explicit operation can retry it.
+        try { FinishWrite(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
+    }
+
+    private void Persist() => Accept(WriteFile(_path, Snapshot()));
+
+    private Write Snapshot()
     {
         var next = _entry ?? _earlier.FirstOrDefault();
-        if (next == null)
+        if (next == null) return new Write(null, null);
+        var earlier = _entry == null ? _earlier[1..] : _earlier;
+        if (Pending && _entry != null && earlier.Length >= MaxVersions) earlier = earlier[..(MaxVersions - 1)];
+        return new Write(_entry, earlier.Length == 0 ? next : next with { Earlier = earlier });
+    }
+
+    private void Accept(Write write)
+    {
+        // Only a successful write can evict an older version. Typing during it stays pending.
+        if (write.Active != null) _earlier = write.Document.Earlier ?? [];
+        Pending = !ReferenceEquals(write.Active, _entry);
+    }
+
+    private static Write WriteFile(string path, Write write)
+    {
+        if (write.Document == null)
         {
-            try { File.Delete(_path); }
+            try { File.Delete(path); }
             catch (DirectoryNotFoundException) { } // A quick discard can precede the first flush.
-            return;
+            return write;
         }
 
-        // When the active edit is saved or discarded, offer the previous one next time.
-        var earlier = _entry == null ? _earlier[1..] : _earlier;
-        // Opening the sheet or canceling an edit must not evict a version.
-        // Only a successful write of a new edit can replace the oldest one.
-        if (Pending && _entry != null && earlier.Length >= MaxVersions) earlier = earlier[..(MaxVersions - 1)];
-        if (earlier.Length != 0) next = next with { Earlier = earlier };
-        Directory.CreateDirectory(Path.GetDirectoryName(_path));
-        var temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temp, JsonSerializer.Serialize(next));
-            File.Move(temp, _path, overwrite: true);
-            if (_entry != null) _earlier = earlier;
+            File.WriteAllText(temp, JsonSerializer.Serialize(write.Document));
+            File.Move(temp, path, overwrite: true);
+            return write;
         }
         finally { File.Delete(temp); }
     }
