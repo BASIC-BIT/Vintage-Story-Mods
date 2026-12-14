@@ -305,6 +305,89 @@ public class SheetDraftTests : IDisposable
         Assert.Equal("newest", Assert.Single(Open().Values));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OnlyDiscardAllRemovesThisSheetsQuarantinedAndTemporaryCopies(bool all)
+    {
+        Persist("broken");
+        var path = Assert.Single(Directory.GetFiles(_root));
+        File.AppendAllText(path, "{");
+        var draft = Open();
+        Assert.True(draft.Quarantined);
+        var invalid = Assert.Single(Directory.GetFiles(_root, "*.invalid"));
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        File.WriteAllText(temp, "unfinished edit");
+        draft.Stage(["first"]);
+        draft.Flush();
+        Assert.True(draft.KeepForLater());
+        draft.Stage(["second"]);
+        draft.BeginWrite();
+
+        draft.Discard(all);
+
+        Assert.False(draft.Writing);
+        Assert.Equal(all ? 0 : 1, Open().Count);
+        Assert.Equal(!all, File.Exists(invalid));
+        Assert.Equal(!all, File.Exists(temp));
+    }
+
+    [Fact]
+    public void DiscardAllLeavesOtherScopesAndUnrecognizedFilesAlone()
+    {
+        var draft = Persist("this sheet");
+        var path = Assert.Single(Directory.GetFiles(_root));
+        var other = Open(account: "other");
+        other.Stage(["other sheet"]);
+        other.Flush();
+        var otherPath = Assert.Single(Directory.GetFiles(_root).Except([path]));
+        var suffix = "." + Guid.NewGuid().ToString("N");
+        string[] keep = [otherPath + suffix + ".tmp", otherPath + suffix + ".invalid",
+            path + ".manual.tmp", path + suffix + ".invalid.backup", path + suffix + ".other", path + ".tmp"];
+        foreach (var file in keep) File.WriteAllText(file, "keep");
+
+        draft.Discard(all: true);
+
+        Assert.False(File.Exists(path));
+        Assert.All(keep, file => Assert.Equal("keep", File.ReadAllText(file)));
+        Assert.Equal("other sheet", Assert.Single(Open(account: "other").Values));
+    }
+
+    [Fact]
+    public void DiscardAllReportsALockedCopyAndTriesTheRemainingFiles()
+    {
+        if (!OperatingSystem.IsWindows()) return; // Windows denies deletion while this handle is open.
+        var draft = Persist("this sheet");
+        var path = Assert.Single(Directory.GetFiles(_root));
+        var locked = path + "." + Guid.NewGuid().ToString("N") + ".invalid";
+        var other = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        using (File.Create(locked))
+        {
+            File.WriteAllText(other, "other");
+            Assert.ThrowsAny<IOException>(() => draft.Discard(all: true));
+            Assert.False(File.Exists(path));
+            Assert.False(File.Exists(other));
+        }
+
+        draft.Discard(all: true);
+        Assert.False(File.Exists(locked));
+    }
+
+    [Fact]
+    public void DiscardAllBeforeFirstFlushNeedsNoDirectory()
+    {
+        var draft = Open();
+        draft.Stage(["new"]);
+        Directory.Delete(_root);
+        try
+        {
+            draft.Discard(all: true);
+            Assert.False(Directory.Exists(_root));
+            Assert.False(draft.Pending);
+        }
+        finally { Directory.CreateDirectory(_root); }
+    }
+
     [Fact]
     public void DiscardAllOnlyClearsTheSelectedAccountAndCharacter()
     {

@@ -599,7 +599,7 @@ public class CharacterSheetSystem : BaseBasicModSystem
     private bool TryCreateClientFieldChange(IServerPlayer editor, IServerPlayer target, CharacterSheetFieldValueMessage submittedField, bool isAdminAction, out CharacterSheetFieldChange change, out string errorMessage)
     {
         change = null;
-        var field = ResolveField(submittedField.FieldId);
+        var field = ResolveSubmittedField(submittedField.FieldId);
         if (field == null)
         {
             errorMessage = Lang.Get("thebasics:charsheet-error-field-not-found", submittedField.FieldId, GetValidFieldList());
@@ -797,7 +797,8 @@ public class CharacterSheetSystem : BaseBasicModSystem
             view.IsAdminView,
             Fields = view.Fields.Where(field => field.CanEdit).Select(field => new
             {
-                field.FieldId, field.Value, field.Type, field.Optional, field.MaxLength, field.Options, field.Visibility
+                field.FieldId, field.Value, field.Type, field.Optional, field.MaxLength, field.Options, field.Visibility,
+                field.RevisionBinding
             })
         }));
 
@@ -814,7 +815,7 @@ public class CharacterSheetSystem : BaseBasicModSystem
             var sent = request.Fields[i];
             if (sent == null || sent.FieldId != field.FieldId || !ids.Add(field.FieldId)) return false;
             if (sent.Unchanged) field.Value = sent.Value ?? string.Empty;
-            else if (ResolveField(field.FieldId) is not { } definition || GetFieldId(definition) != field.FieldId) return false;
+            else if (ResolveSubmittedField(field.FieldId) is not { } definition || GetFieldId(definition) != field.FieldId) return false;
         }
         return request.ExpectedRevision == SheetRevision(current);
     }
@@ -873,6 +874,7 @@ public class CharacterSheetSystem : BaseBasicModSystem
         return new CharacterSheetFieldViewMessage
         {
             FieldId = GetFieldId(field),
+            RevisionBinding = field.BindTo?.Trim().ToLowerInvariant() ?? string.Empty,
             Label = GetFieldLabel(field),
             Type = GetFieldType(field),
             Value = value,
@@ -1273,6 +1275,14 @@ public class CharacterSheetSystem : BaseBasicModSystem
         }
 
         return viewer != null && target != null && viewer.PlayerUID == target.PlayerUID && GetFieldVisibility(field) != CharacterSheetFieldVisibilities.Admin;
+    }
+
+    private CharacterSheetFieldDefinition ResolveSubmittedField(string fieldId)
+    {
+        if (string.IsNullOrWhiteSpace(fieldId)) return null;
+        // Editor requests use stable IDs. A renamed label must never redirect an existing draft.
+        return Config.CharacterSheetFields.FirstOrDefault(field => GetFieldId(field).Equals(fieldId, StringComparison.OrdinalIgnoreCase))
+               ?? ResolveField(fieldId);
     }
 
     private CharacterSheetFieldDefinition ResolveField(string fieldName)

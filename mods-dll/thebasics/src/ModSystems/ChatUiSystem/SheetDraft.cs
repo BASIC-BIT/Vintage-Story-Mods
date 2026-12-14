@@ -94,7 +94,7 @@ internal sealed class SheetDraft
             if (modified >= now.AddDays(-RetentionDays)) return;
             _ = ReadEntry(file.FullName); // Unknown files are never candidates for automatic deletion.
         }
-        else if (parts.Length != 4 || !Guid.TryParseExact(parts[2], "N", out _) || parts[3] is not ("tmp" or "invalid"))
+        else if (!IsRecoveryCopy(parts))
         {
             return;
         }
@@ -102,6 +102,10 @@ internal sealed class SheetDraft
         file.Refresh();
         if (file.Exists && file.LastWriteTimeUtc == modified && !file.Attributes.HasFlag(FileAttributes.ReparsePoint)) file.Delete();
     }
+
+    private static bool IsRecoveryCopy(string[] parts) =>
+        parts.Length == 4 && parts[2].Length == 32 && Guid.TryParseExact(parts[2], "N", out _) &&
+        parts[3] is "tmp" or "invalid";
 
     public bool Quarantined { get; }
     public string[] Values => _entry?.Values;
@@ -172,7 +176,33 @@ internal sealed class SheetDraft
         _entry = null;
         if (all) _earlier = [];
         Pending = false;
-        Persist();
+        try { Persist(); }
+        finally
+        {
+            if (all) DiscardRecoveryCopies();
+        }
+    }
+
+    private void DiscardRecoveryCopies()
+    {
+        // A crash or a damaged file can leave plain-text answers outside the version list.
+        var directory = new DirectoryInfo(Path.GetDirectoryName(_path));
+        if (!directory.Exists || directory.Attributes.HasFlag(FileAttributes.ReparsePoint)) return;
+        var prefix = Path.GetFileName(_path) + ".";
+        Exception failure = null;
+        foreach (var file in directory.EnumerateFiles(prefix + "*"))
+        {
+            if (!file.Name.StartsWith(prefix, StringComparison.Ordinal) || !IsRecoveryCopy(file.Name.Split('.'))) continue;
+            try
+            {
+                if (!file.Attributes.HasFlag(FileAttributes.ReparsePoint)) file.Delete();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                failure ??= ex;
+            }
+        }
+        if (failure != null) throw new IOException("Could not remove all character sheet draft copies.", failure);
     }
 
     public void Flush()

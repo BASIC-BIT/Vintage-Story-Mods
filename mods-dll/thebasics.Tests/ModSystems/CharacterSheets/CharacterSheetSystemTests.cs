@@ -6,6 +6,7 @@ using thebasics.Extensions;
 using thebasics.Models;
 using thebasics.ModSystems.CharacterSheets;
 using thebasics.ModSystems.CharacterSheets.Models;
+using thebasics.ModSystems.ChatUiSystem;
 using thebasics.ModSystems.ProximityChat;
 using thebasics.ModSystems.ProximityChat.Models;
 using thebasics.ModSystems.ProximityChat.Transformers;
@@ -633,6 +634,80 @@ public class CharacterSheetSystemTests
     }
 
     [Theory]
+    [InlineData("", "thebasics.nickname")]
+    [InlineData("thebasics.nickname", "")]
+    [InlineData("", "thebasics.fullName")]
+    public void A_rebound_field_cannot_restore_or_write_a_draft_for_the_previous_destination(string before, string after)
+    {
+        EnsureLangInitialized();
+        var player = CreatePlayer();
+        var field = new CharacterSheetFieldDefinition { Id = "text", Label = "Text", BindTo = before, MaxLength = 24 };
+        var system = CreateSystem(player, CreateConfig(field));
+        var open = new CharacterSheetOpenRequest();
+        var original = system.BuildClientView(player, open);
+        var save = CreateSaveRequest("text", "OldText");
+        save.ExpectedRevision = original.Revision;
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            SheetDraft Open(CharacterSheetViewMessage v) => new(directory.FullName, "server", player.PlayerUID, v);
+            var draft = Open(original);
+            draft.Stage(["OldText"]);
+            draft.Flush();
+            field.BindTo = after;
+            var current = system.BuildClientView(player, open);
+            current.Fields[0].Value.Should().Be(original.Fields[0].Value);
+            current.Fields[0].MaxLength.Should().Be(original.Fields[0].MaxLength);
+
+            current.Revision.Should().NotBe(original.Revision);
+            var recovery = Open(current);
+            recovery.CanRestore.Should().BeFalse();
+            recovery.CopyText().Should().Be("text: OldText");
+            system.SaveClientFields(player, save).ErrorCode.Should().Be(CharacterSheetViewMessage.ErrorCodeStale);
+            system.BuildClientView(player, open).Fields[0].Value.Should().BeEmpty();
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_display_label_cannot_redirect_an_editor_save_to_a_different_binding(bool concurrent)
+    {
+        EnsureLangInitialized();
+        var player = CreatePlayer();
+        var nickname = new CharacterSheetFieldDefinition { Id = "nickname", Label = "Name", BindTo = "thebasics.nickname" };
+        var system = CreateSystem(player, CreateConfig(nickname,
+            new CharacterSheetFieldDefinition { Id = "story", Label = "Background" }));
+        var open = new CharacterSheetOpenRequest();
+        var original = system.BuildClientView(player, open);
+        var save = CreateSaveRequest("story", "MyStory");
+        save.Fields.Insert(0, new() { FieldId = "nickname", Value = "", Unchanged = true });
+        save.ExpectedRevision = original.Revision;
+        nickname.Label = "Story";
+        if (concurrent) system.SaveClientFields(player, CreateSaveRequest("nickname", "Pip")).Success.Should().BeTrue();
+
+        var result = system.SaveClientFields(player, save);
+
+        result.Success.Should().BeTrue();
+        result.Fields[0].Value.Should().Be(concurrent ? "Pip" : "");
+        result.Fields[1].Value.Should().Be("MyStory");
+    }
+
+    [Fact]
+    public void A_binding_case_change_does_not_invalidate_the_revision()
+    {
+        EnsureLangInitialized();
+        var player = CreatePlayer();
+        var field = new CharacterSheetFieldDefinition { Id = "text", BindTo = "thebasics.nickname", MaxLength = 24 };
+        var system = CreateSystem(player, CreateConfig(field));
+        var open = new CharacterSheetOpenRequest();
+        var before = system.BuildClientView(player, open);
+        field.BindTo = "TheBasics.NickName";
+        system.BuildClientView(player, open).Revision.Should().Be(before.Revision);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Saving_a_bio_leaves_an_independent_nickname_change_alone(bool admin)
@@ -666,6 +741,7 @@ public class CharacterSheetSystemTests
     [Theory]
     [InlineData("same-field")]
     [InlineData("constraint")]
+    [InlineData("binding")]
     [InlineData("wrong-id")]
     [InlineData("old-client")]
     [InlineData("wrong-original")]
@@ -686,6 +762,7 @@ public class CharacterSheetSystemTests
         {
             case "same-field": system.SaveClientFields(player, CreateSaveRequest("bio", "new bio")).Success.Should().BeTrue(); break;
             case "constraint": note.MaxLength = 55; break;
+            case "binding": note.BindTo = "thebasics.fullName"; break;
             case "wrong-id": save.Fields[1].FieldId = "bio"; break;
             case "old-client": save.Fields[1].Unchanged = false; break;
             case "wrong-original": save.Fields[1].Value = "other note"; break;
