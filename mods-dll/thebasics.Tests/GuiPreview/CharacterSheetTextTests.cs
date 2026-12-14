@@ -291,6 +291,169 @@ public class CharacterSheetTextTests
     }
 
     [VisualTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Parent_close_survives_a_character_switch_without_discarding_either_draft(bool confirm)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, 1);
+        var root = Directory.CreateTempSubdirectory();
+        SheetDraft Open(CharacterSheetViewMessage message) => new(root.FullName, "host", "alice", message);
+        try
+        {
+            var first = EditableSheet();
+            var next = EditableSheet();
+            next.CharacterId = "second";
+            var saved = Open(next);
+            saved.Stage(["other"]);
+            saved.Flush();
+            using var dialog = new CharacterSheetDialog(host.Api, first, _ => Assert.Fail("Unexpected save"), draftFactory: Open);
+            Assert.True(dialog.TryOpen());
+            Area(dialog).OnFocusGained();
+            Area(dialog).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'A' });
+            var closed = 0;
+            Assert.False(dialog.TryCloseFromParent(() => closed++));
+            var original = Assert.Single(host.Api.Gui.OpenedGuis.OfType<GuiDialogConfirm>());
+            var staleClick = (Action<bool>)typeof(GuiDialogConfirm).GetField("DidPressButton", PrivateInstance)!.GetValue(original)!;
+            dialog.SetView(next);
+            Assert.False(original.IsOpened());
+            staleClick(true);
+            Assert.Equal(0, closed);
+            Assert.True(dialog.IsOpened());
+            Assert.Equal("other", Assert.Single(Open(next).Values));
+            AnswerDiscard(host, confirm);
+            Assert.Equal(confirm ? 1 : 0, closed);
+            Assert.Equal(!confirm, dialog.IsOpened());
+            Assert.Equal("A", Assert.Single(Open(first).Values));
+            Assert.Equal("other", Assert.Single(Open(next).Values));
+            if (!confirm)
+            {
+                Invoke(dialog, "RecoverDraft");
+                Assert.Equal("other", Area(dialog).GetText());
+                Assert.False(dialog.TryClose());
+                AnswerDiscard(host, true);
+                Assert.Equal(0, closed);
+            }
+        }
+        finally { root.Delete(true); }
+    }
+
+    [VisualTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_pending_close_keeps_unsaved_text_when_a_switch_cannot_back_it_up(bool admin)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, 1);
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var first = EditableSheet();
+            first.IsAdminView = admin;
+            var next = EditableSheet();
+            next.CharacterId = "second";
+            var folder = Path.Combine(root.FullName, "blocked");
+            File.WriteAllText(folder, "blocked");
+            SheetDraft Open(CharacterSheetViewMessage view) => new(folder, "host", "alice", view);
+            using var dialog = new CharacterSheetDialog(host.Api, first, _ => Assert.Fail("Unexpected save"), draftFactory: Open);
+            Assert.True(dialog.TryOpen());
+            Area(dialog).OnFocusGained();
+            Area(dialog).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'A' });
+            Assert.False(dialog.TryCloseFromParent(() => Assert.Fail("Canceled close")));
+            var prompt = Assert.Single(host.Api.Gui.OpenedGuis.OfType<GuiDialogConfirm>());
+            dialog.SetView(next);
+            Assert.Same(prompt, Assert.Single(host.Api.Gui.OpenedGuis.OfType<GuiDialogConfirm>()));
+            AnswerDiscard(host, false);
+            Assert.Equal("A", Area(dialog).GetText());
+            Assert.True(dialog.IsOpened());
+        }
+        finally { root.Delete(true); }
+    }
+
+    [VisualTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Failed_draft_writes_warn_on_explicit_retry_and_after_recovery(bool save)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, 1);
+        var root = Directory.CreateTempSubdirectory();
+        var folder = Path.Combine(root.FullName, "drafts");
+        var view = EditableSheet();
+        int Warnings() => host.RecordedEffects.Count(effect => effect == "ingame-error:sheetdraft");
+        try
+        {
+            var draft = new SheetDraft(folder, "host", "alice", view);
+            using var dialog = new CharacterSheetDialog(host.Api, view, _ => { }, draftFactory: _ => draft);
+            Assert.True(dialog.TryOpen());
+            var area = Area(dialog);
+            area.OnFocusGained();
+            area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'A' });
+            File.WriteAllText(folder, "blocked");
+            void Render(long time)
+            {
+                host.SetClock(time);
+                host.RenderGuiDialog(dialog, 0);
+            }
+            Render(500);
+            Render(6000);
+            Assert.Equal(1, Warnings());
+            if (save)
+            {
+                Invoke(dialog, "OnSave");
+                Assert.Equal(2, Warnings());
+                dialog.OnRequestFailed();
+            }
+            File.Delete(folder);
+            Render(12000);
+            Assert.False(draft.Pending);
+            Directory.Move(folder, folder + ".original");
+            File.WriteAllText(folder, "blocked again");
+            area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'B' });
+            Render(13000);
+            Assert.Equal(save ? 3 : 2, Warnings());
+            Assert.Equal("AB", area.GetText());
+            File.Delete(folder);
+            Render(19000);
+            var reopened = new SheetDraft(folder, "host", "alice", view);
+            Assert.Equal("AB", Assert.Single(reopened.Values));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [VisualTheory]
+    [InlineData(1.0)]
+    public void Open_saved_sheet_explains_a_blocked_write_and_works_on_retry(double scale)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, scale);
+        var root = Directory.CreateTempSubdirectory();
+        var folder = Path.Combine(root.FullName, "drafts");
+        try
+        {
+            var view = EditableSheet();
+            var draft = new SheetDraft(folder, "host", "alice", view);
+            using var dialog = new CharacterSheetDialog(host.Api, view, _ => { }, draftFactory: _ => draft);
+            Assert.True(dialog.TryOpen());
+            File.WriteAllText(folder, "blocked");
+            Area(dialog).OnFocusGained();
+            Area(dialog).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'A' });
+            Invoke(dialog, "OnSave");
+            Area(dialog).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'B' });
+            var changed = EditableSheet();
+            changed.IsSaveResponse = true;
+            changed.Revision = "v2";
+            changed.Fields[0].FieldId = "renamed";
+            dialog.SetView(changed);
+            Invoke(dialog, "OpenSavedSheet");
+            Assert.True(draft.Pending);
+            Assert.Single(host.Api.Gui.OpenedGuis.OfType<CharacterSheetMessageDialog>()).TryClose();
+            File.Delete(folder);
+            Invoke(dialog, "OpenSavedSheet");
+            Assert.Equal("", Area(dialog).GetText());
+            Assert.False(draft.Pending);
+            Assert.Equal("AB", Assert.Single(new SheetDraft(folder, "host", "alice", changed).Values));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [VisualTheory]
     [InlineData(1.0)]
     public void Typing_groups_writes_and_switching_character_flushes_the_previous_scope(double scale)
     {

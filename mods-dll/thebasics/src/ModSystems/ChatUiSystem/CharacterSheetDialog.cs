@@ -16,7 +16,7 @@ public class CharacterSheetDialog : GuiDialog
 {
     public override void OnRenderGUI(float deltaTime)
     {
-        if (_localDraft?.Pending == true && capi.ElapsedMilliseconds >= _nextDraftFlush) FlushDraft();
+        if (_localDraft?.Pending == true && capi.ElapsedMilliseconds >= _nextDraftFlush) FlushDraft(automatic: true);
         GuiPopupHoverGuard.RenderBackground(SingleComposer, false, () => base.OnRenderGUI(deltaTime));
     }
 
@@ -204,7 +204,7 @@ public class CharacterSheetDialog : GuiDialog
         if (ShouldConfirmDiscard())
         {
             _afterDiscardConfirmed = afterDiscardConfirmed;
-            ConfirmCloseWithUnsavedChanges();
+            ConfirmClose();
             return false;
         }
 
@@ -216,7 +216,7 @@ public class CharacterSheetDialog : GuiDialog
         if (ShouldConfirmDiscard())
         {
             _afterDiscardConfirmed = null;
-            ConfirmCloseWithUnsavedChanges();
+            ConfirmClose();
             return false;
         }
 
@@ -236,11 +236,34 @@ public class CharacterSheetDialog : GuiDialog
         }
     }
 
+    private bool SameEditingScope(CharacterSheetViewMessage view)
+    {
+        return _view.TargetPlayerUid == view.TargetPlayerUid && _view.IsAdminView == view.IsAdminView
+            && _view.CharacterId == view.CharacterId && _view.WorldKey == view.WorldKey && _view.CanEdit == view.CanEdit;
+    }
+
+    private bool ShouldDeferRefresh(bool sameScope, bool changedRevision)
+    {
+        // Never silently rebase unsent answers onto someone else's changes.
+        if (sameScope) return changedRevision && (_submittedValues != null || HasUnsavedChanges());
+
+        // While the player decides whether to discard, a switch must not erase the only copy.
+        return _unsavedCloseConfirm?.IsOpened() == true && HasUnsavedChanges()
+            && (_localDraft?.Values == null || !FlushDraft());
+    }
+
     public void SetView(CharacterSheetViewMessage view)
     {
-        var sameView = _view.TargetPlayerUid == view.TargetPlayerUid && _view.IsAdminView == view.IsAdminView
-            && _view.CharacterId == view.CharacterId && _view.WorldKey == view.WorldKey && _view.CanEdit == view.CanEdit;
-        if (!sameView || _recovering)
+        var sameScope = SameEditingScope(view);
+        var changedRevision = _view.Revision != view.Revision;
+        if (!view.IsSaveResponse && !_recovering && ShouldDeferRefresh(sameScope, changedRevision))
+        {
+            // Updating just the footer preserves the caret and the submitted revision.
+            SingleComposer?.GetDynamicText("sheetChanged")?.SetNewText(Lang.Get("thebasics:charsheet-changed"));
+            return;
+        }
+
+        if (!sameScope || _recovering)
         {
             _view = view;
             _draftState = new DialogDraftState(SnapshotValues(view));
@@ -248,32 +271,10 @@ public class CharacterSheetDialog : GuiDialog
         }
         else
         {
-            // Never silently rebase unsent answers onto someone else's changes.
-            var changedRevision = _view.Revision != view.Revision;
-            if (!view.IsSaveResponse && changedRevision && (_submittedValues != null || HasUnsavedChanges()))
-            {
-                // Update only the footer so a refresh cannot move the caret or replace the submitted revision.
-                SingleComposer?.GetDynamicText("sheetChanged")?.SetNewText(Lang.Get("thebasics:charsheet-changed"));
-                return;
-            }
             var inputs = CaptureInputValues();
             if (_draftState.ApplyResponse(JsonConvert.SerializeObject(inputs), SnapshotValues(view), view.Success, view.IsSaveResponse))
                 _preservedInputs = inputs;
-            if (view.IsSaveResponse)
-            {
-                WithStorage(() => _localDraft?.Complete(view, _submittedValues));
-                _submittedValues = null;
-                if (view.Success)
-                {
-                    _keepDraftOnClose = false;
-                    _recovering = _localDraft?.Values != null && !_localDraft.CanRestore;
-                    if (_recovering)
-                    {
-                        _copyFeedback = null;
-                        CancelDiscardConfirmation();
-                    }
-                }
-            }
+            if (view.IsSaveResponse) ApplySaveResponse(view);
             _view = view;
             if (!view.IsSaveResponse && _preservedInputs == null && _submittedValues == null)
             {
@@ -284,6 +285,20 @@ public class CharacterSheetDialog : GuiDialog
         }
         try { ComposeDialog(); }
         finally { _preservedInputs = null; }
+    }
+
+    private void ApplySaveResponse(CharacterSheetViewMessage view)
+    {
+        WithStorage(() => _localDraft?.Complete(view, _submittedValues));
+        _submittedValues = null;
+        if (!view.Success) return;
+
+        _keepDraftOnClose = false;
+        _recovering = _localDraft?.Values != null && !_localDraft.CanRestore;
+        if (!_recovering) return;
+
+        _copyFeedback = null;
+        CancelDiscardConfirmation();
     }
 
     internal bool OnSaveRejected(string errorCode)
@@ -303,21 +318,27 @@ public class CharacterSheetDialog : GuiDialog
         _draftState.CancelRequest();
     }
 
-    private bool WithStorage(Action action)
+    private bool WithStorage(Action action, bool automatic = false)
     {
-        try { action(); return true; }
+        try
+        {
+            action();
+            _storageWarning = false;
+            return true;
+        }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
-            if (!_storageWarning) capi.TriggerIngameError(capi.World, "sheetdraft", Lang.Get("thebasics:charsheet-draft-error"));
+            // Only suppress repeated background retries during one continuous failure.
+            if (!automatic || !_storageWarning) capi.TriggerIngameError(capi.World, "sheetdraft", Lang.Get("thebasics:charsheet-draft-error"));
             _storageWarning = true;
             return false;
         }
     }
 
-    private bool FlushDraft()
+    private bool FlushDraft(bool automatic = false)
     {
         if (_localDraft?.Pending != true) return true;
-        if (WithStorage(_localDraft.Flush)) return true;
+        if (WithStorage(_localDraft.Flush, automatic)) return true;
         _nextDraftFlush = capi.ElapsedMilliseconds + 5000;
         return false;
     }
@@ -412,7 +433,12 @@ public class CharacterSheetDialog : GuiDialog
     {
         void Open()
         {
-            if (!FlushDraft() || _localDraft?.KeepForLater() != true) return;
+            if (!FlushDraft() || _localDraft?.KeepForLater() != true)
+            {
+                // The recovery panel can cover the normal error toast.
+                ChatUiSystem.ShowCharacterSheetMessage(Lang.Get("thebasics:charsheet-draft-error"), capi);
+                return;
+            }
             _recovering = false;
             ComposeDialog();
         }
@@ -465,12 +491,10 @@ public class CharacterSheetDialog : GuiDialog
     {
         if (_unsavedCloseConfirm?.IsOpened() == true) return true;
         var draft = _localDraft;
-        _unsavedCloseConfirm = new GuiDialogConfirm(capi, prompt, ok =>
+        ShowConfirmation(prompt, ok =>
         {
-            _unsavedCloseConfirm = null;
             if (ok && _recovering && ReferenceEquals(draft, _localDraft)) confirmed();
         });
-        _unsavedCloseConfirm.TryOpen();
         return true;
     }
 
@@ -905,7 +929,7 @@ public class CharacterSheetDialog : GuiDialog
         base.OnGuiClosed();
         _urlPrompt?.TryClose();
         _urlPrompt = null;
-        CancelDiscardConfirmation();
+        CancelDiscardConfirmation(closing: true);
         if (!_closing)
         {
             _closing = true;
@@ -1137,51 +1161,54 @@ public class CharacterSheetDialog : GuiDialog
         return _draftState.IsDirty(JsonConvert.SerializeObject(CaptureInputValues()));
     }
 
-    private void CancelDiscardConfirmation()
+    private void ShowConfirmation(string prompt, Action<bool> answer)
     {
-        var confirmation = _unsavedCloseConfirm;
-        _unsavedCloseConfirm = null;
-        _afterDiscardConfirmed = null;
-        confirmation?.TryClose();
+        GuiDialogConfirm confirmation = null;
+        confirmation = new GuiDialogConfirm(capi, prompt, ok =>
+        {
+            // A queued click from the previous sheet must never reach the new one.
+            if (!ReferenceEquals(confirmation, _unsavedCloseConfirm)) return;
+            _unsavedCloseConfirm = null;
+            answer(ok);
+        });
+        _unsavedCloseConfirm = confirmation;
+        confirmation.TryOpen();
     }
 
-    private void ConfirmCloseWithUnsavedChanges()
+    private void CancelDiscardConfirmation(bool closing = false)
     {
-        if (_unsavedCloseConfirm?.IsOpened() == true)
-        {
-            return;
-        }
+        var confirmation = _unsavedCloseConfirm;
+        var closeParent = !closing && _afterDiscardConfirmed != null && confirmation?.IsOpened() == true;
+        _unsavedCloseConfirm = null;
+        confirmation?.TryClose();
+        // Keep the request to close the character window, never consent to discard another sheet.
+        if (closeParent) ConfirmClose(discard: false);
+        else _afterDiscardConfirmed = null;
+    }
 
-        var prompt = _localDraft == null ? "thebasics:charsheet-close-no-draft" :
+    private void ConfirmClose(bool discard = true)
+    {
+        if (_unsavedCloseConfirm?.IsOpened() == true) return;
+        var prompt = !discard ? "thebasics:charsheet-close-refreshed" :
+            _localDraft == null ? "thebasics:charsheet-close-no-draft" :
             _keepDraftOnClose ? "thebasics:charsheet-draft-write-failed" :
             _localDraft.HasEarlierDrafts ? "thebasics:charsheet-close-unsaved-earlier" : "thebasics:charsheet-close-unsaved-confirm";
-        _unsavedCloseConfirm = new GuiDialogConfirm(capi, Lang.Get(prompt), ok =>
+        ShowConfirmation(Lang.Get(prompt), ok =>
         {
-            _unsavedCloseConfirm = null;
-            if (!ok)
+            var afterClose = _afterDiscardConfirmed;
+            _afterDiscardConfirmed = null;
+            if (!ok) return;
+
+            if (!discard)
             {
-                _afterDiscardConfirmed = null;
+                if (TryCloseFromParent(afterClose)) afterClose?.Invoke();
                 return;
             }
 
             // A failed last write must never delete the previous recoverable version.
             if (!_keepDraftOnClose) DiscardLocalDraft();
-            var afterClose = _afterDiscardConfirmed;
-            _afterDiscardConfirmed = null;
-            _forceClose = true;
-            try
-            {
-                if (TryClose())
-                {
-                    afterClose?.Invoke();
-                }
-            }
-            finally
-            {
-                _forceClose = false;
-            }
+            if (TryCloseWithoutPrompt()) afterClose?.Invoke();
         });
-        _unsavedCloseConfirm.TryOpen();
     }
 
     private string GetFieldInputValue(int index, CharacterSheetFieldViewMessage field)
