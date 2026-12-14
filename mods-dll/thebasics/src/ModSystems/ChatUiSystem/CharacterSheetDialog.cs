@@ -350,27 +350,45 @@ public class CharacterSheetDialog : GuiDialog
 
     private void ComposeRecovery()
     {
-        var layout = CreateDialogLayout(false, 0, 120);
+        var multiple = _localDraft.HasEarlierDrafts;
+        var layout = CreateDialogLayout(false, 0, multiple ? 160 : 120);
         var restore = _localDraft.CanRestore;
+        var text = _copyFeedback ?? Lang.Get(restore ? "thebasics:charsheet-draft-found" : "thebasics:charsheet-draft-conflict");
+        if (multiple) text = Lang.Get("thebasics:charsheet-draft-count", _localDraft.Count) + "\n" + text;
         var composer = capi.Gui.CreateCompo("thebasics-character-sheet-recovery", layout.DialogBounds)
             .AddShadedDialogBG(layout.BodyBounds).AddDialogTitleBar(GetDialogTitle(), OnTitleBarCloseClicked)
             .BeginChildElements(layout.BodyBounds)
-            .AddStaticText(_copyFeedback ?? Lang.Get(restore ? "thebasics:charsheet-draft-found" : "thebasics:charsheet-draft-conflict"),
-                CairoFont.WhiteSmallText(), ElementBounds.Fixed(0, layout.HeadshotTop, DialogWidth - 36, 115))
-            .AddSmallButton(Lang.Get("thebasics:charsheet-draft-discard"), DiscardDraft, ElementBounds.Fixed(0, layout.ButtonY, restore ? 180 : 140, 30));
+            .AddStaticText(text, CairoFont.WhiteSmallText(), ElementBounds.Fixed(0, layout.HeadshotTop, DialogWidth - 36, 120));
+
+        // Keep destructive actions on a separate row when more than one draft is present.
+        var actionY = multiple ? layout.ButtonY - 40 : layout.ButtonY;
+        var discardWidth = multiple ? 235 : restore ? 180 : 140;
+        composer.AddSmallButton(Lang.Get("thebasics:charsheet-draft-discard"), DiscardDraft,
+            ElementBounds.Fixed(0, layout.ButtonY, discardWidth, 30));
+        if (multiple)
+            composer.AddSmallButton(Lang.Get("thebasics:charsheet-draft-discard-all"), DiscardAllDrafts,
+                ElementBounds.Fixed(245, layout.ButtonY, 235, 30), EnumButtonStyle.Normal, "discardAllDrafts");
         if (!restore)
             composer.AddSmallButton(Lang.Get("thebasics:charsheet-draft-open-saved"), OpenSavedSheet,
-                ElementBounds.Fixed(150, layout.ButtonY, 180, 30));
+                ElementBounds.Fixed(multiple ? 0 : 150, actionY, multiple ? 235 : 180, 30));
+        var actionX = multiple ? (restore ? 0 : 245) : (restore ? 285 : 340);
         SingleComposer = composer.AddSmallButton(Lang.Get(restore ? "thebasics:charsheet-draft-restore" : "thebasics:charsheet-draft-copy"),
-                RecoverDraft, ElementBounds.Fixed(restore ? 285 : 340, layout.ButtonY, restore ? 195 : 140, 30))
+                RecoverDraft, ElementBounds.Fixed(actionX, actionY, 480 - actionX, 30))
             .EndChildElements().Compose(focusFirstElement: false);
     }
 
     private bool OpenSavedSheet()
     {
-        _localDraft.KeepForLater();
-        _recovering = false;
-        ComposeDialog();
+        void Open()
+        {
+            _localDraft.KeepForLater();
+            _recovering = false;
+            ComposeDialog();
+        }
+
+        if (_localDraft.Count >= SheetDraft.MaxVersions)
+            return ConfirmRecovery(Lang.Get("thebasics:charsheet-draft-limit", SheetDraft.MaxVersions), Open);
+        Open();
         return true;
     }
 
@@ -405,25 +423,36 @@ public class CharacterSheetDialog : GuiDialog
 
     private bool DiscardDraft()
     {
-        // This may be the only copy, even when Restore is still available.
+        var prompt = _localDraft.HasEarlierDrafts ? "thebasics:charsheet-draft-discard-earlier" : "thebasics:charsheet-draft-discard-confirm";
+        return ConfirmRecovery(Lang.Get(prompt), () => OpenAfterDiscard(all: false));
+    }
+
+    private bool DiscardAllDrafts() => ConfirmRecovery(
+        Lang.Get("thebasics:charsheet-draft-discard-all-confirm", _localDraft.Count), () => OpenAfterDiscard(all: true));
+
+    private bool ConfirmRecovery(string prompt, Action confirmed)
+    {
         if (_unsavedCloseConfirm?.IsOpened() == true) return true;
         var draft = _localDraft;
-        var prompt = draft.HasEarlierDrafts ? "thebasics:charsheet-draft-discard-earlier" : "thebasics:charsheet-draft-discard-confirm";
-        _unsavedCloseConfirm = new GuiDialogConfirm(capi, Lang.Get(prompt), ok =>
+        _unsavedCloseConfirm = new GuiDialogConfirm(capi, prompt, ok =>
         {
             _unsavedCloseConfirm = null;
-            if (!ok || !_recovering || !ReferenceEquals(draft, _localDraft)) return;
-            DiscardLocalDraft();
-            _recovering = false;
-            ComposeDialog();
+            if (ok && _recovering && ReferenceEquals(draft, _localDraft)) confirmed();
         });
         _unsavedCloseConfirm.TryOpen();
         return true;
     }
 
-    private void DiscardLocalDraft()
+    private void OpenAfterDiscard(bool all)
     {
-        try { _localDraft?.Discard(); }
+        DiscardLocalDraft(all);
+        _recovering = false;
+        ComposeDialog();
+    }
+
+    private void DiscardLocalDraft(bool all = false)
+    {
+        try { _localDraft?.Discard(all); }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
         {
             // A locked file must not trap the player in the editor or hide the saved sheet.

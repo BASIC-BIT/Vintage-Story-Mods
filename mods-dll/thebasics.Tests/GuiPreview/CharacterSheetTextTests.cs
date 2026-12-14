@@ -430,6 +430,57 @@ public class CharacterSheetTextTests
 
     [VisualTheory]
     [InlineData(1.0)]
+    [InlineData(1.25)]
+    public void A_full_history_requires_confirmation_before_replacement_or_discarding_all(double scale)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, scale);
+        var root = Directory.CreateTempSubdirectory();
+        SheetDraft Open(CharacterSheetViewMessage message) => new(root.FullName, "host", "alice", message);
+        var view = EditableSheet();
+        CharacterSheetDialog Dialog() => new(host.Api, view, _ => Assert.Fail("No automatic save"), draftFactory: Open);
+        try
+        {
+            foreach (var value in new[] { "first", "second", "third" })
+            {
+                view.Revision = value;
+                var draft = Open(view);
+                if (draft.Values != null) draft.KeepForLater();
+                draft.Stage([value]);
+                draft.Flush();
+            }
+            var path = Assert.Single(Directory.GetFiles(root.FullName));
+            var bytes = File.ReadAllBytes(path);
+            view.Revision = "v4";
+            using (var editor = Dialog())
+            {
+                host.RenderGuiDialog(editor, 0);
+                Assert.NotNull(editor.SingleComposer.GetButton("discardAllDrafts"));
+                Invoke(editor, "OpenSavedSheet");
+                AnswerDiscard(host, false);
+                Assert.Equal(bytes, File.ReadAllBytes(path));
+                Invoke(editor, "OpenSavedSheet");
+                AnswerDiscard(host, true);
+                Assert.Equal(bytes, File.ReadAllBytes(path));
+                Area(editor).OnFocusGained();
+                Area(editor).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'X' });
+            }
+            Assert.Equal(3, Open(view).Count);
+            Assert.Equal("X", Assert.Single(Open(view).Values));
+            using var recovery = Dialog();
+            host.RenderGuiDialog(recovery, 0);
+            Invoke(recovery, "DiscardAllDrafts");
+            AnswerDiscard(host, false);
+            Assert.Equal(3, Open(view).Count);
+            Invoke(recovery, "DiscardAllDrafts");
+            AnswerDiscard(host, true);
+            Assert.False(File.Exists(path));
+            Assert.Equal("", Area(recovery).GetText());
+        }
+        finally { root.Delete(true); }
+    }
+
+    [VisualTheory]
+    [InlineData(1.0)]
     public void Closing_settings_unregisters_dialog_and_releases_textures(double scale)
     {
         using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, scale);

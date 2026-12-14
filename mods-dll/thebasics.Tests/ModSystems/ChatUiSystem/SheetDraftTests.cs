@@ -160,6 +160,94 @@ public class SheetDraftTests : IDisposable
     }
 
     [Fact]
+    public void RepeatedConflictsRetainTheNewestThreeDraftsInOrder()
+    {
+        Persist("answer 1");
+        for (var index = 2; index <= 10; index++)
+        {
+            _view.Revision = "v" + index;
+            var draft = Open();
+            draft.KeepForLater();
+            draft.Stage(["answer " + index]);
+            draft.Flush();
+        }
+
+        foreach (var index in new[] { 10, 9, 8 })
+        {
+            var next = Open();
+            Assert.Equal("answer " + index, Assert.Single(next.Values));
+            next.Discard();
+        }
+        Assert.Null(Open().Values);
+    }
+
+    [Fact]
+    public void AFullHistorySurvivesAnAbandonedEditAndAFailedWrite()
+    {
+        Persist("oldest");
+        foreach (var value in new[] { "middle", "newest" })
+        {
+            _view.Revision = value;
+            var next = Open();
+            next.KeepForLater();
+            next.Stage([value]);
+            next.Flush();
+        }
+
+        var path = Assert.Single(Directory.GetFiles(_root));
+        var original = File.ReadAllBytes(path);
+        var editor = Open();
+        editor.KeepForLater();
+        editor.Stage(["typed"]);
+        editor.Stage(null);
+        editor.Flush();
+        Assert.Equal(original, File.ReadAllBytes(path));
+
+        editor.Stage(["retry"]);
+        File.Move(path, path + ".original");
+        Directory.CreateDirectory(path);
+        var error = Record.Exception(editor.Flush);
+        Assert.True(error is IOException or UnauthorizedAccessException);
+        Directory.Move(path, path + ".blocker");
+        File.Move(path + ".original", path);
+        Assert.Equal(original, File.ReadAllBytes(path));
+        Assert.True(editor.Pending);
+        editor.Discard();
+        Assert.Equal(original, File.ReadAllBytes(path));
+
+        editor.Stage(["fourth"]);
+        editor.Flush();
+        Assert.Equal(3, editor.Count);
+        editor.Discard();
+        Assert.Equal(2, Open().Count);
+        Assert.Equal("newest", Assert.Single(Open().Values));
+    }
+
+    [Fact]
+    public void DiscardAllOnlyClearsTheSelectedAccountAndCharacter()
+    {
+        Persist("first");
+        var other = Open(account: "other");
+        other.Stage(["other account"]);
+        other.Flush();
+        _view.CharacterId = "two";
+        Persist("other character");
+        _view.CharacterId = "one";
+        _view.Revision = "v2";
+        var editor = Open();
+        editor.KeepForLater();
+        editor.Stage(["second"]);
+        editor.Flush();
+        editor.Stage(["in progress"]);
+        editor.Discard(all: true);
+        editor.Flush();
+        Assert.Equal(0, Open().Count);
+        Assert.Equal("other account", Assert.Single(Open(account: "other").Values));
+        _view.CharacterId = "two";
+        Assert.Equal("other character", Assert.Single(Open().Values));
+    }
+
+    [Fact]
     public void DiscardAndRevertOnlyRemoveTheNewestEdit()
     {
         Persist("first");

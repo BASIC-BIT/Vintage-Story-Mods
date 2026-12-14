@@ -10,6 +10,7 @@ namespace thebasics.ModSystems.ChatUiSystem;
 
 internal sealed class SheetDraft
 {
+    internal const int MaxVersions = 3;
     private sealed record Entry(string Revision, string[] Ids, string[] Values, Entry[] Earlier = null);
     private Entry[] _earlier = [];
     private readonly string _path;
@@ -74,6 +75,7 @@ internal sealed class SheetDraft
 
     public bool Pending { get; private set; }
     public bool HasEarlierDrafts => _earlier.Length != 0;
+    public int Count => _earlier.Length + (_entry == null ? 0 : 1);
 
     // The server may have committed a save just before its reply was lost.
     // Only an authoritative sheet with all the same editable answers can settle it.
@@ -116,10 +118,11 @@ internal sealed class SheetDraft
         Flush();
     }
 
-    public void Discard()
+    public void Discard(bool all = false)
     {
         // A failed explicit discard must not write the abandoned edit back on close.
         _entry = null;
+        if (all) _earlier = [];
         Pending = false;
         Persist();
     }
@@ -143,6 +146,9 @@ internal sealed class SheetDraft
 
         // When the active edit is saved or discarded, offer the previous one next time.
         var earlier = _entry == null ? _earlier[1..] : _earlier;
+        // Opening the sheet or canceling an edit must not evict a version.
+        // Only a successful write of a new edit can replace the oldest one.
+        if (Pending && _entry != null && earlier.Length >= MaxVersions) earlier = earlier[..(MaxVersions - 1)];
         if (earlier.Length != 0) next = next with { Earlier = earlier };
         Directory.CreateDirectory(Path.GetDirectoryName(_path));
         var temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -150,6 +156,7 @@ internal sealed class SheetDraft
         {
             File.WriteAllText(temp, JsonSerializer.Serialize(next));
             File.Move(temp, _path, overwrite: true);
+            if (_entry != null) _earlier = earlier;
         }
         finally { File.Delete(temp); }
     }
