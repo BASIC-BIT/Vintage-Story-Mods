@@ -84,9 +84,12 @@ internal sealed partial class ServerModsDialog
         }
         var showSteps = !trial.IsPlan && presentation.Details.Length == 0
             && contentEnd - top >= 260 && width >= 600 && (main is "arm" or "accept" || actions.Contains("cancel"));
+        var icon = main == "arm" ? Icon.Download
+            : actions.Contains("cancel") || trialState == nameof(TrialPhase.RollbackAwaitingRestart) ? Icon.Restart
+            : main == "accept" || completed ? Icon.Check : Icon.Caution;
         AddPresentation(composer, presentation, 0, top, width, showSteps ? contentEnd - 126 : contentEnd,
             trial.Actions.Contains("accept") || completed && (trialState != nameof(TrialPhase.Accepted) || actions.Length > 0)
-                ? Positive : Accent);
+                ? Positive : Accent, icon);
         if (showSteps) AddTrialChecklist(composer, width, contentEnd - 112, main);
         if (recoveryHeight > 0)
         {
@@ -120,17 +123,17 @@ internal sealed partial class ServerModsDialog
         var (heading, first, second, third) = main switch
         {
             "arm" => ("What happens next",
-                "1    Once you confirm, the verified ZIP goes into Mods immediately.",
-                "2    Restart the server from your host when you’re ready.",
-                "3    Rejoin and open Server Mods to keep the change or roll back."),
+                "Once you confirm, the verified ZIP goes into Mods immediately.",
+                "Restart the server from your host when you’re ready.",
+                "Rejoin and open Server Mods to keep the change or roll back."),
             "accept" => ("Before you decide",
-                "1    Check that the updated features work as expected.",
-                "2    Check the server log for new errors.",
-                "3    Rollback restores mod files. Saved world data needs a separate backup."),
+                "Check that the updated features work as expected.",
+                "Check the server log for new errors.",
+                "Rollback restores mod files. Saved world data needs a separate backup."),
             _ => ("Before and after restart",
-                "1    You can undo these changes until the server restarts.",
-                "2    If startup fails, stop the server and use the saved recovery steps.",
-                "3    After startup, rejoin and check that the mod works.")
+                "You can undo these changes until the server restarts.",
+                "If startup fails, stop the server and use the saved recovery steps.",
+                "After startup, rejoin and check that the mod works.")
         };
         AddSteps(composer, heading, first, second, third, 0, y, width);
     }

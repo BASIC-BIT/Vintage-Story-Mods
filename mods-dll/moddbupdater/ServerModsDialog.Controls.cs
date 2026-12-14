@@ -13,7 +13,7 @@ internal sealed partial class ServerModsDialog
     private static readonly double[] White = [1, .96, .89, 1];
 
     private enum Style { Secondary, Primary, Caution, Tab, SelectedTab, Row, SelectedRow }
-    private readonly record struct Row(string Id, string Label, string Status = "", double[]? Color = null);
+    private readonly record struct Row(string Id, string Label, string Status = "", double[]? Color = null, Icon Symbol = Icon.None);
 
     private static CairoFont Body(double[]? color = null) =>
         CairoFont.WhiteSmallText().WithFontSize(15).WithColor(color ?? White);
@@ -25,11 +25,12 @@ internal sealed partial class ServerModsDialog
     // One texture per control, including both baselines of a row. Stock text buttons center
     // the first baseline of multiline text and clip the status line at some GUI scales.
     private sealed class Choice(ICoreClientAPI client, ElementBounds bounds, string label, string subtitle,
-        Style style, double[]? color, ActionConsumable click) : GuiElementControl(client, bounds)
+        Style style, double[]? color, ActionConsumable click, Icon icon = Icon.None) : GuiElementControl(client, bounds)
     {
         private LoadedTexture texture = new(client);
         private bool pressed;
         private bool hovered;
+        public GuiElementHoverText? Hint { get; set; }
 
         public override bool Focusable => Enabled;
         public bool Activate() => Enabled && click();
@@ -73,18 +74,33 @@ internal sealed partial class ServerModsDialog
                 ctx.Fill();
             }
 
-            var draw = new TextDrawUtil();
-            void Line(string value, CairoFont font, double centerY)
-            {
-                var fitted = FitLabel(font, value, Bounds.fixedWidth - (list ? 20 : 10));
-                font.SetupContext(ctx);
-                var x = list ? scaled(10) : (w - ctx.TextExtents(fitted).XAdvance) * .5;
-                draw.DrawTextLine(ctx, font, fitted, x, centerY - ctx.FontExtents.Height * .5);
-            }
             var title = selected ? Accent : style == Style.Caution ? Warning : style == Style.Tab ? Muted : White;
             var font = Body(title);
             if (primary || selected && !list) font.WithWeight(FontWeight.Bold);
-            Line(label, font, subtitle.Length > 0 ? h * .31 : h * .5);
+            if (icon == Icon.Help)
+            {
+                DrawIcon(ctx, icon, w * .5, h * .5, scaled(21), Accent);
+                generateTexture(canvas, ref texture);
+                return;
+            }
+
+            var draw = new TextDrawUtil();
+            var available = Bounds.fixedWidth - (list ? 20 : 10);
+            // Never shorten an action or a mod name just to fit an icon.
+            const int iconWidth = 23;
+            var space = icon != Icon.None && font.GetTextExtents(label).XAdvance <= scaled(available - iconWidth)
+                && (subtitle.Length == 0 || Detail().GetTextExtents(subtitle).XAdvance <= scaled(available - iconWidth))
+                ? iconWidth : 0;
+            void Line(string value, CairoFont face, double centerY, bool showIcon = false)
+            {
+                var fitted = FitLabel(face, value, available - space);
+                face.SetupContext(ctx);
+                var x = list ? scaled(10) : (w - ctx.TextExtents(fitted).XAdvance - scaled(space)) * .5;
+                if (showIcon)
+                    DrawIcon(ctx, icon, x + scaled(8), h * .5, scaled(17), color ?? (primary ? White : Accent));
+                draw.DrawTextLine(ctx, face, fitted, x + scaled(space), centerY - ctx.FontExtents.Height * .5);
+            }
+            Line(label, font, subtitle.Length > 0 ? h * .31 : h * .5, showIcon: space > 0);
             if (subtitle.Length > 0) Line(subtitle, Detail(color), h * .73);
             generateTexture(canvas, ref texture);
         }
@@ -92,6 +108,7 @@ internal sealed partial class ServerModsDialog
         public override void RenderInteractiveElements(float deltaTime)
         {
             api.Render.Render2DTexturePremultipliedAlpha(texture.TextureId, Bounds);
+            Hint?.SetVisible(Enabled && (hovered || HasFocus));
             var glow = !Enabled ? 0x65000000 : pressed ? 0x40000000 : hovered ? 0x20ffffff : 0;
             if (glow != 0) api.Render.RenderRectangle((float)Bounds.renderX, (float)Bounds.renderY, 51,
                 (float)Bounds.OuterWidth, (float)Bounds.OuterHeight, glow);
@@ -141,13 +158,14 @@ internal sealed partial class ServerModsDialog
         }
     }
 
-    private void Button(GuiComposer composer, string text, ActionConsumable onClick,
-        double x, double y, double width, string key, Style style = Style.Secondary, bool enabled = true)
+    private Choice Button(GuiComposer composer, string text, ActionConsumable onClick,
+        double x, double y, double width, string key, Style style = Style.Secondary, bool enabled = true, Icon icon = Icon.None)
     {
         var button = new Choice(capi, ElementBounds.Fixed(x, y, width, 31), text, "", style, null,
-            () => !Busy && onClick())
+            () => !Busy && onClick(), icon)
         { Enabled = !Busy && enabled };
         composer.AddInteractiveElement(button, key);
+        return button;
     }
 
     private static string FitLabel(CairoFont font, string label, double width)
@@ -216,7 +234,7 @@ internal sealed partial class ServerModsDialog
         {
             var button = new Choice(capi, ElementBounds.Fixed(0, y, rowWidth, rowHeight - 3),
                 entry.Label, entry.Status, entry.Id == selected ? Style.SelectedRow : Style.Row,
-                entry.Color, () => !Busy && select(entry.Id))
+                entry.Color, () => !Busy && select(entry.Id), entry.Symbol)
             { Enabled = !Busy };
             composer.AddInteractiveElement(button, keyPrefix + entry.Id);
             y += rowHeight;

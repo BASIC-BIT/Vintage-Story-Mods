@@ -233,9 +233,7 @@ internal sealed partial class ServerModsDialog
         }
         var meta = string.Join("  ·  ", new[] { item.Author, OperatorView.Side(item.Side), item.Id }
             .Where(value => !string.IsNullOrWhiteSpace(value)));
-        top = AddText(composer, item.Name, Title(), x, top, width, bottom - top >= 245 ? 81 : 57) + 1;
-        Caption(composer, meta, Detail(), x, top, width);
-        top += 28;
+        top = AddModHeader(composer, item.Name, meta, x, top, width, bottom - top - 31);
         var clientOnly = item.Side.Equals("client", StringComparison.OrdinalIgnoreCase);
         var summary = clientOnly ? "Client-only mods can’t run on this server.\n\n" + item.Summary : item.Summary;
         if (item.Tags.Length > 0) summary += "\n\n" + string.Join(", ", item.Tags);

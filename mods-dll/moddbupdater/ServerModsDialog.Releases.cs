@@ -134,7 +134,7 @@ internal sealed partial class ServerModsDialog
             if (showSingle)
             {
                 Button(composer, "Download and verify", () => older ? ConfirmDowngrade(target) : PrepareSingle(single!),
-                    x + width - primaryWidth, y, primaryWidth, older ? "download-older" : single!, Style.Primary);
+                    x + width - primaryWidth, y, primaryWidth, older ? "download-older" : single!, Style.Primary, icon: Icon.Download);
             }
             if (selected)
             {
@@ -157,7 +157,7 @@ internal sealed partial class ServerModsDialog
             bottom = y - 12;
         }
         AddPresentation(composer, p, x, top, width, bottom, target is { Kind: "downgrade" } ? Warning
-            : target is not null ? Positive : Accent);
+            : target is not null ? Positive : Accent, ChangeIcon(target?.Kind));
     }
 
     private bool ConfirmDowngrade(ChangeTarget target)

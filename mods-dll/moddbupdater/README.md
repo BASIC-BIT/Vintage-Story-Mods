@@ -6,7 +6,7 @@ Manage mods on a dedicated Vintage Story server from the pause menu. This previe
 
 Install the preview ZIP on the server and on each operator’s client. Ordinary players can join without the preview. The server checks the existing `controlserver` privilege for access and again before changing files.
 
-Join the server and choose **Server Mods** from the pause menu or press **Ctrl+Shift+U**. You can rebind the shortcut in Controls. **How it works** opens a short guide, and Back returns you to what you were doing. If you have a pending update when you rejoin, **Server Mods** opens on **Update status**. Smaller windows shorten the tab to **Status**.
+Join the server and choose **Server Mods** from the pause menu or press **Ctrl+Shift+U**. You can rebind the shortcut in Controls. Choose **?** at the top right for a short guide. **Back** returns you to what you were doing. If you have a pending update when you rejoin, **Server Mods** opens on **Update status**. Smaller windows shorten the tab to **Status**.
 
 ## Update a mod
 

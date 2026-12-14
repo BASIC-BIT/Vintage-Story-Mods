@@ -226,7 +226,9 @@ internal sealed partial class ServerModsDialog
                     status += "  ·  " + OperatorView.RowStatus(entry);
                 return new Row(entry.Id, OperatorView.Name(entry), status,
                     OperatorView.NeedsAttention(entry) ? Warning : selectedVersion is not null ? Accent
-                    : OperatorView.HasUpdate(entry) ? Positive : Muted);
+                    : OperatorView.HasUpdate(entry) ? Positive : Muted,
+                    OperatorView.NeedsAttention(entry) ? Icon.Caution : selectedVersion is not null ? Icon.Check
+                    : OperatorView.HasUpdate(entry) ? Icon.Up : Icon.None);
             }).ToArray(), installedId, SelectInstalled, installedScroll, offset => installedScroll = offset,
                 "installed-", 0, top, listWidth, bottom - top);
             if (compact) return;
@@ -254,10 +256,8 @@ internal sealed partial class ServerModsDialog
         var uncheckedMod = OperatorView.Unchecked(item);
         var actionTop = bottom - 31;
         var room = actionTop - top;
-        top = AddText(composer, OperatorView.Name(item), Title(), x, top, width, room < 165 ? 33 : 59);
         var version = item.Version.Length > 0 ? $"Installed {item.Version}  ·  {item.Id}" : item.Id;
-        Caption(composer, version, Detail(), x, top, width);
-        top += 29;
+        top = AddModHeader(composer, OperatorView.Name(item), version, x, top, width, room);
         var checkedAt = DateTimeOffset.TryParseExact(item.CheckedAt, "O", CultureInfo.InvariantCulture,
             DateTimeStyles.None, out var stamp) ? $"  ·  {stamp.ToLocalTime():g}" : "";
         var status = uncheckedMod ? "Ready to check" : OperatorView.RowStatus(item);
@@ -267,8 +267,8 @@ internal sealed partial class ServerModsDialog
             Body(available ? Positive : OperatorView.NeedsAttention(item) ? Warning : Accent), x, top, width);
         top += 23;
         var explanation = uncheckedMod
-            ? compactDetail ? "Check this mod compares your version with stable releases on ModDB. It won’t change any files."
-                : "Check for stable releases on ModDB. This won’t download or change any files."
+            ? compactDetail ? "“Check this mod” looks for a stable update on ModDB without changing any files."
+                : "“Check all” looks for stable updates on ModDB. It won’t download or change any files."
             : item.Stale ? "The last check failed. Check this mod again before choosing a version."
             : item.CheckDetail;
         var canReview = item.Status != "Pinned" && (item.Status != "Blocked" || item.CheckedAt.Length > 0);
@@ -277,8 +277,8 @@ internal sealed partial class ServerModsDialog
             top = AddText(composer, explanation, Body(), x, top, width, Math.Min(80, end - top)) + 13;
         if (end - top >= 115 && uncheckedMod && !HasTrial && draft.Count == 0 && canReview)
         {
-            AddSteps(composer, "How updates work", "1    Choose a version and verify the download.",
-                "2    Confirm what to load on restart.", "3    Restart through your host and rejoin.", x, top, width);
+            AddSteps(composer, "How updates work", "Choose a version and verify the download.",
+                "Confirm what to load on restart.", "Restart through your host and rejoin.", x, top, width);
         }
         else if (end - top >= 45 && draft.TryGetValue(item.Id, out var change))
         {

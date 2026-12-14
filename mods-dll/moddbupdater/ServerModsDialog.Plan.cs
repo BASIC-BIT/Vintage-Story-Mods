@@ -69,7 +69,7 @@ internal sealed partial class ServerModsDialog
         }
         var rows = draft.Values.Select(item => new Row(item.ModId, item.Label,
             $"{char.ToUpperInvariant(item.Kind.FirstOrDefault())}{(item.Kind.Length > 1 ? item.Kind[1..] : "")}  ·  ModDB {item.ReleaseId}",
-            item.Kind == "downgrade" ? Warning : Positive)).ToArray();
+            item.Kind == "downgrade" ? Warning : Positive, ChangeIcon(item.Kind))).ToArray();
         var actionsY = bottom - 31;
         var listHeight = actionsY - top - 12;
         if (draftFailure is not null) listHeight = Math.Min(Math.Max(49, listHeight * .46), rows.Length * 50 + 12);
@@ -82,13 +82,14 @@ internal sealed partial class ServerModsDialog
         }, draftScroll, offset => draftScroll = offset, "plan-", 0, top, width, listHeight);
         top += listHeight + 7;
         if (draftFailure is not null)
-            AddPresentation(composer, draftFailure, 0, top, width, actionsY - 6, Warning);
+            AddPresentation(composer, draftFailure, 0, top, width, actionsY - 6, Warning, Icon.Caution);
 
         var actionWidth = Math.Min(214, width * .57);
         Button(composer, "Deselect", () => Deselect(draftSelection), 0, actionsY, Math.Min(155, width - actionWidth - 7),
             "remove-plan");
         Button(composer, HasTrial ? "View status" : "Download and verify",
-            () => HasTrial ? OpenTrial() : PreparePlan(), width - actionWidth, actionsY, actionWidth, "prepare-plan", Style.Primary);
+            () => HasTrial ? OpenTrial() : PreparePlan(), width - actionWidth, actionsY, actionWidth, "prepare-plan", Style.Primary,
+            icon: HasTrial ? Icon.None : Icon.Download);
     }
 
     private bool Deselect(string id)

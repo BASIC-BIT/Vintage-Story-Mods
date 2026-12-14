@@ -188,6 +188,9 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
         }, "moddbupdater-compose");
     }
 
+    private (int Width, int Height, double Scale) Viewport =>
+        (capi.Render.FrameWidth, capi.Render.FrameHeight, GuiElement.scaled(1d));
+
     private void Compose()
     {
         redrawPending = false;
@@ -201,9 +204,9 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
         SingleComposer?.Dispose();
         listRows = null;
         rowKeys = releaseKeys = [];
-        var scale = GuiElement.scaled(1d);
-        var width = Math.Clamp(capi.Render.FrameWidth / scale - 62, 320, 790);
-        var height = Math.Clamp(capi.Render.FrameHeight / scale - 64, 332, 540);
+        var viewport = Viewport;
+        var width = Math.Clamp(viewport.Width / viewport.Scale - 62, 320, 790);
+        var height = Math.Clamp(viewport.Height / viewport.Scale - 64, 332, 540);
         var body = ElementBounds.Fixed(0, 0, width, height).WithFixedPadding(GuiStyle.ElementToDialogPadding);
         var composer = capi.Gui.CreateCompo("moddbupdater-dialog", ElementStdBounds.AutosizedMainDialog)
             .AddShadedDialogBG(body, alpha: .93f).AddDialogTitleBar("Server Mods", () => TryClose())
@@ -255,6 +258,13 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
 
         if (!Loading && pending is not ("install" or "download" or "plan")) AddFooter(composer, width, height);
         SingleComposer = composer.EndChildElements().Compose(focusFirstElement: false);
+        // The game scales the existing controls on resize. Reflow the panels and the cached help hint too.
+        composer.OnComposed += () =>
+        {
+            if (Viewport == viewport) return;
+            if (composer.GetElement("guide")?.HasFocus == true) focusAfterCompose ??= "guide";
+            Redraw();
+        };
         foreach (var restore in afterCompose) restore();
         if (!Busy && focusAfterCompose is { } key && composer.GetElement(key) is { Focusable: true } target)
         {
@@ -272,8 +282,8 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
         var mini = width < 405;
         var tiny = width < 355;
         var gap = narrow ? 3 : 6;
-        var guideWidth = mini ? 47 : narrow ? 56 : 116;
-        var tabs = Math.Min(554, width - guideWidth - 4 * gap);
+        const int guideWidth = 31;
+        var tabs = Math.Min(588, width - guideWidth - 4 * gap);
         // Reserve room for the two-digit selection count and pending indicator so tabs never jump.
         var installedWidth = mini ? 53 : 79;
         var browseWidth = narrow ? 67 : 123;
@@ -281,19 +291,26 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
         var statusWidth = width < 610 ? tiny ? 59 : 70 : 126;
         var extra = (tabs - installedWidth - browseWidth - changesWidth - statusWidth) / 4;
         var x = 0d;
-        void Tab(Section target, string title, double size)
+        void Tab(Section target, string title, double size, Icon icon)
         {
             Button(composer, title, () => SwitchSection(target), x, 26, size + extra,
-                "section-" + target, section == target && !guide ? Style.SelectedTab : Style.Tab);
+                "section-" + target, section == target && !guide ? Style.SelectedTab : Style.Tab,
+                icon: width >= 665 ? icon : Icon.None);
             x += size + extra + gap;
         }
-        Tab(Section.Installed, mini ? "Mods" : "Installed", installedWidth);
-        Tab(Section.Browse, narrow ? "Browse" : "Browse ModDB", browseWidth);
-        Tab(Section.Plan, tiny || draft.Count == 0 ? "Changes" : $"Changes ({draft.Count})", changesWidth);
+        Tab(Section.Installed, mini ? "Mods" : "Installed", installedWidth, Icon.Package);
+        Tab(Section.Browse, narrow ? "Browse" : "Browse ModDB", browseWidth, Icon.Search);
+        Tab(Section.Plan, tiny || draft.Count == 0 ? "Changes" : $"Changes ({draft.Count})", changesWidth, Icon.Changes);
         var status = width < 610 ? "Status" : "Update status";
-        Tab(Section.Trial, HasTrial && !tiny ? status + " •" : status, statusWidth);
-        Button(composer, narrow ? "Help" : "How it works",
-            ToggleGuide, width - guideWidth, 26, guideWidth, "guide", guide ? Style.SelectedTab : Style.Secondary);
+        Tab(Section.Trial, HasTrial && !tiny ? status + " •" : status, statusWidth, Icon.Clock);
+        var help = Button(composer, "?", ToggleGuide, width - guideWidth, 26, guideWidth, "guide",
+            guide ? Style.SelectedTab : Style.Tab, icon: Icon.Help);
+        var hint = new GuiElementHoverText(capi, "How updates work", Detail(White), 130,
+            ElementBounds.Fixed(width - 177, width - x >= 177 ? 27 : -8, 130, 26));
+        hint.SetAutoDisplay(false);
+        hint.SetFollowMouse(false);
+        help.Hint = hint;
+        composer.AddInteractiveElement(hint, "guide-hint");
     }
 
     private void AddFooter(GuiComposer composer, double width, double height)
