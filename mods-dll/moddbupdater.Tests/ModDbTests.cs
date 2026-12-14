@@ -13,13 +13,14 @@ public sealed class ModDbTests
     public async Task ReleaseListSkipsMalformedRowsAndKeepsExactStableRelease()
     {
         const string json = """
-            {"mod":{"releases":[null,{"modidstr":"probe","modversion":"3.0.0","releaseid":101,"fileid":201,"tags":null},
+            {"mod":{"name":"  Readable Mod Name  ","releases":[null,{"modidstr":"probe","modversion":"3.0.0","releaseid":101,"fileid":201,"tags":null},
             {"modidstr":"probe","modversion":"4.0.0","releaseid":"bad","fileid":202,"tags":["1.22.7"]},
             {"modidstr":"probe","modversion":"3.0.0-rc.1","releaseid":102,"fileid":203,"tags":["1.22.7"]},
             {"modidstr":"probe","modversion":"2.0.0","releaseid":100,"fileid":200,"filename":"probe.zip","tags":["1.22.7",null],"changelog":7}]}}
             """;
         using var client = new ModDb(new Handler(_ => Json(json)));
         var releases = await client.Releases("probe", "1.0.0", "1.22.7", TestContext.Current.CancellationToken);
+        Assert.Equal("Readable Mod Name", releases.Name);
         Assert.Equal(100, Assert.Single(releases.Exact).Id);
     }
 
@@ -193,6 +194,28 @@ public sealed class ModDbTests
         Assert.False(result.Truncated);
         Assert.Equal("?limit=241&orderby=follows&orderdirection=desc&text=probe%20%26%20more&gameversion=-281569466515455&tagids%5B%5D=42",
             handler.Requests[^1].Query);
+    }
+
+    [Fact]
+    public async Task ExactDependencyIdAndNameComeFirstAcrossPagesWithoutReorderingOtherMatches()
+    {
+        var rows = Enumerable.Range(1, 14).Select(i => new
+        {
+            modid = i, assetid = 100 + i,
+            name = i == 13 ? "Sample" : $"Related result {i}",
+            modidstrs = new[] { i == 14 ? "sample" : $"related{i}" }
+        });
+        using var handler = new Handler(_ => Json(JsonSerializer.Serialize(new { statuscode = "200", mods = rows })));
+        using var client = new ModDb(handler);
+        var cancel = TestContext.Current.CancellationToken;
+        var first = await client.Search("  SAMPLE  ", null, [], CatalogSort.RecentlyUpdated, 0, cancel);
+        var second = await client.Search("sample", null, [], CatalogSort.RecentlyUpdated, 1, cancel);
+        var downloads = await client.Search("sample", null, [], CatalogSort.Downloads, 0, cancel);
+
+        Assert.Equal(["sample", "related13", "related1"], first.Mods.Take(3).Select(mod => mod.Id));
+        Assert.Equal(["related11", "related12"], second.Mods.Select(mod => mod.Id));
+        Assert.Equal(14, first.Mods.Concat(second.Mods).Select(mod => mod.Id).Distinct().Count());
+        Assert.Equal("related1", downloads.Mods[0].Id);
     }
 
     [Fact]

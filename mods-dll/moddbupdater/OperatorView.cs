@@ -54,10 +54,10 @@ internal static class OperatorView
     {
         nameof(TrialPhase.Verified) => "The next restart still uses the current files.",
         nameof(TrialPhase.Armed) when actions.Contains("cancel") => "Restart from your host, then rejoin.",
-        nameof(TrialPhase.Armed) when actions.Contains("accept") => "Try the changes in game before keeping them.",
+        nameof(TrialPhase.Armed) when actions.Contains("accept") => "Check that the mods work before keeping these changes.",
         nameof(TrialPhase.RollbackAwaitingRestart) when actions.Length == 0 => "Restart from your host to finish rollback.",
-        nameof(TrialPhase.Accepted) when actions.Contains("rollback") => "Rollback is available until the next trial.",
-        _ when Finished(phase) => "No trial in progress.",
+        nameof(TrialPhase.Accepted) when actions.Contains("rollback") => "You can roll back until you verify another download.",
+        _ when Finished(phase) => "No pending changes.",
         _ when phase.Length == 0 => "",
         _ => "Check the server files and startup logs."
     };
@@ -74,6 +74,11 @@ internal static class OperatorView
         HasUpdate(item) && item.AvailableReleaseId > 0 ? $"Review {item.AvailableVersion}"
         : item.Stale || item.Status == "Check failed" ? "Retry check" : "Check this mod";
 
+    internal static string SelectedVersion(ChangeTarget target) =>
+        target.Version.Length > 0 ? $"Selected {target.Version}" : "Selected";
+
+    internal static string SelectionCount(int count) => count == 1 ? "1 mod selected" : $"{count} mods selected";
+
     internal static bool Compatible(ModVersionEntry release) =>
         release.Status is "Compatible update" or "Compatible install" or "Compatible downgrade";
 
@@ -88,7 +93,7 @@ internal static class OperatorView
             or "rollback" or "resume" or "close-recovery";
 
     internal static string FailureMessage(string action, string reason) => ChangesFiles(action)
-        ? $"{reason}\nRefresh Trial before trying again." : reason;
+        ? $"{reason}\nRefresh update status before you retry." : reason;
 
     internal static string RestoreNotice(bool isPlan, bool beforeRestart)
     {
@@ -96,7 +101,7 @@ internal static class OperatorView
             ? "The entire Mods folder will move aside now, including later additions and edits. The previous folder will take its place."
             : "The previous files will be put back in place now.";
         return change + (beforeRestart ? " No restart is needed."
-            : " Restart through your host to finish. Restore a world backup separately if the trial changed saved data.");
+            : " Restart through your host to finish. Restore a world backup separately if the mods changed saved data.");
     }
 
     internal static string TrialSelection(UpdateResponse trial, string action)

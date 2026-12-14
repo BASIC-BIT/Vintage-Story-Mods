@@ -37,6 +37,7 @@ public sealed class UpdatePlannerTests
             [Candidate("library", "2.0.0"), Candidate("alpha", "1.0.0", ("library", "3.0.0"))]);
 
         Assert.False(result.Accepted);
+        Assert.All(result.Issues, issue => Assert.Contains("You selected library 2.0.0", issue.Message));
         Assert.Collection(result.Issues,
             issue => AssertRequirement(issue, UpdatePlanIssueKind.IncompatibleDependency, "alpha", "library", "3.0.0"),
             issue => AssertRequirement(issue, UpdatePlanIssueKind.IncompatibleDependency, "gamma", "library", "4.0.0"));
@@ -51,6 +52,7 @@ public sealed class UpdatePlannerTests
         var repaired = UpdatePlanner.Validate(Server(), [alpha, Candidate("library", "2.0.0")]);
 
         AssertRequirement(Assert.Single(blocked.Issues), UpdatePlanIssueKind.MissingDependency, "alpha", "library", "2.0.0");
+        Assert.Contains("Select a compatible version of library", blocked.Issues[0].Message);
         Assert.True(repaired.Accepted);
     }
 

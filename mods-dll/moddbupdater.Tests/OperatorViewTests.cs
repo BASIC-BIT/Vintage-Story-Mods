@@ -25,6 +25,61 @@ public sealed class OperatorViewTests
         Assert.Contains("blocked", OperatorView.EmptyUpdates(rows[1..4]));
     }
 
+    [Fact]
+    public void SelectedVersionNamesTheExactChoiceEvenForADowngrade()
+    {
+        var choice = new ChangeTarget { Version = "5.9.1", Kind = "downgrade" };
+        Assert.Equal("Selected 5.9.1", OperatorView.SelectedVersion(choice));
+        Assert.Equal("Selected", OperatorView.SelectedVersion(new ChangeTarget()));
+        Assert.Equal("1 mod selected", OperatorView.SelectionCount(1));
+        Assert.Equal("12 mods selected", OperatorView.SelectionCount(12));
+    }
+
+    [Theory]
+    [InlineData("download")]
+    [InlineData("plan")]
+    public void GroupedConsoleDownloadsKeepExactVersionsAndRequireExplicitDowngrades(string command)
+    {
+        var request = UpdaterSystem.ConsoleRequest(command, "alpha@32,-beta@12", "");
+        Assert.NotNull(request);
+        Assert.Equal("plan", request.Action);
+        Assert.Collection(request.Targets,
+            first => Assert.Equal(("alpha", 32, ""), (first.ModId, first.ReleaseId, first.Kind)),
+            second => Assert.Equal(("beta", 12, "downgrade"), (second.ModId, second.ReleaseId, second.Kind)));
+        Assert.Null(UpdaterSystem.ConsoleRequest(command, "alpha@32,alpha@16", ""));
+        Assert.Null(UpdaterSystem.ConsoleRequest(command, "alpha@32,beta@0", ""));
+        Assert.Null(UpdaterSystem.ConsoleRequest(command, "alpha@32,beta", ""));
+    }
+
+    [Theory]
+    [InlineData("load-on-restart", "arm")]
+    [InlineData("undo", "cancel")]
+    [InlineData("keep", "accept")]
+    [InlineData("discard", "discard")]
+    [InlineData("rollback", "rollback")]
+    public void ConsoleShowsOperatorActionsAndKeepsExistingCommandNames(string label, string action)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        Assert.Equal(label, UpdaterSystem.ConsoleAction(action));
+        foreach (var command in new[] { label, action })
+        {
+            var request = UpdaterSystem.ConsoleRequest(command, id, "");
+            Assert.NotNull(request);
+            Assert.Equal((action, id), (request.Action, request.TrialId));
+            Assert.Null(UpdaterSystem.ConsoleRequest(command, "invalid", ""));
+        }
+    }
+
+    [Fact]
+    public void SingleConsoleDownloadAndGroupedSyntaxStayDistinct()
+    {
+        var request = UpdaterSystem.ConsoleRequest("download", "alpha", "32");
+        Assert.NotNull(request);
+        Assert.Equal(("download", "alpha", 32), (request.Action, request.ModId, request.ReleaseId));
+        Assert.Empty(request.Targets);
+        Assert.Null(UpdaterSystem.ConsoleRequest("download", "alpha@32", "16"));
+    }
+
     [Theory]
     [InlineData("Compatible update", true)]
     [InlineData("Compatible install", true)]
@@ -49,7 +104,7 @@ public sealed class OperatorViewTests
     [InlineData("Unknown", true)]
     public void OnlyPendingWorkShouldInterruptAVisit(string phase, bool pending)
     {
-        Assert.Equal(pending, OperatorView.NeedsTrial(phase, "Previous trial summary"));
+        Assert.Equal(pending, OperatorView.NeedsTrial(phase, "Previous status"));
         Assert.False(OperatorView.NeedsTrial("", ""));
     }
 
@@ -116,7 +171,7 @@ public sealed class OperatorViewTests
         const string issue = "Connection interrupted.";
         foreach (var action in new[] { "browse", "details", "versions", "review", "installed", "check", "checkall" })
             Assert.Equal(issue, OperatorView.FailureMessage(action, issue));
-        Assert.Contains("Refresh Trial", OperatorView.FailureMessage("arm", issue));
+        Assert.Contains("Refresh update status", OperatorView.FailureMessage("arm", issue));
     }
 
     [Fact]

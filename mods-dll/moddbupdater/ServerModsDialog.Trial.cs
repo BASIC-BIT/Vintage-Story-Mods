@@ -6,7 +6,7 @@ internal sealed partial class ServerModsDialog
 {
     private static readonly IReadOnlyDictionary<string, string> TrialLabels = new Dictionary<string, string>
     {
-        ["arm"] = "Load on next restart", ["recheck"] = "Verify again", ["cancel"] = "Withdraw trial",
+        ["arm"] = "Load on next restart", ["recheck"] = "Verify again", ["cancel"] = "Undo changes",
         ["discard"] = "Discard", ["accept"] = "Keep changes", ["rollback"] = "Roll back",
         ["resume"] = "Resume recovery", ["close-recovery"] = "Close recovery"
     };
@@ -18,13 +18,13 @@ internal sealed partial class ServerModsDialog
             if (Busy) return;
             if (trial is null)
             {
-                AddEmpty(composer, "Check trial status", "Refresh to see what the server will load on restart.",
+                AddEmpty(composer, "Check update status", "Refresh to see what the server will load on restart.",
                     "Refresh", OpenTrial, top, width, bottom);
                 return;
             }
-            AddEmpty(composer, "No trial in progress",
-                "A verified download appears here. You’ll see which files will load on restart and how to restore them if the server can’t start.",
-                draft.Count > 0 ? "Review plan" : "Find a release",
+            AddEmpty(composer, "No pending changes",
+                "After you download a mod, you’ll see what will load on restart and how to restore your files if the server can’t start.",
+                draft.Count > 0 ? "Review changes" : "Find a release",
                 () => SwitchSection(draft.Count > 0 ? Section.Plan : installed.Length > 0 ? Section.Installed : Section.Browse),
                 top, width, bottom);
             Button(composer, "Refresh", OpenTrial, width - 92, top, 92, "refresh-trial");
@@ -35,7 +35,7 @@ internal sealed partial class ServerModsDialog
             recovery = trial.Presentation.Details;
         if (recoveryOpen && recovery.Length > 0)
         {
-            Button(composer, "Back to trial", ToggleRecovery, 0, top, 130, "close-recovery-guide");
+            Button(composer, "Back to status", ToggleRecovery, 0, top, 130, "close-recovery-guide");
             Button(composer, "Copy steps", () => CopyRecovery(recovery), width - 133, top, 133, "copy-recovery", Style.Primary);
             top += 48;
             Caption(composer, "If the server won’t start", Title(), 0, top, width);
@@ -46,15 +46,15 @@ internal sealed partial class ServerModsDialog
 
         var completed = OperatorView.Finished(trialState) || trialState == nameof(TrialPhase.Accepted);
         var narrow = width < 510;
-        var label = completed ? "Last trial" : trial.Actions.Contains("arm") ? "1 of 3   ·   Verify"
+        var label = completed ? "Last change" : trial.Actions.Contains("arm") ? "1 of 3   ·   Before restart"
             : trial.Actions.Contains("cancel") ? "2 of 3   ·   Restart"
-            : trial.Actions.Contains("accept") ? "3 of 3   ·   Test in game" : "Server status";
+            : trial.Actions.Contains("accept") ? "3 of 3   ·   Check mods" : "Server files";
         Caption(composer, label, Detail(), 0, top + 7, width - (bottom - top < 190 && recovery.Length > 0 ? 202 : 102));
         Button(composer, "Refresh", OpenTrial, width - 92, top, 92, "refresh-trial");
         top += 43;
         var presentation = trial.Presentation ?? new UpdatePresentation
         {
-            Heading = trial.TrialId.Length == 0 ? "Refresh to check the trial" : "Review the server files",
+            Heading = trial.TrialId.Length == 0 ? "Refresh to check update status" : "Review the server files",
             Summary = trial.Text
         };
         if (presentation.DetailsLabel == "Host recovery")
@@ -97,14 +97,14 @@ internal sealed partial class ServerModsDialog
         {
             var action = other[i];
             var w = narrow ? 111 : 138;
-            var title = action == "discard" ? trial.IsPlan ? "Discard plan" : "Discard ZIP" : TrialLabels[action];
+            var title = action == "discard" && !trial.IsPlan ? "Discard ZIP" : TrialLabels[action];
             Button(composer, title, () => ConfirmTrial(action), i * (w + 8), actionY - extras, w,
                 action, action == "recheck" ? Style.Secondary : Style.Caution);
         }
         if (main is not null)
             Button(composer, TrialLabels[main], () => ConfirmTrial(main), width - 193, actionY, 193, main, Style.Primary);
         else if (completed)
-            Button(composer, draft.Count > 0 ? "Review plan" : "View installed",
+            Button(composer, draft.Count > 0 ? "Review changes" : "View installed",
                 () => SwitchSection(draft.Count > 0 ? Section.Plan : Section.Installed), width - 146, bottom - 31, 146, "trial-done");
     }
 
@@ -117,13 +117,13 @@ internal sealed partial class ServerModsDialog
                 "2    Restart the server from your host when you’re ready.",
                 "3    Rejoin and open Server Mods to keep the change or roll back."),
             "accept" => ("Before you decide",
-                "1    Try a feature the new release changes.",
+                "1    Check that the updated features work as expected.",
                 "2    Check the server log for new errors.",
                 "3    Rollback restores mod files. Saved world data needs a separate backup."),
-            _ => ("Restart and test",
-                "1    To change your mind before a restart, choose Withdraw trial.",
+            _ => ("Before and after restart",
+                "1    You can undo these changes until the server restarts.",
                 "2    If startup fails, stop the server and use the saved recovery steps.",
-                "3    If startup succeeds, rejoin and test the changed mod.")
+                "3    After startup, rejoin and check that the mod works.")
         };
         AddSteps(composer, heading, first, second, third, 0, y, width);
     }
@@ -163,10 +163,10 @@ internal sealed partial class ServerModsDialog
         {
             "arm" => ("Load these changes on the next restart?",
                 "This puts the files in place now. Any restart can load them. Keep a restorable backup and the recovery steps where you can reach them if the server won’t start."),
-            "accept" => ("Keep these changes?", "The new files will stay active. You can roll back until another trial replaces this one."),
+            "accept" => ("Keep these changes?", "The new files will stay active. You can roll back until you verify another download."),
             "rollback" => ("Restore the previous files?", OperatorView.RestoreNotice(trial.IsPlan, beforeRestart: false)),
-            "discard" => (trial.IsPlan ? "Discard the verified plan?" : "Discard the verified download?", "This removes the prepared change. The files in Mods stay as they are."),
-            "cancel" => ("Withdraw before restart?", OperatorView.RestoreNotice(trial.IsPlan, beforeRestart: true)),
+            "discard" => ("Discard verified files?", "Your installed mods stay as they are. You can download these versions again later."),
+            "cancel" => ("Undo changes before restart?", OperatorView.RestoreNotice(trial.IsPlan, beforeRestart: true)),
             "close-recovery" => ("Close recovery?", "The updater will check the restored files. Check the server log to confirm the mod started."),
             _ => ("Resume recovery?", "The updater will check the recorded files and finish the interrupted operation.")
         };

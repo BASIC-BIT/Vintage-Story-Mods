@@ -210,7 +210,7 @@ internal sealed partial class ServerModsDialog
             var search = inventorySearch.Trim().Length > 0;
             AddEmpty(composer, search ? "No matching mods" : installed.Any(OperatorView.Unchecked)
                     ? "Check for updates first" : "No confirmed updates",
-                search ? "Try another name or clear your filters." : OperatorView.EmptyUpdates(installed),
+                search ? "Search by mod ID or clear your filters." : OperatorView.EmptyUpdates(installed),
                 "Clear filters", ResetFilters, top, width, bottom);
             return;
         }
@@ -219,10 +219,13 @@ internal sealed partial class ServerModsDialog
         {
             AddRows(composer, rows.Select(entry =>
             {
-                var inPlan = draft.ContainsKey(entry.Id);
-                var status = OperatorView.RowStatus(entry);
-                return new Row(entry.Id, OperatorView.Name(entry), inPlan ? "In plan  ·  " + status : status,
-                    OperatorView.HasUpdate(entry) ? Positive : OperatorView.NeedsAttention(entry) ? Warning : inPlan ? Accent : Muted);
+                var selectedVersion = draft.GetValueOrDefault(entry.Id);
+                var status = selectedVersion is null ? OperatorView.RowStatus(entry) : OperatorView.SelectedVersion(selectedVersion);
+                if (selectedVersion is not null && OperatorView.NeedsAttention(entry))
+                    status += "  ·  " + OperatorView.RowStatus(entry);
+                return new Row(entry.Id, OperatorView.Name(entry), status,
+                    OperatorView.NeedsAttention(entry) ? Warning : selectedVersion is not null ? Accent
+                    : OperatorView.HasUpdate(entry) ? Positive : Muted);
             }).ToArray(), installedId, SelectInstalled, installedScroll, offset => installedScroll = offset,
                 "installed-", 0, top, listWidth, bottom - top);
             if (compact) return;
@@ -273,12 +276,12 @@ internal sealed partial class ServerModsDialog
             top = AddText(composer, explanation, Body(), x, top, width, Math.Min(80, end - top)) + 13;
         if (end - top >= 115 && uncheckedMod && !HasTrial && draft.Count == 0 && canReview)
         {
-            AddSteps(composer, "How a trial works", "1    Pick a version and verify its ZIP.",
-                "2    Select Load on next restart.", "3    Restart from your host. Rejoin and test.", x, top, width);
+            AddSteps(composer, "How updates work", "1    Choose a version and verify the download.",
+                "2    Confirm Load on next restart.", "3    Restart through your host and rejoin.", x, top, width);
         }
         else if (end - top >= 45 && draft.TryGetValue(item.Id, out var change))
         {
-            Caption(composer, "In your plan", Detail(Positive), x, top, width);
+            Caption(composer, "Selected version", Detail(Positive), x, top, width);
             Caption(composer, change.Label, Body(), x, top + 21, width);
         }
         else if (end - top >= 88 && available && item.ReleasePreview.Length > 0)

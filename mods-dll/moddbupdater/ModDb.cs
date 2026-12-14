@@ -10,6 +10,8 @@ internal sealed record ListedRelease(Release Release, string? BlockReason, strin
 
 internal sealed record ReleaseCatalog(Release[] Exact, string? Advisory, ListedRelease[] Catalog, Release[] Downgrades)
 {
+    internal string Name { get; init; } = "";
+
     internal void Deconstruct(out Release[] exact, out string? advisory, out ListedRelease[] catalog) =>
         (exact, advisory, catalog) = (Exact, Advisory, Catalog);
 }
@@ -99,7 +101,8 @@ internal sealed partial class ModDb : IDisposable
         return new ReleaseCatalog(sorted.Where(item => item.BlockReason is null).Select(item => item.Release).ToArray(),
             older.OrderByDescending(item => item.Version)
                 .Select(item => $"{item.Version} tags {item.Tag}.").FirstOrDefault(), sorted,
-            sorted.Where(item => downgrades.Contains(item.Release.Id)).Select(item => item.Release).ToArray());
+            sorted.Where(item => downgrades.Contains(item.Release.Id)).Select(item => item.Release).ToArray())
+            { Name = Literal(Text(mod, "name"), 140) };
     }
 
     private static string? ReleaseBlockReason(bool retracted, int? relative, SemVer? version, bool stable,

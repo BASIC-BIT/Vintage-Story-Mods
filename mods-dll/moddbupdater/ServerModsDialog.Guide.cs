@@ -20,14 +20,14 @@ internal sealed partial class ServerModsDialog
         var x = (width - contentWidth) / 2;
         var roomy = bottom - top >= 385 && contentWidth > 525;
         top += roomy ? 13 : 0;
-        Caption(composer, "Try a mod on your server", Title(), x, top, contentWidth);
+        Caption(composer, "Install or update server mods", Title(), x, top, contentWidth);
         top += 38;
         var steps = new (string Title, string Text)[]
         {
-            ("1    Find a version", "Check all looks for stable updates. Browse ModDB finds new mods. Select All versions to compare older releases and see why some are unavailable."),
-            ("2    Verify before changing files", "Download and verify checks one ZIP. Add to plan lets you check several together. Neither changes what loads on restart."),
-            ("3    Choose when to restart", "Copy the recovery steps and keep a world backup. Load on next restart puts files in place immediately. Restart through your usual host."),
-            ("4    Test and decide", "Rejoin and open Trial. Keep the changes if they work, or roll back and restart. If startup fails, stop the server and follow the copied steps using your host’s file manager.")
+            ("1    Choose a version", "Use Check all to find updates or Browse ModDB to find new mods. All versions shows older releases and explains which versions work on this server."),
+            ("2    Download and verify", "Download one mod from its release page. For several mods, use Select version on each and open Changes. Downloads stay outside the active Mods folder."),
+            ("3    Choose what loads on restart", "Save the recovery steps and a world backup. Load on next restart puts the files in place immediately. Restart the server through your host."),
+            ("4    Keep changes or roll back", "Rejoin and open Update status. If the mods work, keep the changes. Otherwise roll back and restart. If startup fails, stop the server and follow your saved recovery steps.")
         };
         if (roomy)
         {
@@ -41,11 +41,11 @@ internal sealed partial class ServerModsDialog
         else AddText(composer, string.Join("\n\n", steps.Select(step => $"{step.Title}\n{step.Text}")), Body(),
             x, top, contentWidth, bottom - top - 46);
         var start = section != Section.Installed || view != View.List || compactDetail ? null
-            : HasTrial ? "Open trial" : draft.Count > 0 ? "Review plan"
+            : HasTrial ? "View status" : draft.Count > 0 ? "Review changes"
             : installed.Length == 0 ? "Browse ModDB" : installed.Any(OperatorView.Unchecked) ? "Check all" : null;
         var back = view == View.Release ? "Back to release" : view == View.Versions ? "Back to versions"
-            : section == Section.Browse ? "Back to browser" : section == Section.Trial ? "Back to trial"
-            : section == Section.Plan ? "Back to plan" : "Back to mods";
+            : section == Section.Browse ? "Back to browser" : section == Section.Trial ? "Back to status"
+            : section == Section.Plan ? "Back to changes" : "Back to mods";
         Button(composer, back, ToggleGuide, x, bottom - 31, 153, "guide-back",
             start is null ? Style.Primary : Style.Secondary);
         if (start is null) return;
@@ -91,18 +91,18 @@ internal sealed partial class ServerModsDialog
 
     private void AddDownload(GuiComposer composer, double width, double bottom)
     {
-        var plan = pending == "plan";
-        var target = plan ? (draft.Count == 1 ? "1 planned change" : $"{draft.Count} planned changes")
+        var multiple = pending == "plan" && draft.Count > 1;
+        var target = pending == "plan" && draft.Count > 0 ? OperatorView.SelectionCount(draft.Count)
             : review?.ReviewedTarget?.Label ?? Selected;
         var w = Math.Min(width, 570);
         var x = (width - w) / 2;
         var top = Math.Max(43, (bottom - 168) / 2);
-        top = AddText(composer, plan ? "Downloading and verifying your plan…" : "Downloading and verifying…",
+        top = AddText(composer, "Downloading and verifying…",
             Title(), x, top, w, 57) + 5;
         top = AddText(composer, target, Body(Positive), x, top, w, 46) + 12;
-        var text = plan ? "The server is checking the ZIPs and their dependencies together."
+        var text = multiple ? "The server is checking the ZIPs and their dependencies together."
             : "The server is checking this ZIP and its dependencies.";
-        top = AddText(composer, text + " Reopen Server Mods to see the result and choose what loads.",
+        top = AddText(composer, text + " You can keep playing and check Update status when you return.",
             Body(), x, top, w, bottom - top - 47);
         // Downloads continue on the server. This is the only control besides Close available in this state.
         composer.AddInteractiveElement(new Choice(capi, ElementBounds.Fixed(x, Math.Min(top + 16, bottom - 31), 172, 31),

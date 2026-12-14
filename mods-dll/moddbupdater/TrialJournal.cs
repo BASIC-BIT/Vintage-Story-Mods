@@ -38,6 +38,7 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
     internal string TrialDirectory(Guid id) => Path.Combine(directory, id.ToString("N"));
     internal string Staged(Trial trial) => Path.Combine(TrialDirectory(trial.Id), "candidate.zip");
     internal string Archived(Trial trial) => Path.Combine(TrialDirectory(trial.Id), "original.zip");
+    internal static string UpdatePath(string root, Guid id) => Path.Combine(root, $"moddb-update-{id:N}.zip");
     internal static string InstallOriginalPath(string root, Guid id) => Path.Combine(root, $"moddb-absent-{id:N}");
 
     internal Trial? Read()
@@ -61,7 +62,7 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
         var previous = Read();
         if (previous is not null && previous.Phase is not (
             TrialPhase.Accepted or TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed))
-            throw new InvalidOperationException("Finish the pending trial before starting another.");
+            throw new InvalidOperationException("Finish the pending changes before starting another download.");
 
         Expect(Staged(trial), trial.CandidateHash);
         ExpectOriginal(trial);
@@ -210,11 +211,19 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
             || trial.OriginalPath != Path.GetFullPath(trial.OriginalPath)
             || trial.CandidatePath != Path.GetFullPath(trial.CandidatePath)
             || Path.GetDirectoryName(trial.OriginalPath) != Path.GetDirectoryName(trial.CandidatePath)
-            || trial.CandidatePath != Path.Combine(Path.GetDirectoryName(trial.OriginalPath)!, $"moddb-trial-{trial.Id:N}.zip")
+            || !IsUpdatePath(trial)
             || trial.OriginalPath == trial.CandidatePath
             || (trial.IsInstall && (trial.OriginalVersion != "" || trial.OriginalHash != ""
                 || trial.OriginalPath != InstallOriginalPath(Path.GetDirectoryName(trial.CandidatePath)!, trial.Id))))
             throw new IOException("Pending record has unexpected paths or state. Inspect pending.json.");
+    }
+
+    private static bool IsUpdatePath(Trial trial)
+    {
+        var root = Path.GetDirectoryName(trial.OriginalPath)!;
+        // Existing recovery records must continue to identify their exact original filenames.
+        return trial.CandidatePath == UpdatePath(root, trial.Id)
+            || trial.CandidatePath == Path.Combine(root, $"moddb-trial-{trial.Id:N}.zip");
     }
 
     private void EnsureTrialDirectory(Trial trial)
@@ -279,7 +288,7 @@ internal static partial class Paths
     internal static void MoveNoReplace(string from, string to)
     {
         if (!OperatingSystem.IsLinux())
-            throw new PlatformNotSupportedException("Arming and moving trial ZIPs requires the supported Linux server.");
+            throw new PlatformNotSupportedException("Moving verified ZIPs into Mods requires a supported Linux server.");
         RequireUnlinked(from);
         RequireUnlinked(to);
         // The kernel operation refuses cross-device moves and existing destinations.

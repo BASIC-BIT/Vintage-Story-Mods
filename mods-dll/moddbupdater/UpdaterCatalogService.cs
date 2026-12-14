@@ -58,7 +58,7 @@ internal sealed partial class UpdaterService
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
             or System.Text.Json.JsonException)
         {
-            return ("Trial status unavailable. Open Trial for details.", "Unknown");
+            return ("Couldn’t read update status. Refresh for details.", "Unknown");
         }
     }
 

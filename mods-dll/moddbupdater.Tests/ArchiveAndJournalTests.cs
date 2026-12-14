@@ -242,6 +242,28 @@ public sealed class ArchiveAndJournalTests : IDisposable
         Assert.Equal(trial.Boot, resumed.Boot);
     }
 
+    [Theory]
+    [InlineData("moddb-update", true)]
+    [InlineData("moddb-trial", true)]
+    [InlineData("moddb-other", false)]
+    public void CurrentAndLegacyZipNamesMustMatchTheRecordedId(string prefix, bool validPrefix)
+    {
+        var (store, trial) = MakeTrial();
+        var root = Path.GetDirectoryName(trial.OriginalPath)!;
+        var mismatched = trial with { CandidatePath = Path.Combine(root, $"{prefix}-{Guid.NewGuid():N}.zip") };
+        Assert.Throws<IOException>(() => store.Begin(mismatched));
+        var exact = trial with { CandidatePath = Path.Combine(root, $"{prefix}-{trial.Id:N}.zip") };
+        if (!validPrefix)
+        {
+            Assert.Throws<IOException>(() => store.Begin(exact));
+            return;
+        }
+
+        store.Begin(exact);
+        Assert.Equal(exact, store.Read());
+        Assert.Equal(exact.CandidatePath, store.DiscardDownload(exact, exact.Boot).CandidatePath);
+    }
+
     [Fact]
     public void RemovingACompletedTrialDirectoryDoesNotPreventAnotherTrial()
     {
@@ -285,6 +307,7 @@ public sealed class ArchiveAndJournalTests : IDisposable
         using var updater = new UpdaterService();
 
         var confirmed = updater.Status(inventory, journal, trial);
+        Assert.Equal("New version loaded", confirmed.Presentation!.Heading);
         Assert.Contains("expected ZIP loaded", confirmed.Text);
         Assert.Contains("duplicate ID warning for probe", confirmed.Presentation!.Summary);
         Assert.Contains("accept", confirmed.Actions!);
@@ -332,7 +355,7 @@ public sealed class ArchiveAndJournalTests : IDisposable
         var inventory = RuntimeInventory(trial, []);
         using var updater = new UpdaterService();
         var result = await updater.Execute(inventory, new UpdateRequest { Action = "discard" }, trial.Id, () => Task.FromResult(true));
-        Assert.Contains("Trial withdrawn", result.Text);
+        Assert.Contains("Changes cancelled", result.Text);
         Assert.Equal(TrialPhase.Cancelled, journal.Read()!.Phase);
         Assert.False(File.Exists(journal.Staged(trial)));
         Assert.True(File.Exists(trial.OriginalPath));
@@ -376,8 +399,11 @@ public sealed class ArchiveAndJournalTests : IDisposable
             [new(trial.ModId, "3.0.0")], true);
         var inventory = RuntimeInventory(trial, [installed, dependent]);
         var direct = new Package(trial.ModId, trial.CandidateVersion, "server", new() { ["absent"] = "1.0.0" });
-        Assert.Contains("Candidate requires absent", Assert.Throws<InvalidOperationException>(() =>
+        Assert.Contains("This version requires absent 1.0.0 or newer", Assert.Throws<InvalidOperationException>(() =>
             UpdaterService.CheckPackage(inventory, installed, trial.CandidateVersion, direct)).Message);
+        var newerGame = direct with { Dependencies = new() { ["game"] = "1.23.0" } };
+        Assert.Contains("requires Vintage Story 1.23.0", Assert.Throws<InvalidOperationException>(() =>
+            UpdaterService.CheckPackage(inventory, installed, trial.CandidateVersion, newerGame)).Message);
         var reverse = direct with { Dependencies = new() { ["game"] = "1.22.7" } };
         Assert.Contains("Consumer requires", Assert.Throws<InvalidOperationException>(() =>
             UpdaterService.CheckPackage(inventory, installed, trial.CandidateVersion, reverse)).Message);
@@ -490,7 +516,7 @@ public sealed class ArchiveAndJournalTests : IDisposable
             path => path == active || path.StartsWith(active + Path.DirectorySeparatorChar, StringComparison.Ordinal));
         var id = Guid.NewGuid();
         var original = isInstall ? TrialJournal.InstallOriginalPath(active, id) : Path.Combine(active, "probe-old.zip");
-        var candidate = Path.Combine(active, $"moddb-trial-{id:N}.zip");
+        var candidate = TrialJournal.UpdatePath(active, id);
         var staged = Path.Combine(Directory.CreateDirectory(store.TrialDirectory(id)).FullName, "candidate.zip");
         if (!isInstall) File.WriteAllText(original, "original bytes");
         File.WriteAllText(staged, "candidate bytes");

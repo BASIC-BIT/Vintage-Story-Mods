@@ -44,7 +44,8 @@ internal static class UpdatePlanner
             var originals = byId[id].ToArray();
             if (choices.Count() > 1 || originals.Length > 1)
             {
-                issues.Add(new(UpdatePlanIssueKind.Duplicate, id, $"Only one release and one installed copy of {id} may be in a plan."));
+                issues.Add(new(UpdatePlanIssueKind.Duplicate, id, choices.Count() > 1
+                    ? $"Select only one version of {id}." : $"More than one installed mod uses the ID {id}."));
                 continue;
             }
 
@@ -113,10 +114,11 @@ internal static class UpdatePlanner
                 else if (inventory.Pins.Contains(dependency))
                     issues.Add(Failure(UpdatePlanIssueKind.Pinned, $"{dependency} is pinned."));
                 else
-                    issues.Add(Failure(UpdatePlanIssueKind.MissingDependency, $"Add a compatible release of {dependency} to the plan."));
+                    issues.Add(Failure(UpdatePlanIssueKind.MissingDependency, $"Select a compatible version of {dependency} and verify both mods together."));
             }
             else if (!UpdaterService.Satisfies(provider.Version, requirement))
-                issues.Add(Failure(UpdatePlanIssueKind.IncompatibleDependency, $"The plan has {dependency} {provider.Version}."));
+                issues.Add(Failure(UpdatePlanIssueKind.IncompatibleDependency, replacements.ContainsKey(dependency)
+                    ? $"You selected {dependency} {provider.Version}." : $"The server has {dependency} {provider.Version} installed."));
             else if (provider.Side == "client" || (!provider.Ready && !replacements.ContainsKey(dependency)))
                 issues.Add(Failure(UpdatePlanIssueKind.UnavailableDependency, $"{dependency} is not running on the server."));
             else

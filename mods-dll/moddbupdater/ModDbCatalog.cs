@@ -79,7 +79,13 @@ internal sealed partial class ModDb
             if (matches.Count == CatalogResultLimit && truncated) break;
         }
 
-        var slice = matches.Skip(page * CatalogPageSize).Take(CatalogPageSize).ToArray();
+        // A dependency ID often appears in many other descriptions. Surface the precise match
+        // before paging and preserve ModDB's ordering for all remaining results and explicit sorts.
+        IEnumerable<ModDbEntry> ordered = matches;
+        if (sort == CatalogSort.RecentlyUpdated && text.Length > 0)
+            ordered = matches.OrderByDescending(entry => entry.Id.Equals(text, StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(entry => entry.Name.Equals(text, StringComparison.OrdinalIgnoreCase));
+        var slice = ordered.Skip(page * CatalogPageSize).Take(CatalogPageSize).ToArray();
         return new ModDbCatalogPage(slice, page, matches.Count, (page + 1) * CatalogPageSize < matches.Count, truncated);
     }
 

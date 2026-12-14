@@ -104,7 +104,7 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or JsonException
             || error is OperationCanceledException)
         {
-            const string detail = "Could not check ModDB. Try again.";
+            const string detail = "Could not check ModDB. Retry this check.";
             cache[key] = cache.TryGetValue(key, out var previous) && previous.Status != "Check failed"
                 ? previous with { Stale = true, Revision = revision, LastAttempt = time }
                 : new("Check failed", "", detail, time, time, false, revision);

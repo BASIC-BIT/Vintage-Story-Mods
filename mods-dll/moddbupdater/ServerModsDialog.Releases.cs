@@ -54,10 +54,10 @@ internal sealed partial class ServerModsDialog
         foreach (var entry in page)
         {
             var release = entry.Id;
-            var planned = draft.TryGetValue(Selected, out var change) && change.ReleaseId == release;
-            var status = planned ? "In plan" : entry.Status;
+            var selected = draft.TryGetValue(Selected, out var change) && change.ReleaseId == release;
+            var status = selected ? "Selected" : entry.Status;
             Button(composer, $"{entry.Version}   ·   {status}", () => Request("review", release),
-                x, top, width, $"release-{release}", release == selectedRelease || planned ? Style.SelectedRow : Style.Row);
+                x, top, width, $"release-{release}", release == selectedRelease || selected ? Style.SelectedRow : Style.Row);
             top += rowHeight;
         }
         if (pages > 1)
@@ -126,36 +126,47 @@ internal sealed partial class ServerModsDialog
         var y = bottom - 31;
         if (target is not null)
         {
-            var inPlan = draft.TryGetValue(target.ModId, out var queued) && queued.ReleaseId == target.ReleaseId;
+            var selected = draft.TryGetValue(target.ModId, out var previous) && previous.ReleaseId == target.ReleaseId;
             var single = review.Actions.FirstOrDefault(action => action is "download" or "install");
-            var showSingle = !HasTrial && single is not null && draft.Count == 0;
+            var older = target.Kind == "downgrade";
+            var showSingle = !HasTrial && draft.Count == 0 && (single is not null || older);
             var primaryWidth = Math.Min(190, width * .57);
             if (showSingle)
             {
-                Button(composer, "Download and verify", () => PrepareSingle(single!),
-                    x + width - primaryWidth, y, primaryWidth, single!, Style.Primary);
+                Button(composer, "Download and verify", () => older ? ConfirmDowngrade(target) : PrepareSingle(single!),
+                    x + width - primaryWidth, y, primaryWidth, older ? "download-older" : single!, Style.Primary);
             }
-            if (inPlan)
+            if (selected)
             {
-                Button(composer, section == Section.Plan ? "Back to plan" : $"Review plan ({draft.Count})", () => SwitchSection(Section.Plan),
+                Button(composer, section == Section.Plan ? "Back to changes" : $"Review changes ({draft.Count})", () => SwitchSection(Section.Plan),
                     x + width - primaryWidth, y, primaryWidth, "view-plan", Style.Primary);
-                Caption(composer, "Added to plan", Detail(Positive), x, y + 7, width - primaryWidth - 5);
+                Button(composer, "Deselect", () => Deselect(target.ModId),
+                    x, y, Math.Min(125, width - primaryWidth - 6), "deselect");
             }
             else
             {
-                var full = queued is null && draft.Count >= OperatorView.PlanLimit;
-                var label = full ? "Plan full" : queued is not null ? "Replace in plan"
-                    : target.Kind == "downgrade" ? "Add downgrade to plan" : "Add to plan";
-                var w = showSingle ? Math.Min(148, width - primaryWidth - 6) : Math.Min(205, width);
+                var full = previous is null && draft.Count >= OperatorView.PlanLimit;
+                var label = full ? "Review changes" : previous is not null ? "Select instead"
+                    : older && !showSingle ? "Select downgrade" : "Select version";
+                var w = showSingle ? Math.Min(148, width - primaryWidth - 6) : Math.Min(190, width);
                 Button(composer, label, () => full ? SwitchSection(Section.Plan) : AddToPlan(target),
                     showSingle ? x : x + width - w, y, w, "add-to-plan",
-                    showSingle || full ? Style.Secondary : target.Kind == "downgrade" ? Style.Caution : Style.Primary);
-                if (full) Caption(composer, "12 of 12. Remove a mod first.", Detail(Warning), x, y + 7, width - w - 6);
+                    showSingle || full ? Style.Secondary : older ? Style.Caution : Style.Primary);
+                if (full) Caption(composer, width < 430 ? "12 of 12 selected" : "Deselect a mod to add another.", Detail(Warning), x, y + 7, width - w - 6);
             }
             bottom = y - 12;
         }
         AddPresentation(composer, p, x, top, width, bottom, target is { Kind: "downgrade" } ? Warning
             : target is not null ? Positive : Accent);
+    }
+
+    private bool ConfirmDowngrade(ChangeTarget target)
+    {
+        if (Busy || HasTrial || draft.Count != 0 || review?.ReviewedTarget != target || target.Kind != "downgrade") return false;
+        return Ask(new Decision("Download this older version?",
+            "Older versions may not read data saved by a newer mod. You can check the download before deciding whether to load it."
+            + (trialState == nameof(TrialPhase.Accepted) ? "\n\n" + RollbackWarning : ""), target.Label, "Download and verify",
+            () => Dispatch(new UpdateRequest { Action = "plan", Targets = [target] }), true, "download-older"));
     }
 
     private bool PrepareSingle(string action)

@@ -286,7 +286,7 @@ public sealed class ModSetJournalTests : IDisposable
         File.SetLastWriteTimeUtc(Journal.JournalPath, DateTime.UtcNow.AddMinutes(1));
         Assert.Equal(id, (await Request("status", Guid.Empty)).TrialId);
         var stale = await Request("rollback", accepted.Id);
-        Assert.Contains("pending trial changed", stale.Text);
+        Assert.Contains("pending changes were updated", stale.Text);
         Assert.Equal(TrialPhase.Armed, single.Read()!.Phase);
         Assert.Equal(TrialPhase.Accepted, Journal.Read()!.Phase);
         Assert.Equal("a newer release", File.ReadAllText(candidate));

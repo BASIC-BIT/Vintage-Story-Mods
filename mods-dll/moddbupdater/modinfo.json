@@ -2,7 +2,7 @@
   "type": "code",
   "modid": "moddbupdater",
   "name": "ModDB Updater",
-  "description": "Review and trial ModDB updates for this dedicated server.",
+  "description": "Install, update and roll back server mods from the pause menu.",
   "version": "0.1.0",
   "side": "universal",
   "requiredOnClient": false,

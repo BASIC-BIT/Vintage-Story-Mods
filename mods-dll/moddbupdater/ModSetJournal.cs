@@ -37,11 +37,11 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
     {
         var previous = Read();
         if (previous is not null && (!IsTerminal(previous) || previous.Id == id))
-            throw new InvalidOperationException("Finish the pending set trial and use a new plan ID.");
+            throw new InvalidOperationException("Finish the pending changes and use a new change ID.");
         var approved = members.ToArray();
         ValidateMembers(approved, activeRoot);
         if (id == Guid.Empty || boot == Guid.Empty || !HasExpectedRoots(effectiveRoots, activeRoot))
-            throw new IOException("The set trial paths or identifiers are ineligible.");
+            throw new IOException("The saved paths or change IDs are invalid.");
 
         var replacements = approved.ToDictionary(member => Path.GetFileName(member.CandidatePath),
             member => new ModSetCandidate(Staged(id, member.ModId), member.CandidateHash), StringComparer.Ordinal);
@@ -112,14 +112,14 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
                 RequireState(trial, ModSetState.Activated);
                 return Record(trial, phase, boot);
             default:
-                throw new InvalidOperationException($"Cannot move set trial from {trial.Phase} to {phase}.");
+                throw new InvalidOperationException($"Cannot change the update status from {trial.Phase} to {phase}.");
         }
     }
 
     private void RequireState(ModSetTrial trial, ModSetState expected)
     {
         if (Inspect(trial) != expected)
-            throw new IOException($"The mod set does not match the trial phase. Check {trial.Evidence.ActiveRoot} and {trial.Evidence.ReplacementRoot}.");
+            throw new IOException($"The mod files don’t match the recorded status. Check {trial.Evidence.ActiveRoot} and {trial.Evidence.ReplacementRoot}.");
     }
 
     private ModSetTrial BeginRollback(ModSetTrial trial, TrialPhase phase, Guid boot)
@@ -192,7 +192,7 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
         {
-            var outcome = phase == TrialPhase.Cancelled ? "The set trial was cancelled." : "Rollback recovery is closed.";
+            var outcome = phase == TrialPhase.Cancelled ? "The changes were cancelled." : "Rollback recovery is closed.";
             throw new IOException($"{outcome} Could not safely remove the displaced copy at {trial.Evidence.ReplacementRoot}. {error.Message}", error);
         }
         return finished;
@@ -212,15 +212,15 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
         try
         {
             using var input = File.OpenRead(path);
-            if (input.Length > RecordLimit) throw new IOException($"Set trial record exceeds the size limit. Check {path}.");
+            if (input.Length > RecordLimit) throw new IOException($"Update record exceeds the size limit. Check {path}.");
             var trial = JsonSerializer.Deserialize<ModSetTrial>(input, Json)
-                ?? throw new IOException($"Empty set trial record. Check {path}.");
+                ?? throw new IOException($"Empty update record. Check {path}.");
             Validate(trial);
             return trial;
         }
         catch (JsonException exception)
         {
-            throw new IOException($"Unreadable set trial record. Check {path}.", exception);
+            throw new IOException($"Unreadable update record. Check {path}.", exception);
         }
     }
 
@@ -237,14 +237,14 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
             || !ValidHash(evidence.Original.Hash) || !ValidHash(evidence.Replacement.Hash)
             || trial.EffectiveRoots is null || trial.EffectiveRoots.Any(root => !Canonical(root))
             || !trial.EffectiveRoots.Contains(evidence.ActiveRoot, StringComparer.Ordinal))
-            throw new IOException($"Invalid set trial record. Check {JournalPath}.");
+            throw new IOException($"Invalid update record. Check {JournalPath}.");
         ValidateMembers(trial.Members, evidence.ActiveRoot);
     }
 
     private static void ValidateMembers(ModSetMember[]? members, string activeRoot)
     {
         if (members is not { Length: > 0 } || !Canonical(activeRoot))
-            throw new IOException("A set trial needs at least one member and a canonical active root.");
+            throw new IOException("Missing mods or an invalid Mods folder in the update record.");
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var slots = new HashSet<string>(StringComparer.Ordinal);
         foreach (var member in members)
@@ -252,13 +252,13 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
             if (member is null || !ValidId(member.ModId) || !ids.Add(member.ModId) || member.ReleaseId <= 0
                 || string.IsNullOrWhiteSpace(member.CandidateVersion) || !ValidHash(member.CandidateHash)
                 || !ValidSlot(member.CandidatePath, activeRoot) || !slots.Add(member.CandidatePath))
-                throw new IOException("The set trial has an invalid or duplicate candidate.");
+                throw new IOException("The update record contains an invalid or duplicate download.");
             if (member.OriginalPath is null && member.OriginalHash is null && member.OriginalVersion is null)
                 continue;
             if (!ValidSlot(member.OriginalPath, activeRoot) || !ValidHash(member.OriginalHash)
                 || string.IsNullOrWhiteSpace(member.OriginalVersion)
                 || (member.OriginalPath != member.CandidatePath && !slots.Add(member.OriginalPath!)))
-                throw new IOException("The set trial has an invalid or duplicate original.");
+                throw new IOException("The update record contains an invalid or duplicate original.");
         }
     }
 
@@ -286,7 +286,7 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
     private void RequireCurrent(ModSetTrial? expected)
     {
         if (!SameRecord(expected, Read()))
-            throw new IOException($"The pending set trial changed. Check {JournalPath}.");
+            throw new IOException($"The pending changes were updated. Check {JournalPath}.");
     }
 
     private static bool SameRecord(ModSetTrial? expected, ModSetTrial? actual)
@@ -322,7 +322,7 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
         var path = HistoryPath(trial.Id);
         var archived = ReadAt(path);
         if (archived is null) return false;
-        if (!SameRecord(trial, archived)) throw new IOException($"Set trial history differs. Check {path}.");
+        if (!SameRecord(trial, archived)) throw new IOException($"The update history differs. Check {path}.");
         return true;
     }
 
@@ -330,7 +330,7 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
     {
         Paths.RequireUnlinked(path);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(trial, Json);
-        if (bytes.Length > RecordLimit) throw new IOException($"Set trial record exceeds the size limit. Check {path}.");
+        if (bytes.Length > RecordLimit) throw new IOException($"Update record exceeds the size limit. Check {path}.");
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write);
         try

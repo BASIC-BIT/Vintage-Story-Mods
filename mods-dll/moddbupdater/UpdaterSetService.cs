@@ -21,14 +21,14 @@ internal sealed partial class UpdaterService
         Func<Task<bool>> mayMutate, CancellationToken cancel)
     {
         if (!OperatingSystem.IsLinux())
-            return new("This server can review versions. Set activation requires Linux directory exchange.");
+            return new("This server can review versions. Applying these changes requires a Linux host that can swap folders.");
         var id = Guid.NewGuid();
         var work = journal.TrialDirectory(id);
         var members = new List<ModSetMember>();
         var candidates = new List<VerifiedCandidate>();
         var root = Path.Combine(inventory.DataPath, "Mods");
         if (!inventory.Roots.Contains(root) || !Directory.Exists(root))
-            return new("Plan changes require the server's data Mods directory in its active search paths.");
+            return new("The server must load mods from the Mods folder in its data directory to make these changes.");
         CheckPlanDiskInventory(inventory);
         if (!await mayMutate()) return new("Server control permission is required.");
         Paths.RequireUnlinked(work);
@@ -47,7 +47,7 @@ internal sealed partial class UpdaterService
                 {
                     CheckOriginal(inventory, original);
                     if (Path.GetDirectoryName(original.Path) != root)
-                        return new($"{original.Name} is in a different mod root. A plan can change one data Mods directory.");
+                        return new($"{original.Name} is outside the server’s data Mods folder. Select mods from that folder only.");
                 }
 
                 var release = await ResolveTarget(inventory, target, original?.Version, cancel);
@@ -70,8 +70,8 @@ internal sealed partial class UpdaterService
                 var details = string.Join('\n', plan.Issues.Select(issue => issue.Message).Distinct());
                 return new(details, Presentation: new UpdatePresentation
                 {
-                    Heading = "Plan blocked",
-                    Summary = "Review the dependency and source conflicts before preparing another plan.",
+                    Heading = "Couldn’t verify changes",
+                    Summary = "Resolve the conflicts below and verify your changes again.",
                     DetailsLabel = "Conflicts", Details = details
                 });
             }
@@ -118,18 +118,18 @@ internal sealed partial class UpdaterService
                     if (tracked.Contains(entry)
                         || Directory.Exists(entry) && (File.Exists(Path.Combine(entry, "modinfo.json"))
                             || Directory.EnumerateFiles(entry).Any(file => Path.GetExtension(file).ToLowerInvariant() is ".dll" or ".cs")))
-                        throw new InvalidOperationException($"A set needs verifiable ZIP metadata for every mod source. Check {entry}.");
+                        throw new InvalidOperationException($"The server needs a verifiable ZIP for each mod. Check {entry}.");
                     continue;
                 }
                 Paths.RequireUnlinked(entry);
                 var package = ReadArchiveMetadata(entry);
                 var original = tracked[entry].SingleOrDefault()
-                    ?? throw new InvalidOperationException($"The ZIP does not match the running inventory. Restart or review {entry} before planning.");
+                    ?? throw new InvalidOperationException($"The ZIP does not match the running inventory. Review {entry} or restart the server.");
                 if (package.Id != original.Id || package.Version != original.Version || package.Side != original.Side
                     || !package.Dependencies.OrderBy(item => item.Key, StringComparer.Ordinal)
                         .SequenceEqual(original.Dependencies.OrderBy(item => item.Key, StringComparer.Ordinal))
                     || !seen.Add(entry))
-                    throw new InvalidOperationException($"The running dependency metadata differs from {entry}. Restart before planning.");
+                    throw new InvalidOperationException($"The running dependency metadata differs from {entry}. Restart the server to read the current files.");
             }
         }
         if (tracked.Any(entry => !seen.Contains(entry.Key)))
@@ -156,7 +156,7 @@ internal sealed partial class UpdaterService
         string action, Guid requested, Func<Task<bool>> mayMutate, CancellationToken cancel)
     {
         if (!journal.HasExpectedRoots(trial))
-            return new("The server's mod search paths changed during the trial. Review the recorded paths.",
+            return new("The server’s mod search paths have changed. Review the recorded paths.",
                 TrialId: trial.Id, RecoveryInstructions: SetRecovery(journal, trial), TrialState: "Unknown", IsPlan: true);
         if (action == "status") return SetStatus(inventory, journal, trial);
         if (action == "observe")
@@ -171,7 +171,7 @@ internal sealed partial class UpdaterService
                 trial = journal.Transition(trial, TrialPhase.Restored, boot);
             return SetStatus(inventory, journal, trial);
         }
-        if (requested != trial.Id) return new("The pending trial changed. Refresh and try again.");
+        if (requested != trial.Id) return new("The pending changes were updated. Refresh update status.");
 
         if (trial.Phase == TrialPhase.Verified && (action is "arm" or "recheck"))
         {
@@ -186,7 +186,7 @@ internal sealed partial class UpdaterService
                 else
                 {
                     if (original?.Path != item.OriginalPath || original.Version != item.OriginalVersion)
-                        return new($"{item.ModId} changed since review. Prepare the plan again.");
+                        return new($"{item.ModId} changed since review. Discard the download and verify your changes again.");
                     CheckOriginal(inventory, original);
                     TrialJournal.Expect(item.OriginalPath, item.OriginalHash!);
                 }
@@ -222,7 +222,7 @@ internal sealed partial class UpdaterService
         if (next is not null) trial = journal.Transition(trial, next.Value, boot);
         else if (action == "resume" && trial.Phase is TrialPhase.Arming or TrialPhase.Cancelling or TrialPhase.RollingBack)
             trial = journal.Reconcile(trial, boot);
-        else return new("That action is unavailable in the current trial state.");
+        else return new("That action is no longer available. Refresh update status.");
         return SetStatus(inventory, journal, trial);
     }
 
@@ -237,18 +237,18 @@ internal sealed partial class UpdaterService
     {
         var (heading, summary, actions) = trial.Phase switch
         {
-            TrialPhase.Verified => ("Plan verified", "ZIP and dependency checks passed. Only load mods from authors you trust. Load on next restart swaps the Mods folder and keeps the original for rollback.", new[] { "arm", "recheck", "discard" }),
-            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The new files are in place. Restart the server from your host, then rejoin to test. Any restart can load these changes.", ["cancel"]),
-            TrialPhase.Armed when SetCandidateLoaded(inventory, trial) => ("Trial is running", "The server loaded every approved ZIP and the world started. Try the changes in game before keeping them.", ["accept", "rollback"]),
-            TrialPhase.Armed => ("Trial startup unconfirmed", "The server did not confirm every approved ZIP.", ["rollback"]),
+            TrialPhase.Verified => (trial.Members.Length == 1 ? "Download verified" : "Downloads verified", "ZIP and dependency checks passed. Only load mods from authors you trust. Load on next restart swaps the Mods folder and keeps the original for rollback.", new[] { "arm", "recheck", "discard" }),
+            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The new files are in place. Any restart can now load these changes. Restart through your host, then rejoin.", ["cancel"]),
+            TrialPhase.Armed when SetCandidateLoaded(inventory, trial) => ("Changes loaded", "The server loaded every selected ZIP and started the world. Check that the mods work before you keep the changes.", ["accept", "rollback"]),
+            TrialPhase.Armed => ("Couldn’t confirm all changes", "Check the server log to see which versions loaded.", ["rollback"]),
             TrialPhase.Accepted when inventory.Ready && !SetCandidateLoaded(inventory, trial) =>
-                ("Plan kept", "The server couldn’t confirm every kept ZIP is running now. Check Installed and the server log. Rollback still moves the entire Mods folder aside, including later edits.", ["rollback"]),
-            TrialPhase.Accepted => ("Plan kept", "You can roll back until you prepare another trial. Rollback moves the entire Mods folder aside, including later edits.", ["rollback"]),
+                ("Changes kept", "The server couldn’t confirm every kept ZIP is running now. Check Installed and the server log. Rollback still moves the entire Mods folder aside, including later edits.", ["rollback"]),
+            TrialPhase.Accepted => ("Changes kept", "You can roll back until another download is verified. Rollback moves the entire Mods folder aside, including later edits.", ["rollback"]),
             TrialPhase.RollbackAwaitingRestart when trial.Boot != boot && inventory.Ready =>
                 ("Original startup unconfirmed", "Check what loaded and confirm recovery before closing it.", ["close-recovery"]),
             TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "The prior files are in place. Restart the server from your host, then rejoin to verify them.", []),
             TrialPhase.Restored => ("Original mod set restored", "The restored inventory was confirmed after startup.", []),
-            TrialPhase.Cancelled => ("Plan withdrawn", "The updater will no longer activate this plan.", []),
+            TrialPhase.Cancelled => ("Changes cancelled", "The current mods remain in place. No restart is needed.", []),
             TrialPhase.RecoveryClosed => ("Recovery closed", "The original files are in place. Check startup logs.", []),
             _ => ("Recovery action needed", "A file move was interrupted. Resume recovery to check the files and finish the move.", ["resume"])
         };
@@ -273,11 +273,11 @@ internal sealed partial class UpdaterService
             ? "" : SetRecovery(journal, trial);
         if (trial.Phase == TrialPhase.Accepted && actions.Contains("rollback"))
             changes += $"\n\nPrevious Mods folder\n{trial.Evidence.ReplacementRoot}"
-                + "\nThis full copy stays on disk after a new trial takes over. Archive it once you no longer need it.";
+                + "\nThis full copy stays on disk after the next update. Archive it once you no longer need it.";
         var presentation = new UpdatePresentation
         {
             Heading = heading, Summary = summary, Context = count,
-            DetailsLabel = restoring ? "Rollback changes" : trial.Phase == TrialPhase.Cancelled ? "Previous trial" : "Selected releases",
+            DetailsLabel = restoring ? "Rollback changes" : trial.Phase == TrialPhase.Cancelled ? "Cancelled versions" : "Selected releases",
             Details = changes, RollbackChanges = rollbackChanges
         };
         return new($"{heading}\n{summary}\n{changes}" + (recovery.Length == 0 ? "" : $"\n\n{recovery}"), actions, TrialId: trial.Id,
@@ -292,9 +292,9 @@ internal sealed partial class UpdaterService
         + $"\n\nActive Mods directory\n{trial.Evidence.ActiveRoot}"
         + $"\nRetained directory\n{trial.Evidence.ReplacementRoot}"
         + "\n\nIf you cannot identify both folders, stop here and check their hashes. Never overwrite or delete a folder."
-        + "\n\n3. Only if the trial folder is active, rename these folders in order on the same filesystem."
+        + "\n\n3. Only if the new Mods folder is active, rename these folders in order on the same filesystem."
         + "\n   a. Move the active folder to an unused path outside every mod folder."
         + "\n   b. Move the intact original from the retained path to the active path."
-        + "\n   c. Move the trial folder from the temporary path to the exact retained path."
-        + "\n\n4. Restore the backup if the trial changed saved data. Then start the server and check its log.";
+        + "\n   c. Move the new Mods folder from the temporary path to the exact retained path."
+        + "\n\n4. Restore the backup if the mods changed saved data. Then start the server and check its log.";
 }

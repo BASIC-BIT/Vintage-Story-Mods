@@ -99,6 +99,7 @@ public sealed class ChangeTarget
     [ProtoMember(2)] public int ReleaseId { get; set; }
     [ProtoMember(3)] public string Kind { get; set; } = "";
     [ProtoMember(4)] public string Label { get; set; } = "";
+    [ProtoMember(5)] public string Version { get; set; } = "";
 }
 
 [ProtoContract]
@@ -158,7 +159,7 @@ public sealed class UpdaterSystem : ModSystem
 
         var parsers = api.ChatCommands.Parsers;
         api.ChatCommands.Create("servermods")
-            .WithDescription("Review exact ModDB releases and manage an update trial.")
+            .WithDescription("Install, update and roll back server mods.")
             .RequiresPrivilege(Permission)
             .WithArgs(parsers.OptionalWord("action"), parsers.OptionalWord("id"), parsers.OptionalWord("release"))
             .HandleWith(OnCommand);
@@ -211,17 +212,10 @@ public sealed class UpdaterSystem : ModSystem
     {
         var action = args[0] as string;
         if (string.IsNullOrEmpty(action))
-            return TextCommandResult.Success("/servermods installed | checkall | check <modid> | browse [query] | details <modid> | status | versions <modid> | review <modid> [release] | download/install <modid> <release> | plan <modid@release,...> (prefix downgrade IDs with -) | arm/recheck/cancel/discard/accept/rollback/resume/close-recovery <trial ID>");
+            return TextCommandResult.Success("/servermods installed | checkall | check <modid> | browse [query] | details <modid> | status | versions <modid> | review <modid> [release] | download/install <modid> <release> | download <modid@release,...> (prefix downgrade IDs with -) | load-on-restart/recheck/undo/discard/keep/rollback/resume/close-recovery <change ID>");
 
-        var id = args[1] as string ?? "";
-        _ = int.TryParse(args[2] as string, out var release);
-        var usesModId = action is "check" or "versions" or "details" or "review" or "download" or "install";
-        var request = new UpdateRequest
-        {
-            Action = action, ModId = usesModId ? id : "", TrialId = usesModId ? "" : id, ReleaseId = release,
-            SearchText = action == "browse" ? id : "", Targets = action == "plan" ? ParseTargets(id) : []
-        };
-        if (!ValidRequest(request))
+        var request = ConsoleRequest(action, args[1] as string ?? "", args[2] as string ?? "");
+        if (request is null)
             return TextCommandResult.Error("Invalid action or ID. Use /servermods for syntax.");
         var player = args.Caller.Player as IServerPlayer;
         bool Allowed() => args.Caller.Type == EnumCallerType.Console
@@ -231,12 +225,34 @@ public sealed class UpdaterSystem : ModSystem
         {
             if (!Allowed()) return;
             var message = result.Text
-                + (result.TrialId == default ? "" : $"\nTrial ID: {result.TrialId:N}")
-                + (result.Actions is { Length: > 0 } ? $"\nAvailable actions: {string.Join(", ", result.Actions)}" : "");
+                + (result.TrialId == default ? "" : $"\nChange ID: {result.TrialId:N}")
+                + (result.Actions is { Length: > 0 } ? $"\nAvailable actions: {string.Join(", ", result.Actions.Select(ConsoleAction))}" : "");
             if (player is null) server?.Logger.Notification("[ModDB Updater] {0}", message);
             else player.SendMessage(GlobalConstants.GeneralChatGroup, System.Net.WebUtility.HtmlEncode(message), EnumChatType.CommandSuccess);
         });
         return TextCommandResult.Success("ModDB Updater is checking the request.");
+    }
+
+    private static readonly Dictionary<string, string> ConsoleNames = new(StringComparer.Ordinal)
+    {
+        ["arm"] = "load-on-restart", ["accept"] = "keep", ["cancel"] = "undo"
+    };
+
+    internal static string ConsoleAction(string action) => ConsoleNames.GetValueOrDefault(action, action);
+
+    internal static UpdateRequest? ConsoleRequest(string action, string id, string releaseText)
+    {
+        // Keep accepting the original console command and packet action for existing scripts and clients.
+        action = ConsoleNames.FirstOrDefault(entry => entry.Value == action).Key ?? action;
+        if (action == "download" && id.Contains('@') && releaseText.Length == 0) action = "plan";
+        _ = int.TryParse(releaseText, out var release);
+        var usesModId = action is "check" or "versions" or "details" or "review" or "download" or "install";
+        var request = new UpdateRequest
+        {
+            Action = action, ModId = usesModId ? id : "", TrialId = usesModId ? "" : id, ReleaseId = release,
+            SearchText = action == "browse" ? id : "", Targets = action == "plan" ? ParseTargets(id) : []
+        };
+        return ValidRequest(request) ? request : null;
     }
 
     private static bool ValidRequest(UpdateRequest request)
@@ -247,7 +263,7 @@ public sealed class UpdaterSystem : ModSystem
             "versions" or "details" or "check" => ModDb.ValidId(request.ModId) && request.ReleaseId == 0,
             "browse" => request.SearchText is { Length: <= 160 } && request.Sort is { Length: <= 32 }
                 && request.TagId >= 0 && request.Page is >= 0 and <= 100,
-            "plan" => request.Targets is { Length: > 0 and <= 12 }
+            "plan" => request.Targets is { Length: > 0 and <= OperatorView.PlanLimit }
                 && request.Targets.All(target => target?.ModId is not null && ModDb.ValidId(target.ModId)
                     && target.ReleaseId > 0 && target.Kind is "" or "update" or "install" or "downgrade")
                 && request.Targets.Select(target => target.ModId).Distinct().Count() == request.Targets.Length,

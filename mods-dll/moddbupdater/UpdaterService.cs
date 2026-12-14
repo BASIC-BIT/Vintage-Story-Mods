@@ -60,7 +60,7 @@ internal sealed partial class UpdaterService : IDisposable
             return new UpdaterResult(text, InstalledMods: rows, TrialSummary: trialInfo.Summary,
                 TrialState: trialInfo.State, GameVersion: inventory.Game, InventoryWarning: warning);
         }
-        if (!mutex.Wait(0)) return new("Another update operation is running. Try again shortly.");
+        if (!mutex.Wait(0)) return new("Another mod update is in progress. Please wait for it to finish.");
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -75,10 +75,10 @@ internal sealed partial class UpdaterService : IDisposable
             if (action is "review" or "versions")
             {
                 var local = inventory.Find(id);
-                var name = local?.Name ?? id;
                 if (local is null && inventory.Mods.Any(mod => mod.Id == id))
                     throw new InvalidOperationException("The enabled mod has an ambiguous loaded source.");
                 var releases = await modDb.Releases(id, local?.Version, inventory.Game, cancel);
+                var name = local?.Name ?? (releases.Name.Length == 0 || releases.Name == id ? id : $"{releases.Name} ({id})");
                 var (options, advisory, catalog) = releases;
                 if (action == "versions")
                 {
@@ -151,11 +151,11 @@ internal sealed partial class UpdaterService : IDisposable
                     return new($"{summary}\n\nBlocked: {invalid.Message}", Presentation: presentation);
                 }
                 presentation.Summary += kind == "downgrade"
-                    ? "\nAn older release may not read newer save data. Downgrades must go through a plan."
-                    : "\nDownloading checks the ZIP and dependencies. Your server keeps running its current mods.";
+                    ? "\nOlder versions may not read newer save data. You’ll review the downgrade before downloading."
+                    : "\nDownloading leaves your active mods alone. To check several mods together, select a version for each.";
                 return new($"{summary}\n\nThe updater checks ZIP metadata and dependencies after download.",
                     kind == "downgrade" ? [] : [kind == "install" ? "install" : "download"], release.Id, Presentation: presentation,
-                    ReviewedTarget: new ChangeTarget { ModId = id, ReleaseId = release.Id, Kind = kind, Label = change });
+                    ReviewedTarget: new ChangeTarget { ModId = id, ReleaseId = release.Id, Kind = kind, Label = change, Version = release.Version });
             }
             var journal = new TrialJournal(directory, inventory.InRoots);
             var trial = journal.Read();
@@ -166,14 +166,14 @@ internal sealed partial class UpdaterService : IDisposable
             var singlePending = trial is not null && !Closed(trial);
             var setPending = set is not null && !ModSetJournal.IsTerminal(set);
             if (singlePending && setPending)
-                return new("Two unfinished trial records exist. Review both records before changing files.");
+                return new("Two updates are unfinished. Review both saved records before changing files.");
             if (action == "plan")
                 return singlePending || setPending
-                    ? new("Finish the pending trial before preparing a plan.")
+                    ? new("Finish the pending changes before verifying more mods.")
                     : await BuildSet(inventory, sets, request.Targets, mayMutate, cancel);
             if (action is "download" or "install")
             {
-                if (setPending) return new("Finish the pending plan before downloading another candidate.");
+                if (setPending) return new("Finish the pending changes before downloading another mod.");
             }
             else if (UseSet(directory, set, trial))
                 return await ExecuteSet(inventory, sets, set!, action, trialId, mayMutate, cancel);
@@ -181,14 +181,14 @@ internal sealed partial class UpdaterService : IDisposable
             if (trial is not null && !journal.HasExpectedRoots(trial)
                 && (inventory.InRoots(directory) || trial.Phase is not
                     (TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed)))
-                return new UpdaterResult($"Trial files no longer match the mod search paths. Check the recorded paths before changing files."
-                    + $"\nOriginal: {trial.OriginalPath}\nCandidate: {trial.CandidatePath}"
-                    + $"\nTrial storage: {journal.TrialDirectory(trial.Id)}\nSearch paths: {string.Join(", ", inventory.Roots)}",
+                return new UpdaterResult($"The saved file locations no longer match the mod search paths. Check the recorded paths before changing files."
+                    + $"\nOriginal: {trial.OriginalPath}\nNew ZIP: {trial.CandidatePath}"
+                    + $"\nUpdate folder: {journal.TrialDirectory(trial.Id)}\nSearch paths: {string.Join(", ", inventory.Roots)}",
                     TrialId: trial.Id);
             if (action is "download" or "install")
             {
                 if (trial is not null && trial.Phase is not (TrialPhase.Accepted or TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed))
-                    return new("Finish the pending trial before downloading another candidate.");
+                    return new("Finish the pending changes before downloading another mod.");
                 var local = action == "install" ? null : inventory.Find(id)
                     ?? throw new InvalidOperationException("The enabled mod is absent or has an ambiguous loaded source.");
                 var root = local is null ? CheckAbsent(inventory, id) : Path.GetDirectoryName(local.Path)!;
@@ -225,7 +225,7 @@ internal sealed partial class UpdaterService : IDisposable
                 Paths.SyncDirectory(work);
                 trial = new Trial(newId, id, local?.Version ?? "", release.Version, release.Id,
                     local?.Path ?? TrialJournal.InstallOriginalPath(root, newId), local is null ? "" : Archive.Hash(local.Path),
-                    Path.Combine(root, $"moddb-trial-{newId:N}.zip"), Archive.Hash(staged), TrialPhase.Verified, boot, local is null, release.FileId);
+                    TrialJournal.UpdatePath(root, newId), Archive.Hash(staged), TrialPhase.Verified, boot, local is null, release.FileId);
                 journal.Begin(trial);
                 return Status(inventory, journal, trial);
             }
@@ -241,12 +241,12 @@ internal sealed partial class UpdaterService : IDisposable
                     trial = journal.Transition(trial, TrialPhase.Restored, boot);
                 return Status(inventory, journal, trial);
             }
-            if (trial.Id != trialId) return new("The pending trial changed. Refresh and try again.");
+            if (trial.Id != trialId) return new("The pending changes were updated. Refresh update status.");
             if (action == "recheck")
             {
                 await RecheckRelease(inventory, trial, cancel);
                 CheckTrialFiles(inventory, journal, trial);
-                return Status(inventory, journal, trial) with { Text = "Candidate revalidated.\n" + Status(inventory, journal, trial).Text };
+                return Status(inventory, journal, trial) with { Text = "ZIP verified again.\n" + Status(inventory, journal, trial).Text };
             }
             if (action == "close-recovery" && trial.Phase == TrialPhase.RollbackAwaitingRestart
                 && trial.Boot != boot && inventory.Ready)
@@ -263,7 +263,7 @@ internal sealed partial class UpdaterService : IDisposable
                 return Status(inventory, journal, trial);
             }
             if (!OperatingSystem.IsLinux())
-                return new("Moving trial ZIPs requires a supported Linux server.");
+                return new("Moving verified ZIPs requires a supported Linux server.");
             if (action == "arm" && trial.Phase == TrialPhase.Verified)
             {
                 await RecheckRelease(inventory, trial, cancel);
@@ -285,7 +285,7 @@ internal sealed partial class UpdaterService : IDisposable
                 or TrialPhase.Accepting or TrialPhase.RollingBack)
                 trial = journal.Reconcile(trial, boot);
             else
-                return new("That action is unavailable in the current trial state.");
+                return new("That action is no longer available. Refresh update status.");
             return Status(inventory, journal, trial);
         }
         finally
@@ -304,7 +304,7 @@ internal sealed partial class UpdaterService : IDisposable
     private async Task RecheckRelease(Inventory inventory, Trial trial, CancellationToken cancel)
     {
         if (trial.Phase is not (TrialPhase.Verified or TrialPhase.Armed))
-            throw new InvalidOperationException("Revalidation is available before and during an armed trial.");
+            throw new InvalidOperationException("You can verify the download again until the server restarts.");
         var release = await Select(inventory, trial.ModId, trial.IsInstall ? null : trial.OriginalVersion, trial.ReleaseId, cancel);
         if (release.Version != trial.CandidateVersion || trial.FileId > 0 && trial.FileId != release.FileId)
             throw new InvalidOperationException("ModDB changed the exact approved release or file. Review it again.");
@@ -437,8 +437,14 @@ internal sealed partial class UpdaterService : IDisposable
 
         foreach (var (dependency, requirement) in candidate.Dependencies)
         {
-            if (dependency == local.Id || !Satisfies(dependency == "game" ? inventory.Game : inventory.Find(dependency)?.Version, requirement))
-                throw new InvalidOperationException($"Candidate requires {dependency} {requirement}. Resolve the dependency before arming.");
+            if (dependency == local.Id)
+                throw new InvalidOperationException($"{local.Id} lists itself as a dependency. Choose another release.");
+            var game = dependency == "game";
+            if (Satisfies(game ? inventory.Game : inventory.Find(dependency)?.Version, requirement)) continue;
+            if (game)
+                throw new InvalidOperationException($"This version requires Vintage Story {requirement}. The server runs {inventory.Game}.");
+            var required = requirement is "" or "*" ? dependency : $"{dependency} {requirement} or newer";
+            throw new InvalidOperationException($"This version requires {required}. Select compatible versions of both mods and verify them together.");
         }
         foreach (var dependent in inventory.Mods.Where(mod => mod.Id != local.Id))
             foreach (var (id, requirement) in dependent.Dependencies)
@@ -461,15 +467,15 @@ internal sealed partial class UpdaterService : IDisposable
         var (heading, state, actions) = trial.Phase switch
         {
             TrialPhase.Verified => ("Download verified", "ZIP and dependency checks passed. The file stays outside Mods until you choose Load on next restart. Only load mods from authors you trust.", new[] { "arm", "recheck", "discard" }),
-            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The server is still running its previous mods. Restart it from your host, then rejoin to test. Any restart can load this ZIP.", ["recheck", "cancel"]),
-            TrialPhase.Armed when candidateLoaded => ("Trial is running", "The expected ZIP loaded and the world started. Try the mod in game, then keep the change or restore the previous files.", ["accept", "rollback"]),
-            TrialPhase.Armed => ("Trial startup unconfirmed", "Startup did not confirm the expected ZIP. Check the server logs.", ["rollback"]),
-            TrialPhase.Accepted => ("Update kept", "You kept this version. You can roll back until you prepare another trial.", ["rollback"]),
+            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The server is still running the previous files. Any restart can now load this version. Restart through your host, then rejoin.", ["recheck", "cancel"]),
+            TrialPhase.Armed when candidateLoaded => ("New version loaded", "The server loaded the selected ZIP and started the world. Check that the mod works before you keep the change.", ["accept", "rollback"]),
+            TrialPhase.Armed => ("Couldn’t confirm the new version", "The server did not confirm that the expected ZIP loaded. Check the server log.", ["rollback"]),
+            TrialPhase.Accepted => ("Update kept", "You can roll back to the previous version until another download is verified.", ["rollback"]),
             TrialPhase.RollbackAwaitingRestart when trial.Boot != boot && inventory.Ready =>
                 ("Original startup unconfirmed", "The server restarted, but the original mod was not confirmed. Check its startup logs. You can close recovery after verifying the restored files.", ["close-recovery"]),
             TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "The previous files are in place. Restart the server and rejoin to verify the original ZIP.", Array.Empty<string>()),
             TrialPhase.Restored => ("Original version restored", "The server loaded the previous version after rollback.", []),
-            TrialPhase.Cancelled => ("Trial withdrawn", "The server will keep using the previous files. No restart is needed.", []),
+            TrialPhase.Cancelled => ("Changes cancelled", "The current mods remain in place. No restart is needed.", []),
             TrialPhase.RecoveryClosed => ("Recovery closed", "The previous files are in place. Check the server log to confirm startup.", []),
             _ => ("Recovery action needed", $"File operation pending ({trial.Phase}). Inspect pending.json and file hashes if resume fails.", ["resume"])
         };
@@ -482,7 +488,7 @@ internal sealed partial class UpdaterService : IDisposable
             state = $"The expected ZIP loaded and the world started. A duplicate ID warning for {trial.ModId} is expected while both versions are in Mods. Keeping or rolling back leaves one ZIP.";
         if (trial.IsInstall)
         {
-            if (trial.Phase == TrialPhase.Accepted) (heading, state) = ("Install kept", "You kept this install. You can remove it through rollback until you prepare another trial.");
+            if (trial.Phase == TrialPhase.Accepted) (heading, state) = ("Install kept", "You can roll back to remove this mod until another download is verified.");
             if (trial.Phase == TrialPhase.Restored) (heading, state) = ("Install removed", "The server restarted without the new mod.");
             if (trial.Phase == TrialPhase.RollbackAwaitingRestart && actions.Length == 0)
                 state = "The new ZIP is outside Mods. Restart to verify its removal.";
@@ -507,10 +513,10 @@ internal sealed partial class UpdaterService : IDisposable
         };
         if (trial.Phase is TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed)
         {
-            presentation.DetailsLabel = "Trial folder";
+            presentation.DetailsLabel = "Update folder";
             presentation.Details = journal.TrialDirectory(trial.Id);
             var outcome = trial.Phase == TrialPhase.Restored ? title : $"{trial.ModId} {original}";
-            return new UpdaterResult($"{heading}  ·  {outcome}\n{state}\nAny retained trial files are in {presentation.Details}.",
+            return new UpdaterResult($"{heading}  ·  {outcome}\n{state}\nAny retained files are in {presentation.Details}.",
                 actions, trial.ReleaseId, trial.Id, Presentation: presentation, TrialState: trial.Phase.ToString());
         }
         if (trial.Phase == TrialPhase.RollbackAwaitingRestart)
@@ -519,11 +525,11 @@ internal sealed partial class UpdaterService : IDisposable
         var last = trial.IsInstall ? 3 : 4;
         var recovery = "\n\nKeep a restorable backup of your world, configs and mod data."
             + "\n\n1. Stop the server and pause automatic restarts."
-            + $"\n\n2. If this trial ZIP is in Mods, move it outside all mod folders.\n{trial.CandidatePath}"
+            + $"\n\n2. If this new ZIP is in Mods, move it outside all mod folders.\n{trial.CandidatePath}"
             + $"\nMove it to this location if vacant\n{journal.Staged(trial)}"
             + (trial.IsInstall ? "" : $"\n\n3. If the original was archived, move it from\n{journal.Archived(trial)}\nback to\n{trial.OriginalPath}")
             + $"\n\n{last}. Check the paths before restarting. Never overwrite an existing file. If a move has files at both its source and destination, keep the server stopped and check pending.json and the file hashes."
-            + $"\n\n{last + 1}. Restore the backup if the trial changed saved data. Then start the server and check its log.";
+            + $"\n\n{last + 1}. Restore the backup if the mods changed saved data. Then start the server and check its log.";
         presentation.DetailsLabel = "Host recovery";
         presentation.Details = recovery.TrimStart();
         return new UpdaterResult($"{title}\n{state}{recovery}", actions, trial.ReleaseId, trial.Id, Presentation: presentation,

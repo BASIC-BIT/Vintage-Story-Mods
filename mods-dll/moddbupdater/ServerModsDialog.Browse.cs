@@ -52,7 +52,7 @@ internal sealed partial class ServerModsDialog
             }
             else
             {
-                message = packet.Text.Length > 0 ? packet.Text : "Mod details are unavailable. Try again.";
+                message = packet.Text.Length > 0 ? packet.Text : "Couldn’t load details. Select the mod again.";
                 focusAfterCompose = "catalog-" + catalogId;
             }
             return;
@@ -63,7 +63,7 @@ internal sealed partial class ServerModsDialog
         if (packet.CatalogPage < 1)
         {
             message = (catalogLoaded ? "Showing earlier results. " : "") +
-                (packet.Text.Length > 0 ? packet.Text : "ModDB is unavailable. Try searching again.");
+                (packet.Text.Length > 0 ? packet.Text : "ModDB is unavailable. Search again later.");
             requestedQuery = null;
             return;
         }
@@ -98,7 +98,7 @@ internal sealed partial class ServerModsDialog
             CairoFont.TextInput(), "catalog-search");
         var searchBox = composer.GetTextInput("catalog-search");
         searchBox.SetMaxLength(120);
-        searchBox.SetPlaceHolderText(compact ? "Search mods" : "Search ModDB by name or keyword");
+        searchBox.SetPlaceHolderText(compact ? "Search mods" : "Search by name, mod ID or keyword");
         searchBox.SetValue(catalogSearch);
         searchBox.Enabled = !Busy;
         Button(composer, "Search", () => SearchCatalog(1), width - 2 * btn - 7, top, btn, "search", Style.Primary);
@@ -136,7 +136,7 @@ internal sealed partial class ServerModsDialog
         {
             if (Busy) return;
             AddEmpty(composer, catalogLoaded ? "No matches" : "Find a mod",
-                catalogLoaded ? "Try fewer keywords, another tag or all game versions." : "Search the public ModDB catalog for server mods.",
+                catalogLoaded ? "Use fewer keywords, another tag or all game versions." : "Search the public ModDB catalog for server mods.",
                 catalogLoaded ? "Clear filters" : "Search ModDB", () => catalogLoaded ? ResetCatalog() : SearchCatalog(1), top, width, bottom);
             return;
         }
@@ -148,11 +148,11 @@ internal sealed partial class ServerModsDialog
         var rows = catalog.Select(item =>
         {
             var installedHere = installed.Any(mod => mod.Id == item.Id);
-            var planned = draft.ContainsKey(item.Id);
+            var selectedVersion = draft.GetValueOrDefault(item.Id);
             var side = OperatorView.Side(item.Side);
-            var detail = string.Join("  ·  ", new[] { planned ? "In plan" : installedHere ? "Installed" : "",
+            var detail = string.Join("  ·  ", new[] { selectedVersion is not null ? OperatorView.SelectedVersion(selectedVersion) : installedHere ? "Installed" : "",
                 side, item.Author.Length > 0 ? item.Author : item.Id }.Where(value => value.Length > 0));
-            return new Row(item.Id, item.Name, detail, planned || installedHere ? Positive :
+            return new Row(item.Id, item.Name, detail, selectedVersion is not null || installedHere ? Positive :
                 side == "Client only" ? Warning : Muted);
         }).ToArray();
         var paging = catalogHasMore || catalogPage > 1;

@@ -90,11 +90,11 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             section = Section.Trial;
             trial = null;
             trialState = "Unknown";
-            trialSummary = "Check the trial before making another change.";
+            trialSummary = "Check update status before making another change.";
             recoveryOpen = false;
-            message = "The server didn’t reply. Refresh Trial to see which files are in place.";
+            message = "The server didn’t reply. Refresh update status to see which files are in place.";
         }
-        else message = "The server didn’t reply. Try again.";
+        else message = "The server didn’t reply. Repeat the request.";
         if (!IsOpened()) deferredIssue = message;
         pending = "";
         Redraw();
@@ -142,8 +142,8 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
                 view = View.Release;
                 focusAfterCompose = "back-to-versions";
                 break;
-            case "plan" when packet.TrialId.Length == 0:
-                draftFailure = packet.Presentation ?? new UpdatePresentation { Heading = "Plan unavailable", Summary = packet.Text };
+            case "plan" when packet.TrialId.Length == 0 && draft.Count > 0:
+                draftFailure = packet.Presentation ?? new UpdatePresentation { Heading = "Couldn’t verify changes", Summary = packet.Text };
                 section = Section.Plan;
                 focusAfterCompose = "plan-" + draftSelection;
                 break;
@@ -154,7 +154,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
                     if (packet.TrialId.Length == 0 && packet.Text != "No pending update.")
                     {
                         trialState = "Unknown";
-                        trialSummary = "Refresh Trial before making another change.";
+                        trialSummary = "Refresh update status before making another change.";
                     }
                     trial = packet;
                     recoveryOpen = false;
@@ -215,8 +215,8 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             if (Busy)
                 Caption(composer, "Reading server mods…", Title(), 0, bottom / 2, width, EnumTextOrientation.Center);
             else
-                AddEmpty(composer, "The server didn’t reply", message.Length > 0 ? message : "Try again or reconnect to the server.",
-                    "Try again", () => Request(OpenAction), 69, width, bottom);
+                AddEmpty(composer, "The server didn’t reply", message.Length > 0 ? message : "Refresh the list or reconnect to the server.",
+                    "Refresh", () => Request(OpenAction), 69, width, bottom);
         }
         else if (pending is "install" or "download" or "plan")
         {
@@ -238,7 +238,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
                 {
                     composer.AddInset(ElementBounds.Fixed(0, top, width, 37), 2);
                     Caption(composer, trialSummary, Detail(Accent), 10, top + 10, width - 134);
-                    Button(composer, "Open trial", OpenTrial, width - 113, top + 3, 109, "open-trial");
+                    Button(composer, "View status", OpenTrial, width - 113, top + 3, 109, "open-trial");
                     top += 45;
                 }
                 if (message.Length > 0)
@@ -268,24 +268,30 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
 
     private void AddNavigation(GuiComposer composer, double width)
     {
-        var narrow = width < 510;
-        var gap = narrow ? 3 : 6;
+        var narrow = width < 550;
         var mini = width < 405;
+        var tiny = width < 355;
+        var gap = narrow ? 3 : 6;
         var guideWidth = mini ? 47 : narrow ? 56 : 116;
-        var tabs = Math.Min(507, width - guideWidth - 4 * gap);
-        void Tab(Section target, string title, double position, double size, int index)
+        var tabs = Math.Min(554, width - guideWidth - 4 * gap);
+        // Reserve room for the two-digit selection count and pending indicator so tabs never jump.
+        var installedWidth = mini ? 53 : 79;
+        var browseWidth = narrow ? 67 : 123;
+        var changesWidth = tiny ? 79 : 109;
+        var statusWidth = width < 610 ? tiny ? 59 : 70 : 126;
+        var extra = (tabs - installedWidth - browseWidth - changesWidth - statusWidth) / 4;
+        var x = 0d;
+        void Tab(Section target, string title, double size)
         {
-            Button(composer, title, () => SwitchSection(target), position * tabs + index * gap, 26, size * tabs,
+            Button(composer, title, () => SwitchSection(target), x, 26, size + extra,
                 "section-" + target, section == target && !guide ? Style.SelectedTab : Style.Tab);
+            x += size + extra + gap;
         }
-        var installedEnd = mini ? .286 : .28;
-        var browseEnd = mini ? .543 : .60;
-        var planEnd = mini ? .792 : .82;
-        var plan = draft.Count == 0 ? "Plan" : mini ? $"Plan {draft.Count}" : $"Plan ({draft.Count})";
-        Tab(Section.Installed, "Installed", 0, installedEnd, 0);
-        Tab(Section.Browse, narrow ? "Browse" : "Browse ModDB", installedEnd, browseEnd - installedEnd, 1);
-        Tab(Section.Plan, plan, browseEnd, planEnd - browseEnd, 2);
-        Tab(Section.Trial, HasTrial ? "Trial •" : "Trial", planEnd, 1 - planEnd, 3);
+        Tab(Section.Installed, mini ? "Mods" : "Installed", installedWidth);
+        Tab(Section.Browse, narrow ? "Browse" : "Browse ModDB", browseWidth);
+        Tab(Section.Plan, tiny || draft.Count == 0 ? "Changes" : $"Changes ({draft.Count})", changesWidth);
+        var status = width < 610 ? "Status" : "Update status";
+        Tab(Section.Trial, HasTrial && !tiny ? status + " •" : status, statusWidth);
         Button(composer, narrow ? "Help" : "How it works",
             ToggleGuide, width - guideWidth, 26, guideWidth, "guide", guide ? Style.SelectedTab : Style.Secondary);
     }
@@ -299,14 +305,14 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             "versions" => "Finding public releases…",
             "review" => "Checking this release against your server…",
             "browse" or "details" => "Loading from ModDB…",
-            "status" => "Reading trial status…",
+            "status" => "Reading update status…",
             "arm" => "Checking the files for the next restart…",
             "rollback" => "Restoring the previous files…",
             _ when Busy => "Waiting for the server…",
             _ when feedback.Length > 0 => feedback,
             _ when decision is not null || guide || recoveryOpen && section == Section.Trial => "Esc to go back",
             _ when section == Section.Installed && view == View.List && !compactDetail => InventorySummary(),
-            _ when section == Section.Plan && view == View.List => "Your draft stays here until you leave the server.",
+            _ when section == Section.Plan && view == View.List => "Leaving the server clears your selections.",
             _ when section == Section.Browse && view == View.List => "Select a mod for details and versions.",
             _ when section == Section.Trial => trial is null ? "" : OperatorView.TrialHint(trialState, trial.Actions),
             _ => "Esc to go back"
@@ -367,7 +373,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
     {
         if (Busy) return false;
         if (send(request)) return true;
-        message = "Couldn’t reach the server. Reconnect and try again.";
+        message = "Couldn’t reach the server. Reconnect to continue.";
         Redraw();
         return false;
     }
