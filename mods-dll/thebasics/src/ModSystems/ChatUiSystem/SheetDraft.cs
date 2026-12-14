@@ -11,6 +11,7 @@ namespace thebasics.ModSystems.ChatUiSystem;
 internal sealed class SheetDraft
 {
     internal const int MaxVersions = 3;
+    internal const int RetentionDays = 90;
     private sealed record Entry(string Revision, string[] Ids, string[] Values, Entry[] Earlier = null);
     private Entry[] _earlier = [];
     private readonly string _path;
@@ -24,14 +25,12 @@ internal sealed class SheetDraft
         _path = Path.Combine(root, Convert.ToHexString(SHA256.HashData(key)) + ".json");
         _ids = view.Fields.Where(field => field.CanEdit).Select(field => field.FieldId).ToArray();
         _revision = view.Revision;
-        PruneLeftovers(root);
+        PruneExpired(root);
         if (!File.Exists(_path)) return;
 
         try
         {
-            var saved = JsonSerializer.Deserialize<Entry>(File.ReadAllText(_path));
-            if (!Valid(saved) || saved.Earlier?.Any(item => !Valid(item) || item.Earlier != null) == true)
-                throw new JsonException();
+            var saved = ReadEntry(_path);
             _earlier = saved.Earlier ?? [];
             _entry = saved with { Earlier = null };
         }
@@ -49,24 +48,51 @@ internal sealed class SheetDraft
         entry.Ids.Length == entry.Values.Length && !entry.Ids.Any(string.IsNullOrWhiteSpace) &&
         !entry.Values.Any(value => value == null);
 
-    // Never expire a player's usable draft. Only remove old files created by failed writes or parsing.
-    private static void PruneLeftovers(string root)
+    private static Entry ReadEntry(string path)
+    {
+        var saved = JsonSerializer.Deserialize<Entry>(File.ReadAllText(path));
+        if (!Valid(saved) || saved.Earlier?.Any(item => !Valid(item) || item.Earlier != null) == true)
+            throw new JsonException();
+        return saved;
+    }
+
+    // A player can lose access to the original scope after a move, a character switch or a role change.
+    // Age out the whole inactive file, including earlier answers, even when that sheet never opens again.
+    internal static void PruneExpired(string root)
     {
         if (!Directory.Exists(root)) return;
-        var cutoff = DateTime.UtcNow.AddDays(-30);
+        var now = DateTime.UtcNow;
         try
         {
-            foreach (var file in new DirectoryInfo(root).EnumerateFiles("*.json.*"))
+            var directory = new DirectoryInfo(root);
+            if (directory.Attributes.HasFlag(FileAttributes.ReparsePoint)) return;
+            foreach (var file in directory.EnumerateFiles("*.json*"))
             {
-                if (file.LastWriteTimeUtc >= cutoff || file.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                var parts = file.Name.Split('.');
-                if (parts.Length != 4 || parts[0].Length != 64 || !parts[0].All(Uri.IsHexDigit) ||
-                    parts[1] != "json" || !Guid.TryParseExact(parts[2], "N", out _) || parts[3] is not ("tmp" or "invalid")) continue;
-                try { file.Delete(); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                try { PruneFile(file, now); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static void PruneFile(FileInfo file, DateTime now)
+    {
+        var modified = file.LastWriteTimeUtc;
+        if (modified >= now.AddDays(-30) || file.Attributes.HasFlag(FileAttributes.ReparsePoint)) return;
+        var parts = file.Name.Split('.');
+        if (parts.Length < 2 || parts[0].Length != 64 || !parts[0].All(Uri.IsHexDigit) || parts[1] != "json") return;
+        if (parts.Length == 2)
+        {
+            if (modified >= now.AddDays(-RetentionDays)) return;
+            _ = ReadEntry(file.FullName); // Unknown files are never candidates for automatic deletion.
+        }
+        else if (parts.Length != 4 || !Guid.TryParseExact(parts[2], "N", out _) || parts[3] is not ("tmp" or "invalid"))
+        {
+            return;
+        }
+
+        file.Refresh();
+        if (file.Exists && file.LastWriteTimeUtc == modified && !file.Attributes.HasFlag(FileAttributes.ReparsePoint)) file.Delete();
     }
 
     public string[] Values => _entry?.Values;

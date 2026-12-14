@@ -365,6 +365,75 @@ public class CharacterSheetTextTests
     }
 
     [VisualTheory]
+    [InlineData(1.0)]
+    [InlineData(1.25)]
+    public void Refreshing_the_saved_sheet_updates_the_editor_without_repeating_the_conflict(double scale)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, scale);
+        var root = Directory.CreateTempSubdirectory();
+        SheetDraft Open(CharacterSheetViewMessage message) => new(root.FullName, "host", "alice", message);
+        try
+        {
+            var view = EditableSheet();
+            var draft = Open(view);
+            draft.Stage(["keep me"]);
+            draft.Flush();
+            var path = Assert.Single(Directory.GetFiles(root.FullName));
+            var original = File.ReadAllBytes(path);
+            view.Revision = "v2";
+            view.Fields[0].Value = "server";
+            var fresh = EditableSheet();
+            fresh.Revision = "v3";
+            fresh.Fields[0].FieldId = "newfield";
+            fresh.Fields[0].Value = "latest";
+            CharacterSheetSaveRequest? sent = null;
+            using (var dialog = new CharacterSheetDialog(host.Api, view, request => sent = request, draftFactory: Open))
+            {
+                Invoke(dialog, "OpenSavedSheet");
+                dialog.SetView(fresh);
+                Assert.Equal("latest", Area(dialog).GetText());
+                Assert.Equal(original, File.ReadAllBytes(path));
+                Assert.Null(sent);
+                Area(dialog).OnFocusGained();
+                Area(dialog).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'X' });
+                Invoke(dialog, "OnSave");
+                Assert.Equal("v3", sent!.ExpectedRevision);
+                Assert.Equal("newfield", Assert.Single(sent.Fields).FieldId);
+            }
+
+            var active = Open(fresh);
+            Assert.True(active.CanRestore);
+            Assert.Contains("X", Assert.Single(active.Values));
+            active.Discard();
+            Assert.Equal(original, File.ReadAllBytes(path));
+            using var reopened = new CharacterSheetDialog(host.Api, fresh, _ => Assert.Fail("No automatic save"), draftFactory: Open);
+            Invoke(reopened, "RecoverDraft");
+            Assert.Contains("keep me", host.Api.Input.ClipboardText);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [VisualTheory]
+    [InlineData(1.0)]
+    public void A_stale_editor_without_storage_blocks_repeat_saves_but_still_confirms_close(double scale)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, scale);
+        var requests = 0;
+        using var dialog = new CharacterSheetDialog(host.Api, EditableSheet(), _ => requests++, draftFactory: _ => null!);
+        Assert.True(dialog.TryOpen());
+        Area(dialog).OnFocusGained();
+        Area(dialog).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'X' });
+        Invoke(dialog, "OnSave");
+        Assert.False(dialog.OnSaveRejected(CharacterSheetViewMessage.ErrorCodeStale));
+        Assert.False(dialog.SingleComposer.GetButton("saveButton").Enabled);
+        Invoke(dialog, "OnSave");
+        Assert.Equal(1, requests);
+        Assert.False(dialog.TryClose());
+        AnswerDiscard(host, false);
+        Assert.Equal("X", Area(dialog).GetText());
+    }
+
+    [VisualTheory]
     [InlineData(false)]
     [InlineData(true)]
     public void A_lost_save_reply_does_not_prompt_for_identical_server_answers(bool admin)

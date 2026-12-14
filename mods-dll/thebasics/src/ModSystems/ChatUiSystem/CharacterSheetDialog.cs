@@ -197,7 +197,7 @@ public class CharacterSheetDialog : GuiDialog
 
     // A rejected save must lead to the conflict prompt on reopen, not delete the draft.
     private bool ShouldConfirmDiscard() =>
-        !_forceClose && HasUnsavedChanges() && !(_keepDraftOnClose && FlushDraft());
+        !_forceClose && HasUnsavedChanges() && !(_keepDraftOnClose && _localDraft?.Values != null && FlushDraft());
 
     public bool TryCloseFromParent(Action afterDiscardConfirmed)
     {
@@ -261,8 +261,12 @@ public class CharacterSheetDialog : GuiDialog
                 if (view.Success) _keepDraftOnClose = false;
             }
             _view = view;
-            if (!view.IsSaveResponse && _preservedInputs == null && _submittedValues == null &&
-                (changedRevision || _localDraft?.HasEarlierDrafts != true)) LoadDraft();
+            if (!view.IsSaveResponse && _preservedInputs == null && _submittedValues == null)
+            {
+                // Refresh the revision and field IDs without asking about the draft the player chose to keep again.
+                var keepEarlier = _localDraft?.HasEarlierDrafts == true;
+                if (changedRevision || !keepEarlier) LoadDraft(keepEarlier: keepEarlier);
+            }
         }
         try { ComposeDialog(); }
         finally { _preservedInputs = null; }
@@ -273,10 +277,10 @@ public class CharacterSheetDialog : GuiDialog
         var stale = errorCode == CharacterSheetViewMessage.ErrorCodeStale && _submittedValues != null;
         _submittedValues = null;
         _draftState.ApplyResponse(JsonConvert.SerializeObject(CaptureInputValues()), SnapshotValues(_view), false);
-        if (!stale || _localDraft?.Values == null) return false;
+        if (!stale) return false;
         _keepDraftOnClose = true;
         if (SingleComposer?.GetButton("saveButton") is { } save) save.Enabled = false;
-        return FlushDraft();
+        return _localDraft?.Values != null && FlushDraft();
     }
 
     internal void OnRequestFailed()
@@ -304,7 +308,7 @@ public class CharacterSheetDialog : GuiDialog
         return false;
     }
 
-    private void LoadDraft(bool cached = false)
+    private void LoadDraft(bool cached = false, bool keepEarlier = false)
     {
         // Finish the previous character's draft before changing the storage scope.
         FlushDraft();
@@ -319,8 +323,12 @@ public class CharacterSheetDialog : GuiDialog
         WithStorage(() => _localDraft = _draftFactory(_view));
         // A cached preview may predate a server edit. Wait for the fresh reply before removing anything.
         if (!cached && _localDraft?.Values != null) WithStorage(() => _localDraft.RemoveAlreadySaved(_view));
+        if (keepEarlier && _localDraft?.Values != null) _localDraft.KeepForLater();
         _recovering = _localDraft?.Values != null;
     }
+
+    internal static string DraftDirectory(ICoreClientAPI api) =>
+        System.IO.Path.Combine(api.GetOrCreateDataPath("ModData"), "thebasics", "sheet-drafts");
 
     private SheetDraft CreateDraft(CharacterSheetViewMessage view)
     {
@@ -328,8 +336,7 @@ public class CharacterSheetDialog : GuiDialog
         var connection = (capi.World as Vintagestory.Client.NoObf.ClientMain)?.Connectdata;
         if (string.IsNullOrEmpty(account) || (!capi.IsSinglePlayer && string.IsNullOrEmpty(connection?.Host))) return null;
         var server = capi.IsSinglePlayer ? "local" : $"{connection.Host}:{connection.Port}";
-        return new SheetDraft(System.IO.Path.Combine(capi.GetOrCreateDataPath("ModData"),
-            "thebasics", "sheet-drafts"), server, account, view);
+        return new SheetDraft(DraftDirectory(capi), server, account, view);
     }
 
     private string[] EditableValues(int changed = -1, string value = null) => _view.Fields
@@ -355,6 +362,7 @@ public class CharacterSheetDialog : GuiDialog
         var restore = _localDraft.CanRestore;
         var text = _copyFeedback ?? Lang.Get(restore ? "thebasics:charsheet-draft-found" : "thebasics:charsheet-draft-conflict");
         if (multiple) text = Lang.Get("thebasics:charsheet-draft-count", _localDraft.Count) + "\n" + text;
+        text += "\n" + Lang.Get("thebasics:charsheet-draft-expiry", SheetDraft.RetentionDays);
         var composer = capi.Gui.CreateCompo("thebasics-character-sheet-recovery", layout.DialogBounds)
             .AddShadedDialogBG(layout.BodyBounds).AddDialogTitleBar(GetDialogTitle(), OnTitleBarCloseClicked)
             .BeginChildElements(layout.BodyBounds)

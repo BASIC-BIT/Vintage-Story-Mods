@@ -67,6 +67,39 @@ public class SheetDraftTests : IDisposable
         Assert.True(File.Exists(recent));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ExpiredHistoryIsCleanedUpWithoutReopeningTheOriginalScope(bool admin)
+    {
+        _view.IsAdminView = admin;
+        Persist("first");
+        _view.Revision = "v2";
+        var next = Open();
+        next.KeepForLater();
+        next.Stage(["second"]);
+        next.Flush();
+        var abandoned = Assert.Single(Directory.GetFiles(_root));
+        var now = DateTime.UtcNow;
+        File.SetLastWriteTimeUtc(abandoned, now.AddDays(-89));
+        _view.IsAdminView = false;
+        _view.CharacterId = "new character";
+        var fresh = Open("new-address");
+        Assert.Null(fresh.Values);
+        fresh.Stage(["recent"]);
+        fresh.Flush();
+        Assert.True(File.Exists(abandoned));
+
+        File.SetLastWriteTimeUtc(abandoned, now.AddDays(-91));
+        var unrelated = Path.Combine(_root, new string('A', 64) + ".json");
+        File.WriteAllText(unrelated, "{}");
+        File.SetLastWriteTimeUtc(unrelated, now.AddDays(-91));
+
+        Assert.Equal("recent", Assert.Single(Open("new-address").Values));
+        Assert.False(File.Exists(abandoned));
+        Assert.True(File.Exists(unrelated));
+    }
+
     [Fact]
     public void DiscardBeforeFirstFlushCannotRecreateTheDraft()
     {

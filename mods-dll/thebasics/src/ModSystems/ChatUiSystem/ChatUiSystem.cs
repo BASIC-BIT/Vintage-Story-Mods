@@ -137,6 +137,9 @@ public class ChatUiSystem : ModSystem
 
         RegisterForServerSideConfig();
         RegisterCharacterSheetUi(api);
+        // Also clean up drafts for admins who can no longer open an editable sheet.
+        try { SheetDraft.PruneExpired(CharacterSheetDialog.DraftDirectory(api)); }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { }
 
         // Renderer is cheap when disabled; keep it always registered.
         _typingIndicatorRenderer = new TypingIndicatorRenderer(api);
