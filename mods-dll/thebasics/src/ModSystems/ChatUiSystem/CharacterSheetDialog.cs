@@ -250,15 +250,24 @@ public class CharacterSheetDialog : GuiDialog
         {
             // Never silently rebase unsent answers onto someone else's changes.
             var changedRevision = _view.Revision != view.Revision;
-            if (!view.IsSaveResponse && changedRevision && HasUnsavedChanges()) return;
+            if (!view.IsSaveResponse && changedRevision && (_submittedValues != null || HasUnsavedChanges())) return;
             var inputs = CaptureInputValues();
             if (_draftState.ApplyResponse(JsonConvert.SerializeObject(inputs), SnapshotValues(view), view.Success, view.IsSaveResponse))
                 _preservedInputs = inputs;
             if (view.IsSaveResponse)
             {
-                WithStorage(() => _localDraft?.Complete(view.Success, _submittedValues, view.Revision));
+                WithStorage(() => _localDraft?.Complete(view, _submittedValues));
                 _submittedValues = null;
-                if (view.Success) _keepDraftOnClose = false;
+                if (view.Success)
+                {
+                    _keepDraftOnClose = false;
+                    _recovering = _localDraft?.Values != null && !_localDraft.CanRestore;
+                    if (_recovering)
+                    {
+                        _copyFeedback = null;
+                        CancelDiscardConfirmation();
+                    }
+                }
             }
             _view = view;
             if (!view.IsSaveResponse && _preservedInputs == null && _submittedValues == null)
@@ -389,6 +398,7 @@ public class CharacterSheetDialog : GuiDialog
     {
         void Open()
         {
+            if (!FlushDraft()) return;
             _localDraft.KeepForLater();
             _recovering = false;
             ComposeDialog();

@@ -15,7 +15,7 @@ internal sealed class SheetDraft
     private sealed record Entry(string Revision, string[] Ids, string[] Values, Entry[] Earlier = null);
     private Entry[] _earlier = [];
     private readonly string _path;
-    private readonly string[] _ids;
+    private string[] _ids;
     private string _revision;
     private Entry _entry;
 
@@ -23,7 +23,7 @@ internal sealed class SheetDraft
     {
         var key = JsonSerializer.SerializeToUtf8Bytes(new { server, view.WorldKey, account, view.TargetPlayerUid, view.CharacterId, view.IsAdminView });
         _path = Path.Combine(root, Convert.ToHexString(SHA256.HashData(key)) + ".json");
-        _ids = view.Fields.Where(field => field.CanEdit).Select(field => field.FieldId).ToArray();
+        _ids = EditableIds(view);
         _revision = view.Revision;
         PruneExpired(root);
         if (!File.Exists(_path)) return;
@@ -42,6 +42,9 @@ internal sealed class SheetDraft
             File.SetLastWriteTimeUtc(invalid, DateTime.UtcNow);
         }
     }
+
+    private static string[] EditableIds(CharacterSheetViewMessage view) =>
+        view.Fields.Where(field => field.CanEdit).Select(field => field.FieldId).ToArray();
 
     private static bool Valid(Entry entry) =>
         !string.IsNullOrWhiteSpace(entry?.Revision) && entry.Ids != null && entry.Values != null &&
@@ -135,12 +138,18 @@ internal sealed class SheetDraft
         Pending = true;
     }
 
-    public void Complete(bool success, string[] submitted, string revision)
+    public void Complete(CharacterSheetViewMessage response, string[] submitted)
     {
-        if (!success || submitted == null) return;
-        _revision = revision;
-        // Edits made while waiting now build on the accepted save.
-        if (_entry != null) Stage(Values.SequenceEqual(submitted) ? null : Values);
+        if (!response.Success) return;
+        _ids = EditableIds(response);
+        _revision = response.Revision;
+        if (_entry != null && submitted != null)
+        {
+            // Never relabel text typed during a save if the reply changed the editable fields.
+            // Keep the original entry for copying and use the new IDs for subsequent edits.
+            if (Values.SequenceEqual(submitted)) Stage(null);
+            else if (_entry.Ids.SequenceEqual(_ids)) Stage(Values);
+        }
         Flush();
     }
 

@@ -313,14 +313,17 @@ public class SheetDraftTests : IDisposable
     public void FailureRetainsDraftAndAcknowledgementOnlyClearsSubmittedVersion()
     {
         var draft = Persist("submitted");
-        draft.Complete(false, ["submitted"], "v1");
+        _view.Success = false;
+        draft.Complete(_view, ["submitted"]);
         Assert.True(Open().CanRestore);
         draft.Stage(["later"]);
-        draft.Complete(true, ["submitted"], "v2");
+        _view.Success = true;
         _view.Revision = "v2";
+        draft.Complete(_view, ["submitted"]);
         Assert.True(Open().CanRestore);
         Assert.Equal("later", Assert.Single(Open().Values));
-        draft.Complete(true, ["later"], "v3");
+        _view.Revision = "v3";
+        draft.Complete(_view, ["later"]);
         Assert.Null(Open().Values);
     }
 

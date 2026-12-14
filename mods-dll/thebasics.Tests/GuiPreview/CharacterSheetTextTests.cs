@@ -118,6 +118,72 @@ public class CharacterSheetTextTests
     }
 
     [VisualTheory]
+    [InlineData("add")]
+    [InlineData("remove")]
+    [InlineData("readonly")]
+    [InlineData("rename")]
+    [InlineData("rename-while-typing")]
+    public void Save_reply_with_changed_fields_keeps_answers_under_their_own_ids(string change)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, 1);
+        var root = Directory.CreateTempSubdirectory();
+        SheetDraft Open(CharacterSheetViewMessage message) => new(root.FullName, "host", "alice", message);
+        try
+        {
+            var view = EditableSheet();
+            var reply = EditableSheet();
+            reply.IsSaveResponse = true;
+            reply.Revision = "v2";
+            reply.Fields[0].Value = "A";
+            var extra = new CharacterSheetFieldViewMessage { FieldId = "extra", Label = "Extra", CanEdit = true, Value = "server" };
+            if (change == "add") reply.Fields.Add(extra);
+            else if (change == "remove") view.Fields.Add(extra);
+            else if (change == "readonly")
+            {
+                view.Fields.Add(extra);
+                reply.Fields.Add(new CharacterSheetFieldViewMessage { FieldId = "extra", Label = "Extra", Value = "server" });
+            }
+            else reply.Fields[0].FieldId = "renamed";
+
+            string next;
+            using (var dialog = new CharacterSheetDialog(host.Api, view, _ => { }, draftFactory: Open))
+            {
+                Area(dialog).OnFocusGained();
+                Area(dialog).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'A' });
+                Invoke(dialog, "OnSave");
+                if (change == "rename-while-typing")
+                    Area(dialog).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'B' });
+                dialog.SetView(reply);
+                if (change == "rename-while-typing")
+                {
+                    Assert.Null(dialog.SingleComposer.GetElement("saveButton"));
+                    Assert.False(Open(reply).CanRestore);
+                    Invoke(dialog, "RecoverDraft");
+                    Assert.Equal("bio: AB", host.Api.Input.ClipboardText);
+                    Invoke(dialog, "OpenSavedSheet");
+                }
+                else Assert.Null(Open(reply).Values);
+
+                Area(dialog).OnFocusGained();
+                Area(dialog).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'C' });
+                next = Area(dialog).GetText();
+                Assert.Contains("C", next);
+            }
+
+            var stored = Open(reply);
+            Assert.True(stored.CanRestore);
+            Assert.Equal(change == "add" ? new[] { next, "server" } : new[] { next }, stored.Values);
+            Assert.Empty(root.GetFiles("*.invalid"));
+            if (change == "rename-while-typing")
+            {
+                stored.Discard();
+                Assert.Equal("bio: AB", Open(reply).CopyText());
+            }
+        }
+        finally { root.Delete(true); }
+    }
+
+    [VisualTheory]
     [InlineData(1.0)]
     public void Stale_save_keeps_the_last_keystroke_on_normal_close_and_opens_the_copy_prompt(double scale)
     {
@@ -353,8 +419,8 @@ public class CharacterSheetTextTests
             var active = Open(view);
             Assert.True(active.CanRestore);
             Assert.Contains("X", Assert.Single(active.Values));
-            active.Complete(true, active.Values, "v3");
             view.Revision = "v3";
+            active.Complete(view, active.Values);
             var kept = Open(view);
             Assert.False(kept.CanRestore);
             Assert.Equal("keep me", Assert.Single(kept.Values));
