@@ -281,6 +281,8 @@
   "charsheet-gui-options": "Options: {0}",
   "charsheet-gui-saved": "Character sheet saved for {0}.",
   "charsheet-close-unsaved-confirm": "Discard your unsaved character sheet changes and local draft?",
+  "charsheet-close-no-draft": "Discard your unsaved changes? Cancel to copy any text you want to keep.",
+  "charsheet-changed": "Sheet changed",
   "charsheet-close-unsaved-earlier": "Discard these changes? You'll see your earlier draft the next time you open this sheet.",
   "charsheet-stale": "The sheet changed and your edits weren't saved. Copy any text you want to keep, then close and reopen the sheet.",
   "charsheet-stale-kept": "The saved sheet changed. Your draft is still on this device. Close and reopen this character's sheet to copy your edits.",

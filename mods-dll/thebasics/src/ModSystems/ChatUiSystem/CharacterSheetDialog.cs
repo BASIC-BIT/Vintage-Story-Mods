@@ -250,7 +250,12 @@ public class CharacterSheetDialog : GuiDialog
         {
             // Never silently rebase unsent answers onto someone else's changes.
             var changedRevision = _view.Revision != view.Revision;
-            if (!view.IsSaveResponse && changedRevision && (_submittedValues != null || HasUnsavedChanges())) return;
+            if (!view.IsSaveResponse && changedRevision && (_submittedValues != null || HasUnsavedChanges()))
+            {
+                // Update only the footer so a refresh cannot move the caret or replace the submitted revision.
+                SingleComposer?.GetDynamicText("sheetChanged")?.SetNewText(Lang.Get("thebasics:charsheet-changed"));
+                return;
+            }
             var inputs = CaptureInputValues();
             if (_draftState.ApplyResponse(JsonConvert.SerializeObject(inputs), SnapshotValues(view), view.Success, view.IsSaveResponse))
                 _preservedInputs = inputs;
@@ -327,7 +332,8 @@ public class CharacterSheetDialog : GuiDialog
         _localDraft = null;
         _submittedValues = null;
         _recovering = false;
-        if (_onSave == null || !_view.CanEdit || !_view.Success || string.IsNullOrEmpty(_view.Revision)
+        // Admin sheets can include staff notes. Never read or record local drafts in this mode.
+        if (_onSave == null || _view.IsAdminView || !_view.CanEdit || !_view.Success || string.IsNullOrEmpty(_view.Revision)
             || string.IsNullOrEmpty(_view.WorldKey) || string.IsNullOrEmpty(_view.TargetPlayerUid)) return;
         WithStorage(() => _localDraft = _draftFactory(_view));
         if (_localDraft?.Quarantined == true)
@@ -345,7 +351,8 @@ public class CharacterSheetDialog : GuiDialog
     {
         var account = capi.World?.Player?.PlayerUID;
         var connection = (capi.World as Vintagestory.Client.NoObf.ClientMain)?.Connectdata;
-        if (string.IsNullOrEmpty(account) || (!capi.IsSinglePlayer && string.IsNullOrEmpty(connection?.Host))) return null;
+        if (string.IsNullOrEmpty(account) || account != view.TargetPlayerUid ||
+            (!capi.IsSinglePlayer && string.IsNullOrEmpty(connection?.Host))) return null;
         var server = capi.IsSinglePlayer ? "local" : $"{connection.Host}:{connection.Port}";
         return new SheetDraft(DraftDirectory(capi), server, account, view);
     }
@@ -405,8 +412,7 @@ public class CharacterSheetDialog : GuiDialog
     {
         void Open()
         {
-            if (!FlushDraft()) return;
-            _localDraft.KeepForLater();
+            if (!FlushDraft() || _localDraft?.KeepForLater() != true) return;
             _recovering = false;
             ComposeDialog();
         }
@@ -699,6 +705,8 @@ public class CharacterSheetDialog : GuiDialog
     {
         if (_templateBounds == null && _view?.CanEdit == true && _view.Success)
         {
+            composer.AddDynamicText("", CairoFont.WhiteSmallText().WithFontSize(14).WithColor(new[] { 1d, .8, .4, 1d }).WithOrientation(EnumTextOrientation.Center),
+                ElementBounds.Fixed(252, buttonY + 6, 124, 22), "sheetChanged");
             composer.AddSmallButton(Lang.Get("Save"), OnSave, ElementBounds.Fixed(DialogWidth - 142, buttonY, 120, buttonHeight), EnumButtonStyle.Normal, "saveButton");
             if (_keepDraftOnClose) composer.GetButton("saveButton").Enabled = false;
         }
@@ -1144,8 +1152,9 @@ public class CharacterSheetDialog : GuiDialog
             return;
         }
 
-        var prompt = _keepDraftOnClose ? "thebasics:charsheet-draft-write-failed" :
-            _localDraft?.HasEarlierDrafts == true ? "thebasics:charsheet-close-unsaved-earlier" : "thebasics:charsheet-close-unsaved-confirm";
+        var prompt = _localDraft == null ? "thebasics:charsheet-close-no-draft" :
+            _keepDraftOnClose ? "thebasics:charsheet-draft-write-failed" :
+            _localDraft.HasEarlierDrafts ? "thebasics:charsheet-close-unsaved-earlier" : "thebasics:charsheet-close-unsaved-confirm";
         _unsavedCloseConfirm = new GuiDialogConfirm(capi, Lang.Get(prompt), ok =>
         {
             _unsavedCloseConfirm = null;

@@ -345,6 +345,20 @@ public class SheetDraftTests : IDisposable
     }
 
     [Fact]
+    public void KeepingAnEmptyOrUnwrittenDraftLeavesThePendingEditAlone()
+    {
+        var draft = Open();
+        draft.KeepForLater();
+        Assert.Equal(0, draft.Count);
+        draft.Stage(["unsent"]);
+        draft.KeepForLater();
+        Assert.True(draft.Pending);
+        Assert.False(draft.HasEarlierDrafts);
+        draft.Flush();
+        Assert.Equal("unsent", Assert.Single(Open().Values));
+    }
+
+    [Fact]
     public void FailureRetainsDraftAndAcknowledgementOnlyClearsSubmittedVersion()
     {
         var draft = Persist("submitted");

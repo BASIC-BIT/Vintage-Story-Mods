@@ -540,6 +540,58 @@ public class CharacterSheetTextTests
     }
 
     [VisualTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Admin_edits_never_open_local_storage_and_still_check_the_server_revision(bool self)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, 1);
+        var view = EditableSheet();
+        view.TargetPlayerUid = self ? "alice" : "bob";
+        view.IsAdminView = true;
+        view.Fields[0].Visibility = "admin";
+        CharacterSheetSaveRequest? request = null;
+        using var editor = new CharacterSheetDialog(host.Api, view, save => request = save,
+            draftFactory: _ => throw new InvalidOperationException("Admin sheets must not access draft storage."));
+        editor.SetView(view);
+        Area(editor).OnFocusGained();
+        Area(editor).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'A' });
+        host.SetClock(450);
+        host.RenderGuiDialog(editor, 0);
+        Invoke(editor, "OnSave");
+        Assert.True(request!.IsAdminAction);
+        Assert.Equal(view.TargetPlayerUid, request.TargetPlayerUid);
+        Assert.Equal("v1", request.ExpectedRevision);
+        Assert.Equal("A", Assert.Single(request.Fields).Value);
+        Assert.False(editor.OnSaveRejected(CharacterSheetViewMessage.ErrorCodeStale));
+        Assert.Equal("A", Area(editor).GetText());
+        Assert.Equal("", host.Api.Input.ClipboardText);
+    }
+
+    [VisualTheory]
+    [InlineData(1.0)]
+    [InlineData(1.5)]
+    public void Dirty_refresh_warns_without_interrupting_input_or_changing_the_revision(double scale)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, scale);
+        CharacterSheetSaveRequest? sent = null;
+        using var dialog = new CharacterSheetDialog(host.Api, EditableSheet(), save => sent = save, draftFactory: _ => null!);
+        var area = Area(dialog);
+        area.OnFocusGained();
+        area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'X' });
+        var update = EditableSheet();
+        update.Revision = "v2";
+        update.Fields[0].Value = "server";
+        dialog.SetView(update);
+        Assert.Same(area, Area(dialog));
+        Assert.Equal("Sheet changed", dialog.SingleComposer.GetDynamicText("sheetChanged")?.GetText());
+        area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'Y' });
+        Assert.Equal("XY", area.GetText());
+        Invoke(dialog, "OnSave");
+        Assert.Equal("v1", sent!.ExpectedRevision);
+        Assert.Equal("XY", Assert.Single(sent.Fields).Value);
+    }
+
+    [VisualTheory]
     [InlineData(1.0)]
     public void A_stale_editor_without_storage_blocks_repeat_saves_but_still_confirms_close(double scale)
     {
@@ -579,7 +631,8 @@ public class CharacterSheetTextTests
                 Invoke(editor, "OnSave");
                 // Leave before the server can acknowledge the save.
             }
-            Assert.Equal("A", Assert.Single(Open(view).Values));
+            if (admin) Assert.Empty(root.GetFiles());
+            else Assert.Equal("A", Assert.Single(Open(view).Values));
             view.Revision = "v2";
             view.Fields[0].Value = Assert.Single(request!.Fields).Value;
             using var reopened = new CharacterSheetDialog(host.Api, view, _ => Assert.Fail("No repeat save"), draftFactory: Open);

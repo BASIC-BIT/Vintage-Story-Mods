@@ -128,11 +128,12 @@ internal sealed class SheetDraft
 
     // Editing the saved sheet must not overwrite an earlier, conflicted draft.
     // Leave the file untouched until there are new edits to record.
-    public void KeepForLater()
+    public bool KeepForLater()
     {
-        if (_entry == null || Pending) throw new InvalidOperationException("Expected a stored draft.");
+        if (_entry == null || Pending) return false;
         _earlier = [_entry, .. _earlier];
         _entry = null;
+        return true;
     }
 
     public bool Stage(string[] values)
