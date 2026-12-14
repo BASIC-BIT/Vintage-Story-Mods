@@ -176,8 +176,12 @@ internal sealed partial class ServerModsDialog
 
     private UpdateRequest CatalogQuery(int page) => new()
     {
-        Action = "browse", SearchText = catalogSearch.Trim(), Sort = catalogSort, TagId = catalogTag,
-        AllGameVersions = allGameVersions, Page = page
+        Action = "browse",
+        SearchText = catalogSearch.Trim(),
+        Sort = catalogSort,
+        TagId = catalogTag,
+        AllGameVersions = allGameVersions,
+        Page = page
     };
 
     private bool SearchCatalog(int page)

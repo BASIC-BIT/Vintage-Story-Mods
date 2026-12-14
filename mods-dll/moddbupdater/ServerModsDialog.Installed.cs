@@ -198,7 +198,8 @@ internal sealed partial class ServerModsDialog
                 }, space - 56, top, 56, "clear-search");
             var filterWidth = compact ? 99 : 143;
             var checkWidth = compact ? 89 : 125;
-            Button(composer, updatesOnly ? "Show all" : OperatorView.UpdateFilter(rows), ToggleUpdates,
+            var filterLabel = compact ? "Updates" : updatesOnly ? "Updates only" : OperatorView.UpdateFilter(rows);
+            Button(composer, filterLabel, ToggleUpdates,
                 width - checkWidth - filterWidth - 7, top, filterWidth, "updates-filter",
                 updatesOnly ? Style.SelectedTab : Style.Secondary);
             Button(composer, "Check all", () => Request("checkall"), width - checkWidth, top, checkWidth, "check-all",
@@ -267,7 +268,7 @@ internal sealed partial class ServerModsDialog
         top += 23;
         var explanation = uncheckedMod
             ? compactDetail ? "Check this mod compares your version with stable releases on ModDB. It won’t change any files."
-                : "Check all compares installed mods with stable releases on ModDB. It won’t download or change any files."
+                : "Check for stable releases on ModDB. This won’t download or change any files."
             : item.Stale ? "The last check failed. Check this mod again before choosing a version."
             : item.CheckDetail;
         var canReview = item.Status != "Pinned" && (item.Status != "Blocked" || item.CheckedAt.Length > 0);
@@ -277,7 +278,7 @@ internal sealed partial class ServerModsDialog
         if (end - top >= 115 && uncheckedMod && !HasTrial && draft.Count == 0 && canReview)
         {
             AddSteps(composer, "How updates work", "1    Choose a version and verify the download.",
-                "2    Confirm Load on next restart.", "3    Restart through your host and rejoin.", x, top, width);
+                "2    Confirm what to load on restart.", "3    Restart through your host and rejoin.", x, top, width);
         }
         else if (end - top >= 45 && draft.TryGetValue(item.Id, out var change))
         {

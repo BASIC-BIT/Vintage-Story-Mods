@@ -10,9 +10,15 @@ internal sealed partial class UpdaterService
             if (detail is null) return new("ModDB no longer lists this mod.");
             var entry = new CatalogEntry
             {
-                Id = request.ModId, Name = detail.Name, Summary = detail.Description, Side = detail.Side,
-                Author = detail.Author, Tags = detail.Tags, Thumbnail = detail.LogoUrl ?? "",
-                Images = detail.ImageUrls, Url = detail.PublicUrl
+                Id = request.ModId,
+                Name = detail.Name,
+                Summary = detail.Description,
+                Side = detail.Side,
+                Author = detail.Author,
+                Tags = detail.Tags,
+                Thumbnail = detail.LogoUrl ?? "",
+                Images = detail.ImageUrls,
+                Url = detail.PublicUrl
             };
             return new($"{entry.Name}\n{entry.Url}\n{entry.Summary}", CatalogDetail: entry);
         }
@@ -33,8 +39,14 @@ internal sealed partial class UpdaterService
 
         var entries = page.Mods.Select(item => new CatalogEntry
         {
-            Id = item.Id, Name = item.Name, Summary = item.Summary, Author = item.Author,
-            Tags = item.Tags, Side = item.Side, Thumbnail = item.LogoUrl ?? "", Url = item.PublicUrl
+            Id = item.Id,
+            Name = item.Name,
+            Summary = item.Summary,
+            Author = item.Author,
+            Tags = item.Tags,
+            Side = item.Side,
+            Thumbnail = item.LogoUrl ?? "",
+            Url = item.PublicUrl
         }).ToArray();
         var text = entries.Length == 0 ? "No mods match this search."
             : string.Join('\n', entries.Select(item => $"{item.Id} · {item.Name}"));

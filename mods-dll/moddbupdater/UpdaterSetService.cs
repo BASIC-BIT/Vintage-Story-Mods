@@ -72,7 +72,8 @@ internal sealed partial class UpdaterService
                 {
                     Heading = "Couldn’t verify changes",
                     Summary = "Resolve the conflicts below and verify your changes again.",
-                    DetailsLabel = "Conflicts", Details = details
+                    DetailsLabel = "Conflicts",
+                    Details = details
                 });
             }
 
@@ -237,7 +238,7 @@ internal sealed partial class UpdaterService
     {
         var (heading, summary, actions) = trial.Phase switch
         {
-            TrialPhase.Verified => (trial.Members.Length == 1 ? "Download verified" : "Downloads verified", "ZIP and dependency checks passed. Only load mods from authors you trust. Load on next restart swaps the Mods folder and keeps the original for rollback.", new[] { "arm", "recheck", "discard" }),
+            TrialPhase.Verified => (trial.Members.Length == 1 ? "Download verified" : "Downloads verified", "ZIP and dependency checks passed. Once you confirm, the server swaps the Mods folder and keeps the original for rollback. Only load mods from authors you trust.", new[] { "arm", "recheck", "discard" }),
             TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The new files are in place. Any restart can now load these changes. Restart through your host, then rejoin.", ["cancel"]),
             TrialPhase.Armed when SetCandidateLoaded(inventory, trial) => ("Changes loaded", "The server loaded every selected ZIP and started the world. Check that the mods work before you keep the changes.", ["accept", "rollback"]),
             TrialPhase.Armed => ("Couldn’t confirm all changes", "Check the server log to see which versions loaded.", ["rollback"]),
@@ -276,9 +277,12 @@ internal sealed partial class UpdaterService
                 + "\nThis full copy stays on disk after the next update. Archive it once you no longer need it.";
         var presentation = new UpdatePresentation
         {
-            Heading = heading, Summary = summary, Context = count,
+            Heading = heading,
+            Summary = summary,
+            Context = count,
             DetailsLabel = restoring ? "Rollback changes" : trial.Phase == TrialPhase.Cancelled ? "Cancelled versions" : "Selected releases",
-            Details = changes, RollbackChanges = rollbackChanges
+            Details = changes,
+            RollbackChanges = rollbackChanges
         };
         return new($"{heading}\n{summary}\n{changes}" + (recovery.Length == 0 ? "" : $"\n\n{recovery}"), actions, TrialId: trial.Id,
             Presentation: presentation, TrialSummary: ModSetJournal.IsTerminal(trial) ? "" : $"{heading}  ·  {count}",

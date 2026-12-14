@@ -48,7 +48,7 @@ internal sealed partial class ServerModsDialog
         if (draft.Count == 0)
         {
             AddEmpty(composer, "No versions selected",
-                "Use Select version on each release you want to check together. For just one mod, you can download and verify it directly from the release page.",
+                "Select a version of each mod to check them together. For just one mod, download and verify it directly from the release page.",
                 installed.Length > 0 ? "View installed" : "Browse ModDB",
                 () => SwitchSection(installed.Length > 0 ? Section.Installed : Section.Browse), top, width, bottom);
             return;
@@ -64,7 +64,7 @@ internal sealed partial class ServerModsDialog
         if (hasRoom && draftFailure is null)
         {
             var hint = HasTrial ? "Finish the pending changes in Update status before downloading more mods."
-                : "Verification leaves your Mods folder untouched. Load on next restart swaps the whole folder.";
+                : "Downloading leaves Mods untouched. You’ll confirm the folder swap separately.";
             top = AddText(composer, hint, Body(), 0, top, width, 47) + 7;
         }
         var rows = draft.Values.Select(item => new Row(item.ModId, item.Label,

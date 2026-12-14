@@ -24,9 +24,9 @@ internal sealed partial class ServerModsDialog
         top += 38;
         var steps = new (string Title, string Text)[]
         {
-            ("1    Choose a version", "Use Check all to find updates or Browse ModDB to find new mods. All versions shows older releases and explains which versions work on this server."),
-            ("2    Download and verify", "Download one mod from its release page. For several mods, use Select version on each and open Changes. Downloads stay outside the active Mods folder."),
-            ("3    Choose what loads on restart", "Save the recovery steps and a world backup. Load on next restart puts the files in place immediately. Restart the server through your host."),
+            ("1    Choose a version", "Check for updates in Installed or find new mods in Browse ModDB. Choose All versions to compare releases and see which ones work on this server."),
+            ("2    Download and verify", "Download one mod from its release page. For several mods, select a version for each and open Changes. Downloads stay outside the active Mods folder."),
+            ("3    Choose what loads on restart", "Save the recovery steps and back up the world. Once you confirm, the files are in place for the next restart. Restart the server through your host."),
             ("4    Keep changes or roll back", "Rejoin and open Update status. If the mods work, keep the changes. Otherwise roll back and restart. If startup fails, stop the server and follow your saved recovery steps.")
         };
         if (roomy)

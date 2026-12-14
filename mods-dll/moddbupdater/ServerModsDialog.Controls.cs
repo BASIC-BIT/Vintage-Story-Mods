@@ -145,7 +145,8 @@ internal sealed partial class ServerModsDialog
         double x, double y, double width, string key, Style style = Style.Secondary, bool enabled = true)
     {
         var button = new Choice(capi, ElementBounds.Fixed(x, y, width, 31), text, "", style, null,
-            () => !Busy && onClick()) { Enabled = !Busy && enabled };
+            () => !Busy && onClick())
+        { Enabled = !Busy && enabled };
         composer.AddInteractiveElement(button, key);
     }
 
@@ -215,7 +216,8 @@ internal sealed partial class ServerModsDialog
         {
             var button = new Choice(capi, ElementBounds.Fixed(0, y, rowWidth, rowHeight - 3),
                 entry.Label, entry.Status, entry.Id == selected ? Style.SelectedRow : Style.Row,
-                entry.Color, () => !Busy && select(entry.Id)) { Enabled = !Busy };
+                entry.Color, () => !Busy && select(entry.Id))
+            { Enabled = !Busy };
             composer.AddInteractiveElement(button, keyPrefix + entry.Id);
             y += rowHeight;
         }

@@ -70,7 +70,7 @@ internal sealed partial class UpdaterService : IDisposable
             {
                 var trialInfo = TrialBanner(inventory, directory);
                 return (await Browse(inventory, request, cancel)) with
-                    { TrialSummary = trialInfo.Summary, TrialState = trialInfo.State, GameVersion = inventory.Game };
+                { TrialSummary = trialInfo.Summary, TrialState = trialInfo.State, GameVersion = inventory.Game };
             }
             if (action is "review" or "versions")
             {
@@ -84,7 +84,9 @@ internal sealed partial class UpdaterService : IDisposable
                 {
                     var versions = catalog.Select(item => new ModVersionEntry
                     {
-                        Id = item.Release.Id, Version = item.Release.Version, Status = releases.Downgrades.Any(release => release.Id == item.Release.Id)
+                        Id = item.Release.Id,
+                        Version = item.Release.Version,
+                        Status = releases.Downgrades.Any(release => release.Id == item.Release.Id)
                             ? "Compatible downgrade" : item.BlockReason ?? (local is null ? "Compatible install" : "Compatible update")
                     }).ToArray();
                     var text = versions.Length == 0 ? "No public releases found on ModDB."
@@ -123,7 +125,9 @@ internal sealed partial class UpdaterService : IDisposable
                         + (advisory is null ? "" : $"\nVersion {advisory} targets an earlier game patch.");
                     return new($"{name} {local?.Version}. {explanation}", Presentation: new UpdatePresentation
                     {
-                        Heading = "No compatible update", Context = $"{name}  ·  {local?.Version}", Summary = explanation
+                        Heading = "No compatible update",
+                        Context = $"{name}  ·  {local?.Version}",
+                        Summary = explanation
                     });
                 }
                 var release = (selected ?? downgrade)!;
@@ -131,7 +135,7 @@ internal sealed partial class UpdaterService : IDisposable
                 var change = local is null ? $"{name} {release.Version}" : $"{name} {local.Version} → {release.Version}";
                 var presentation = new UpdatePresentation
                 {
-                    Heading = kind switch { "install" => "Install available", "downgrade" => "Older compatible release", _ => "Update available" },
+                    Heading = kind switch { "install" => "Available to install", "downgrade" => "Older compatible release", _ => "Update available" },
                     Context = change,
                     Summary = $"Vintage Story {release.Tag}  ·  ModDB release {release.Id}",
                     DetailsLabel = "Release notes",
@@ -152,7 +156,7 @@ internal sealed partial class UpdaterService : IDisposable
                 }
                 presentation.Summary += kind == "downgrade"
                     ? "\nOlder versions may not read newer save data. You’ll review the downgrade before downloading."
-                    : "\nDownloading leaves your active mods alone. To check several mods together, select a version for each.";
+                    : "\nDownloads stay outside Mods. To check several mods together, select a version for each.";
                 return new($"{summary}\n\nThe updater checks ZIP metadata and dependencies after download.",
                     kind == "downgrade" ? [] : [kind == "install" ? "install" : "download"], release.Id, Presentation: presentation,
                     ReviewedTarget: new ChangeTarget { ModId = id, ReleaseId = release.Id, Kind = kind, Label = change, Version = release.Version });
@@ -466,7 +470,7 @@ internal sealed partial class UpdaterService : IDisposable
             && Matches(inventory, trial.ModId, trial.CandidateVersion, trial.CandidatePath);
         var (heading, state, actions) = trial.Phase switch
         {
-            TrialPhase.Verified => ("Download verified", "ZIP and dependency checks passed. The file stays outside Mods until you choose Load on next restart. Only load mods from authors you trust.", new[] { "arm", "recheck", "discard" }),
+            TrialPhase.Verified => ("Download verified", "ZIP and dependency checks passed. The file stays outside Mods until you confirm what to load on restart. Only load mods from authors you trust.", new[] { "arm", "recheck", "discard" }),
             TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The server is still running the previous files. Any restart can now load this version. Restart through your host, then rejoin.", ["recheck", "cancel"]),
             TrialPhase.Armed when candidateLoaded => ("New version loaded", "The server loaded the selected ZIP and started the world. Check that the mod works before you keep the change.", ["accept", "rollback"]),
             TrialPhase.Armed => ("Couldn’t confirm the new version", "The server did not confirm that the expected ZIP loaded. Check the server log.", ["rollback"]),

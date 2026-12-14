@@ -365,7 +365,10 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
         if (action == "review") selectedRelease = releaseId;
         return Dispatch(new UpdateRequest
         {
-            Action = action, ModId = Selected, ReleaseId = releaseId, TrialId = trial?.TrialId ?? ""
+            Action = action,
+            ModId = Selected,
+            ReleaseId = releaseId,
+            TrialId = trial?.TrialId ?? ""
         });
     }
 

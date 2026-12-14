@@ -156,7 +156,9 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
         var result = row.Status is null ? cache.GetValueOrDefault(row.Key) : null;
         return new InstalledModEntry
         {
-            Id = row.Mod.Id, Name = row.Mod.Name, Version = row.Mod.Version,
+            Id = row.Mod.Id,
+            Name = row.Mod.Name,
+            Version = row.Mod.Version,
             AvailableReleaseId = result?.ReleaseId ?? 0,
             ReleasePreview = result is { Stale: false } ? result.Preview : "",
             Label = $"{row.Mod.Name} [{row.Mod.Id}] {row.Mod.Version}"

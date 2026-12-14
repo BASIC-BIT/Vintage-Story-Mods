@@ -6,9 +6,14 @@ internal sealed partial class ServerModsDialog
 {
     private static readonly IReadOnlyDictionary<string, string> TrialLabels = new Dictionary<string, string>
     {
-        ["arm"] = "Load on next restart", ["recheck"] = "Verify again", ["cancel"] = "Undo changes",
-        ["discard"] = "Discard", ["accept"] = "Keep changes", ["rollback"] = "Roll back",
-        ["resume"] = "Resume recovery", ["close-recovery"] = "Close recovery"
+        ["arm"] = "Load on next restart",
+        ["recheck"] = "Verify again",
+        ["cancel"] = "Undo changes",
+        ["discard"] = "Discard",
+        ["accept"] = "Keep changes",
+        ["rollback"] = "Roll back",
+        ["resume"] = "Resume recovery",
+        ["close-recovery"] = "Close recovery"
     };
 
     private void AddTrial(GuiComposer composer, double top, double width, double bottom)
@@ -60,7 +65,9 @@ internal sealed partial class ServerModsDialog
         if (presentation.DetailsLabel == "Host recovery")
             presentation = new UpdatePresentation
             {
-                Heading = presentation.Heading, Context = presentation.Context, Summary = presentation.Summary
+                Heading = presentation.Heading,
+                Context = presentation.Context,
+                Summary = presentation.Summary
             };
         var actions = trial.Actions.Where(TrialLabels.ContainsKey).ToArray();
         var main = actions.FirstOrDefault(action => action is "arm" or "accept" or "resume" or "close-recovery");
@@ -113,7 +120,7 @@ internal sealed partial class ServerModsDialog
         var (heading, first, second, third) = main switch
         {
             "arm" => ("What happens next",
-                "1    Choosing Load puts the verified ZIP in Mods immediately.",
+                "1    Once you confirm, the verified ZIP goes into Mods immediately.",
                 "2    Restart the server from your host when you’re ready.",
                 "3    Rejoin and open Server Mods to keep the change or roll back."),
             "accept" => ("Before you decide",

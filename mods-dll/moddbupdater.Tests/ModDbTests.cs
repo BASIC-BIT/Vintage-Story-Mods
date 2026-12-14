@@ -201,7 +201,8 @@ public sealed class ModDbTests
     {
         var rows = Enumerable.Range(1, 14).Select(i => new
         {
-            modid = i, assetid = 100 + i,
+            modid = i,
+            assetid = 100 + i,
             name = i == 13 ? "Sample" : $"Related result {i}",
             modidstrs = new[] { i == 14 ? "sample" : $"related{i}" }
         });

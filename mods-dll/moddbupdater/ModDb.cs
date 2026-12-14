@@ -102,7 +102,7 @@ internal sealed partial class ModDb : IDisposable
             older.OrderByDescending(item => item.Version)
                 .Select(item => $"{item.Version} tags {item.Tag}.").FirstOrDefault(), sorted,
             sorted.Where(item => downgrades.Contains(item.Release.Id)).Select(item => item.Release).ToArray())
-            { Name = Literal(Text(mod, "name"), 140) };
+        { Name = Literal(Text(mod, "name"), 140) };
     }
 
     private static string? ReleaseBlockReason(bool retracted, int? relative, SemVer? version, bool stable,

@@ -21,7 +21,7 @@ internal sealed partial class ServerModsDialog
     private void AddVersions(GuiComposer composer, double top, double width, double bottom, double x = 0)
     {
         Button(composer, "Back", BackToSource, x, top, 62, "back-to-source");
-        Button(composer, compatibleOnly ? "All versions" : width < 340 ? "Compatible" : "Compatible only",
+        Button(composer, width < 340 ? "Compatible" : "Compatible only",
             ToggleCompatible, x + 68, top, Math.Min(149, width - 160), "compatible",
             compatibleOnly ? Style.SelectedTab : Style.Secondary);
         Button(composer, "Refresh", () => Request("versions"), x + width - 86, top, 86, "refresh-versions");
@@ -35,7 +35,7 @@ internal sealed partial class ServerModsDialog
         var entries = compatibleOnly ? versions.Releases.Where(OperatorView.Compatible).ToArray() : versions.Releases;
         if (entries.Length == 0)
         {
-            AddText(composer, compatibleOnly ? "No compatible versions. Select All versions to see why."
+            AddText(composer, compatibleOnly ? "No compatible versions. Turn off the filter to see all releases and why they’re unavailable."
                 : versions.Presentation?.Summary ?? versions.Text, Body(), x, top, width, bottom - top);
             return;
         }

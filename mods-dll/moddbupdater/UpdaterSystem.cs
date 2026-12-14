@@ -184,7 +184,9 @@ public sealed class UpdaterSystem : ModSystem
         {
             serverChannel?.SendPacket(new UpdateResponse
             {
-                Allowed = true, Action = request.Action, Sequence = request.Sequence,
+                Allowed = true,
+                Action = request.Action,
+                Sequence = request.Sequence,
                 Text = "Invalid Server Mods request."
             }, player);
             return;
@@ -194,16 +196,30 @@ public sealed class UpdaterSystem : ModSystem
             if (!Allowed()) return;
             serverChannel?.SendPacket(new UpdateResponse
             {
-                Allowed = true, Text = result.Text, Actions = result.Actions ?? [],
-                ReleaseId = result.ReleaseId, TrialId = result.TrialId == default ? "" : result.TrialId.ToString("N"),
-                Action = request.Action, Sequence = request.Sequence, InstalledMods = result.InstalledMods ?? [],
-                Presentation = result.Presentation, Releases = result.Releases ?? [],
-                TrialSummary = result.TrialSummary, RecoveryInstructions = result.RecoveryInstructions,
-                Catalog = result.Catalog ?? [], CatalogTags = result.CatalogTags ?? [], CatalogDetail = result.CatalogDetail,
-                CatalogPage = result.CatalogPage, CatalogTotal = result.CatalogTotal, CatalogHasMore = result.CatalogHasMore,
-                CatalogTruncated = result.CatalogTruncated, ReviewedTarget = result.ReviewedTarget,
-                TrialState = result.TrialState, GameVersion = result.GameVersion,
-                InventoryWarning = result.InventoryWarning, IsPlan = result.IsPlan
+                Allowed = true,
+                Text = result.Text,
+                Actions = result.Actions ?? [],
+                ReleaseId = result.ReleaseId,
+                TrialId = result.TrialId == default ? "" : result.TrialId.ToString("N"),
+                Action = request.Action,
+                Sequence = request.Sequence,
+                InstalledMods = result.InstalledMods ?? [],
+                Presentation = result.Presentation,
+                Releases = result.Releases ?? [],
+                TrialSummary = result.TrialSummary,
+                RecoveryInstructions = result.RecoveryInstructions,
+                Catalog = result.Catalog ?? [],
+                CatalogTags = result.CatalogTags ?? [],
+                CatalogDetail = result.CatalogDetail,
+                CatalogPage = result.CatalogPage,
+                CatalogTotal = result.CatalogTotal,
+                CatalogHasMore = result.CatalogHasMore,
+                CatalogTruncated = result.CatalogTruncated,
+                ReviewedTarget = result.ReviewedTarget,
+                TrialState = result.TrialState,
+                GameVersion = result.GameVersion,
+                InventoryWarning = result.InventoryWarning,
+                IsPlan = result.IsPlan
             }, player);
         });
     }
@@ -235,7 +251,9 @@ public sealed class UpdaterSystem : ModSystem
 
     private static readonly Dictionary<string, string> ConsoleNames = new(StringComparer.Ordinal)
     {
-        ["arm"] = "load-on-restart", ["accept"] = "keep", ["cancel"] = "undo"
+        ["arm"] = "load-on-restart",
+        ["accept"] = "keep",
+        ["cancel"] = "undo"
     };
 
     internal static string ConsoleAction(string action) => ConsoleNames.GetValueOrDefault(action, action);
@@ -249,8 +267,12 @@ public sealed class UpdaterSystem : ModSystem
         var usesModId = action is "check" or "versions" or "details" or "review" or "download" or "install";
         var request = new UpdateRequest
         {
-            Action = action, ModId = usesModId ? id : "", TrialId = usesModId ? "" : id, ReleaseId = release,
-            SearchText = action == "browse" ? id : "", Targets = action == "plan" ? ParseTargets(id) : []
+            Action = action,
+            ModId = usesModId ? id : "",
+            TrialId = usesModId ? "" : id,
+            ReleaseId = release,
+            SearchText = action == "browse" ? id : "",
+            Targets = action == "plan" ? ParseTargets(id) : []
         };
         return ValidRequest(request) ? request : null;
     }
@@ -282,8 +304,12 @@ public sealed class UpdaterSystem : ModSystem
             var parts = input.Split('@');
             if (parts.Length != 2 || !int.TryParse(parts[1], out var release)) return [];
             var downgrade = parts[0].StartsWith('-');
-            targets.Add(new ChangeTarget { ModId = downgrade ? parts[0][1..] : parts[0],
-                ReleaseId = release, Kind = downgrade ? "downgrade" : "" });
+            targets.Add(new ChangeTarget
+            {
+                ModId = downgrade ? parts[0][1..] : parts[0],
+                ReleaseId = release,
+                Kind = downgrade ? "downgrade" : ""
+            });
         }
         return targets.ToArray();
     }
