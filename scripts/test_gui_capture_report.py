@@ -289,6 +289,27 @@ foreach ($scale in @('1', '1.25')) {
         self.assertTrue((self.output / "report.md").read_text().startswith("<!-- gui-capture-report -->\n[AGENT]"))
         self.assertTrue(all(path.read_bytes() == data for path, data in inputs.items()))
 
+    def test_same_size_diff_keeps_gray_context_and_counts_color_and_alpha_changes(self):
+        base = bytes((40, 80, 120, 200, 150, 90, 30, 250, 200, 140, 70, 10, 20, 40, 60, 80))
+        current = bytearray(base)
+        current[7] -= 1  # Only alpha changes in the second pixel.
+        current[8] += 1  # Only red changes in the third.
+        self.capture(self.before, pixels=base, width=2, height=2)
+        self.capture(self.after, pixels=bytes(current), width=2, height=2)
+        row = self.run_report()["captures"][0]
+        self.assertEqual((row["status"], row["changedPixels"]), ("changed", 2))
+        expected = bytes((40, 40, 40, 255)) + b"\xff\0\xff\xff" * 2 + bytes((20, 20, 20, 255))
+        self.assertEqual(reporter.decode_png(self.output / row["artifacts"]["diff"]), (2, 2, expected))
+
+    def test_reusing_a_filename_cannot_hide_replaced_or_damaged_bytes(self):
+        path = self.root / "capture.png"
+        for pixels in (b"\x01\x02\x03\xff", b"\x10\x20\x30\xff"):
+            path.write_bytes(reporter.encode_png(1, 1, pixels))
+            self.assertEqual(reporter.decode_png(path), (1, 1, pixels))
+        path.write_bytes(b"damaged")
+        with self.assertRaises(ValueError):
+            reporter.decode_png(path)
+
     def test_alpha_changes_are_magenta_and_missing_edges_count(self):
         self.capture(self.before)
         self.capture(self.after, pixels=b"\x28\x50\x78\x00" + b"\0\0\0\0", width=2)

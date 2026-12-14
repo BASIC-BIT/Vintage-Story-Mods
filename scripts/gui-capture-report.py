@@ -9,6 +9,7 @@ Added/changed/removed images are review findings, never automatic approvals.
 """
 import argparse
 from collections import Counter
+from functools import lru_cache
 import hashlib
 import html
 import json
@@ -42,7 +43,13 @@ def decode_png(path):
     """Bounded 8-bit, noninterlaced RGB/RGBA PNG, including all five row filters."""
     if path.stat().st_size > MAX_PNG_BYTES:
         raise ValueError("PNG exceeds size limit")
-    data = path.read_bytes()
+    return decode_png_bytes(path.read_bytes())
+
+
+# One immutable byte string and image. Identical sides can share decoding,
+# but every file is still read and each manifest is checked independently.
+@lru_cache(maxsize=1)
+def decode_png_bytes(data):
     if not data.startswith(PNG_SIGNATURE):
         raise ValueError("Invalid PNG signature")
     offset, header, compressed, ended = 8, None, bytearray(), False
@@ -107,26 +114,28 @@ def decode_png(path):
         if mode > 4:
             raise ValueError("Invalid PNG filter")
         row = bytearray(raw[start + 1:start + 1 + stride])
-        for x in range(stride):
-            left = row[x - channels] if x >= channels else 0
-            above = previous[x]
-            corner = previous[x - channels] if x >= channels else 0
-            if mode == 1:
-                predictor = left
-            elif mode == 2:
-                predictor = above
-            elif mode == 3:
-                predictor = (left + above) // 2
-            elif mode == 4:
-                p = left + above - corner
-                distances = (abs(p - left), abs(p - above), abs(p - corner))
-                predictor = (left, above, corner)[distances.index(min(distances))]
-            else:
-                predictor = 0
-            row[x] = (row[x] + predictor) & 255
-        for x in range(width):
-            target = (y * width + x) * 4
-            pixels[target:target + 4] = row[x * channels:(x + 1) * channels] + (b"\xff" if channels == 3 else b"")
+        if mode == 2:
+            row = bytearray((a + b) & 255 for a, b in zip(previous, row))
+        elif mode:
+            for x in range(stride):
+                left = row[x - channels] if x >= channels else 0
+                above = previous[x]
+                if mode == 1:
+                    predictor = left
+                elif mode == 3:
+                    predictor = (left + above) // 2
+                else:
+                    corner = previous[x - channels] if x >= channels else 0
+                    p = left + above - corner
+                    dl, da, dc = abs(p - left), abs(p - above), abs(p - corner)
+                    predictor = left if dl <= da and dl <= dc else above if da <= dc else corner
+                row[x] = (row[x] + predictor) & 255
+        if channels == 4:
+            pixels[y * stride:(y + 1) * stride] = row
+        else:
+            for x in range(width):
+                target = (y * width + x) * 4
+                pixels[target:target + 4] = row[x * 3:(x + 1) * 3] + b"\xff"
         previous = row
     return width, height, bytes(pixels)
 
@@ -135,6 +144,17 @@ def compare_pixels(before, after):
     width, height = max(before[0], after[0]), max(before[1], after[1])
     pixels = bytearray(width * height * 4)
     changed = 0
+    if before[:2] == after[:2]:
+        left, right = before[2], after[2]
+        gray = bytes((r + g + b) // 6 for r, g, b in zip(right[::4], right[1::4], right[2::4]))
+        pixels[::4] = pixels[1::4] = pixels[2::4] = gray
+        pixels[3::4] = b"\xff" * len(gray)
+        if left != right:
+            for i, (a, b) in enumerate(zip(memoryview(left).cast("I"), memoryview(right).cast("I"))):
+                if a != b:
+                    changed += 1
+                    pixels[4 * i:4 * i + 4] = b"\xff\0\xff\xff"
+        return changed, encode_png(width, height, pixels)
     for y in range(height):
         for x in range(width):
             if (x >= before[0] or y >= before[1]) and (x >= after[0] or y >= after[1]):
