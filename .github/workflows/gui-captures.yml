@@ -63,7 +63,7 @@ jobs:
             });
             if (!files?.length || files.length >= 300 || files.some(f => !f.filename || (f.status === "renamed" && !f.previous_filename))) return;
             const paths = files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean));
-            const direct = /^(?:\.github\/(?:ci-context\.md|workflows\/gui-capture)|tools\/GuiPreview\/|scripts\/.*gui|mods-dll\/thebasics\/(?:assets\/|.*\.(?:csproj|props|targets)|modinfo\.json|.*(?:Wizard|Seraph)))/i;
+            const direct = /^(?:\.github\/(?:ci-context\.md|workflows\/gui-capture)|tools\/GuiPreview\/|scripts\/.*gui|mods-dll\/thebasics\/(?:assets\/|src\/(?:Gui|ModSystems\/ChatUiSystem)\/|.*\.(?:csproj|props|targets)|modinfo\.json|.*(?:Wizard|Seraph)))/i;
             if (paths.some(path => direct.test(path))) return;
             if (process.env.SKIPS.includes(",gui-captures,")) core.setOutput("render", "skip");
 

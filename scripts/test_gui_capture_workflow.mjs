@@ -71,6 +71,7 @@ test('capture selector protects direct changes and both names of renamed files',
     assert.equal(await decide(Array(300).fill(other)), undefined);
     assert.equal(await decide([{...other, status: 'renamed'}]), undefined);
     for (const filename of ['tools/GuiPreview/Scene.cs', 'mods-dll/thebasics/src/SetupWizardDialog.cs',
+        'mods-dll/thebasics/src/Gui/ScrollableTextArea.cs', 'mods-dll/thebasics/src/ModSystems/ChatUiSystem/GuiElementSetupToggle.cs',
         'scripts/gui-capture-report.py', '.github/workflows/gui-captures.yml', 'mods-dll/thebasics/assets/lang/en.json']) {
         assert.equal(await decide([other, {filename}]), undefined);
         assert.equal(await decide([{...other, status: 'renamed', previous_filename: filename}]), undefined);
@@ -110,10 +111,15 @@ test('only a successful first attempt with a verified decision may omit captures
         return outputs.skipped;
     }
     assert.equal(await selection(), 'true');
+    jobs[0].name = 'select-ci / renamed';
+    jobs.push({name: 'select-ci / added', conclusion: 'success'});
+    assert.equal(await selection(), 'true');
+    jobs.pop();
     for (const [object, key, value] of [[run, 'conclusion', 'failure'], [run, 'run_attempt', 2],
         [run, 'path', 'other.yml'], [run.pull_requests[0].base, 'ref', 'other'],
         [headFile, 'sha', 'e'.repeat(40)], [headFile, 'type', 'dir'],
         [context.payload.workflow_run, 'run_attempt', 2], [pr.head, 'repo', {full_name: 'another/repo'}],
+        [jobs[0], 'name', 'unrelated'], [jobs[0], 'conclusion', 'skipped'],
         [jobs[0], 'conclusion', 'failure'], [jobs[1], 'conclusion', 'skipped'],
         [jobs[2], 'conclusion', 'success'], [jobs[2], 'conclusion', 'cancelled']]) {
         const original = object[key];
@@ -135,10 +141,13 @@ test('an intentional skip retires stale evidence without creating a new report',
     const github = {paginate: async () => comments, rest: {pulls: {get: async () => ({data: pr})},
         issues: {createComment: async data => writes.push(data), updateComment: async data => writes.push(data)}}};
     const context = {serverUrl: 'https://github.com', repo: {owner: 'owner', repo: 'repo'}};
-    await replace(github, context, {}, {env});
+    const summaries = [];
+    const core = {summary: {addRaw: body => ({write: async () => summaries.push(body)})}};
+    await replace(github, context, core, {env});
     assert.equal(writes.length, 0);
+    assert.match(summaries[0], /No screenshots were compared or approved/);
     comments.push({id: 9, user: {login: 'github-actions[bot]'}, body: '<!-- gui-capture-report -->'});
-    await replace(github, context, {}, {env});
+    await replace(github, context, core, {env});
     assert.equal(writes.length, 1);
     assert.equal(writes[0].comment_id, 9);
     assert.ok(writes[0].body.includes(sha));
