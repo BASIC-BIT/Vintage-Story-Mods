@@ -122,6 +122,35 @@ public class SheetDraftTests : IDisposable
     }
 
     [Fact]
+    public void DiscardAndRevertOnlyRemoveTheNewestEdit()
+    {
+        Persist("first");
+        _view.Revision = "v2";
+        var second = Open();
+        second.KeepForLater();
+        second.Stage(["second"]);
+        second.Flush();
+        _view.Revision = "v3";
+        var third = Open();
+        third.KeepForLater();
+        third.Stage(["third"]);
+        third.Flush();
+
+        Assert.Equal("third", Assert.Single(Open().Values));
+        third.Stage(null);
+        third.Flush();
+        var previous = Open();
+        Assert.False(previous.CanRestore);
+        Assert.Equal("second", Assert.Single(previous.Values));
+        previous.Discard();
+        var first = Open();
+        Assert.False(first.CanRestore);
+        Assert.Equal("first", Assert.Single(first.Values));
+        first.Discard();
+        Assert.Empty(Directory.GetFiles(_root));
+    }
+
+    [Fact]
     public void FailureRetainsDraftAndAcknowledgementOnlyClearsSubmittedVersion()
     {
         var draft = Persist("submitted");

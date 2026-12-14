@@ -268,6 +268,103 @@ public class CharacterSheetTextTests
     }
 
     [VisualTheory]
+    [InlineData(1.0, false)]
+    [InlineData(1.0, true)]
+    public void Failed_last_write_after_a_conflict_never_discards_the_recoverable_text(double scale, bool blockedThroughClose)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, scale);
+        var root = Directory.CreateTempSubdirectory();
+        SheetDraft Open(CharacterSheetViewMessage message) => new(root.FullName, "host", "alice", message);
+        try
+        {
+            var view = EditableSheet();
+            var current = EditableSheet();
+            current.Revision = "v2";
+            using (var dialog = new CharacterSheetDialog(host.Api, view, _ => { }, draftFactory: Open))
+            {
+                Assert.True(dialog.TryOpen());
+                var area = Area(dialog);
+                area.OnFocusGained();
+                area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'A' });
+                Invoke(dialog, "OnSave");
+                Assert.True(dialog.OnSaveRejected(CharacterSheetViewMessage.ErrorCodeStale));
+                area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'B' });
+                // Block the atomic rename until the close prompt is visible.
+                var path = Assert.Single(Directory.GetFiles(root.FullName));
+                File.Move(path, path + ".original");
+                Directory.CreateDirectory(path);
+                Assert.False(dialog.TryClose());
+                if (blockedThroughClose) AnswerDiscard(host, true);
+                Directory.Move(path, path + ".blocker");
+                File.Move(path + ".original", path);
+                if (!blockedThroughClose) AnswerDiscard(host, true);
+
+                Assert.False(dialog.IsOpened());
+                var next = Open(current);
+                Assert.Equal(blockedThroughClose ? "A" : "AB", Assert.Single(next.Values));
+                next.KeepForLater();
+                next.Stage(["new edit"]);
+                next.Flush();
+                // A closed dialog can be disposed after a later editor disconnects.
+            }
+
+            var reopened = Open(current);
+            Assert.True(reopened.CanRestore);
+            Assert.Equal("new edit", Assert.Single(reopened.Values));
+            reopened.Discard();
+            Assert.Equal(blockedThroughClose ? "A" : "AB", Assert.Single(Open(view).Values));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [VisualTheory]
+    [InlineData(1.0)]
+    [InlineData(1.25)]
+    public void Opening_the_saved_sheet_keeps_the_conflict_through_another_disconnect_and_save(double scale)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, scale);
+        var root = Directory.CreateTempSubdirectory();
+        SheetDraft Open(CharacterSheetViewMessage message) => new(root.FullName, "host", "alice", message);
+        try
+        {
+            var view = EditableSheet();
+            var draft = Open(view);
+            draft.Stage(["keep me"]);
+            draft.Flush();
+            view.Revision = "v2";
+            view.Fields[0].Value = "server";
+            var path = Assert.Single(Directory.GetFiles(root.FullName));
+            var original = File.ReadAllBytes(path);
+            using (var dialog = new CharacterSheetDialog(host.Api, view, _ => Assert.Fail("No automatic save"), draftFactory: Open))
+            {
+                host.RenderGuiDialog(dialog, 0);
+                host.ClipboardReadOnly = true;
+                Invoke(dialog, "RecoverDraft");
+                Invoke(dialog, "OpenSavedSheet");
+                var refresh = EditableSheet();
+                refresh.Revision = view.Revision;
+                refresh.Fields[0].Value = "server";
+                dialog.SetView(refresh); // A delayed refresh must not reopen the prompt.
+                Assert.Equal("server", Area(dialog).GetText());
+                Assert.Equal(original, File.ReadAllBytes(path));
+                Area(dialog).OnFocusGained();
+                Area(dialog).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'X' });
+            }
+            var active = Open(view);
+            Assert.True(active.CanRestore);
+            Assert.Contains("X", Assert.Single(active.Values));
+            active.Complete(true, active.Values, "v3");
+            view.Revision = "v3";
+            var kept = Open(view);
+            Assert.False(kept.CanRestore);
+            Assert.Equal("keep me", Assert.Single(kept.Values));
+            kept.Discard();
+            Assert.Null(Open(view).Values);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [VisualTheory]
     [InlineData(1.0)]
     public void Closing_settings_unregisters_dialog_and_releases_textures(double scale)
     {

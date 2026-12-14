@@ -249,7 +249,8 @@ public class CharacterSheetDialog : GuiDialog
         else
         {
             // Never silently rebase unsent answers onto someone else's changes.
-            if (!view.IsSaveResponse && _view.Revision != view.Revision && HasUnsavedChanges()) return;
+            var changedRevision = _view.Revision != view.Revision;
+            if (!view.IsSaveResponse && changedRevision && HasUnsavedChanges()) return;
             var inputs = CaptureInputValues();
             if (_draftState.ApplyResponse(JsonConvert.SerializeObject(inputs), SnapshotValues(view), view.Success, view.IsSaveResponse))
                 _preservedInputs = inputs;
@@ -260,7 +261,8 @@ public class CharacterSheetDialog : GuiDialog
                 if (view.Success) _keepDraftOnClose = false;
             }
             _view = view;
-            if (!view.IsSaveResponse && _preservedInputs == null && _submittedValues == null) LoadDraft();
+            if (!view.IsSaveResponse && _preservedInputs == null && _submittedValues == null &&
+                (changedRevision || _localDraft?.HasEarlierDrafts != true)) LoadDraft();
         }
         try { ComposeDialog(); }
         finally { _preservedInputs = null; }
@@ -271,10 +273,10 @@ public class CharacterSheetDialog : GuiDialog
         var stale = errorCode == CharacterSheetViewMessage.ErrorCodeStale && _submittedValues != null;
         _submittedValues = null;
         _draftState.ApplyResponse(JsonConvert.SerializeObject(CaptureInputValues()), SnapshotValues(_view), false);
-        if (!stale || _localDraft?.Values == null || !FlushDraft()) return false;
+        if (!stale || _localDraft?.Values == null) return false;
         _keepDraftOnClose = true;
         if (SingleComposer?.GetButton("saveButton") is { } save) save.Enabled = false;
-        return true;
+        return FlushDraft();
     }
 
     internal void OnRequestFailed()
@@ -348,15 +350,26 @@ public class CharacterSheetDialog : GuiDialog
     {
         var layout = CreateDialogLayout(false, 0, 120);
         var restore = _localDraft.CanRestore;
-        SingleComposer = capi.Gui.CreateCompo("thebasics-character-sheet-recovery", layout.DialogBounds)
+        var composer = capi.Gui.CreateCompo("thebasics-character-sheet-recovery", layout.DialogBounds)
             .AddShadedDialogBG(layout.BodyBounds).AddDialogTitleBar(GetDialogTitle(), OnTitleBarCloseClicked)
             .BeginChildElements(layout.BodyBounds)
             .AddStaticText(_copyFeedback ?? Lang.Get(restore ? "thebasics:charsheet-draft-found" : "thebasics:charsheet-draft-conflict"),
                 CairoFont.WhiteSmallText(), ElementBounds.Fixed(0, layout.HeadshotTop, DialogWidth - 36, 115))
-            .AddSmallButton(Lang.Get("thebasics:charsheet-draft-discard"), DiscardDraft, ElementBounds.Fixed(0, layout.ButtonY, 180, 30))
-            .AddSmallButton(Lang.Get(restore ? "thebasics:charsheet-draft-restore" : "thebasics:charsheet-draft-copy"),
-                RecoverDraft, ElementBounds.Fixed(285, layout.ButtonY, 195, 30))
+            .AddSmallButton(Lang.Get("thebasics:charsheet-draft-discard"), DiscardDraft, ElementBounds.Fixed(0, layout.ButtonY, restore ? 180 : 140, 30));
+        if (!restore)
+            composer.AddSmallButton(Lang.Get("thebasics:charsheet-draft-open-saved"), OpenSavedSheet,
+                ElementBounds.Fixed(150, layout.ButtonY, 180, 30));
+        SingleComposer = composer.AddSmallButton(Lang.Get(restore ? "thebasics:charsheet-draft-restore" : "thebasics:charsheet-draft-copy"),
+                RecoverDraft, ElementBounds.Fixed(restore ? 285 : 340, layout.ButtonY, restore ? 195 : 140, 30))
             .EndChildElements().Compose(focusFirstElement: false);
+    }
+
+    private bool OpenSavedSheet()
+    {
+        _localDraft.KeepForLater();
+        _recovering = false;
+        ComposeDialog();
+        return true;
     }
 
     private bool RecoverDraft()
@@ -806,19 +819,27 @@ public class CharacterSheetDialog : GuiDialog
         return true;
     }
 
+    private void FinishDraft()
+    {
+        // A closed dialog may be disposed long after another editor has saved its draft.
+        // Give this one a final flush, then never let it retry over the newer file.
+        _listening = false;
+        FlushDraft();
+        _localDraft = null;
+    }
+
     public override void Dispose()
     {
-        FlushDraft();
+        FinishDraft();
         base.Dispose();
     }
 
     public override void OnGuiClosed()
     {
-        FlushDraft();
+        FinishDraft();
         base.OnGuiClosed();
         _urlPrompt?.TryClose();
         _urlPrompt = null;
-        _listening = false;
         CancelDiscardConfirmation();
         if (!_closing)
         {
@@ -1066,7 +1087,8 @@ public class CharacterSheetDialog : GuiDialog
             return;
         }
 
-        _unsavedCloseConfirm = new GuiDialogConfirm(capi, Lang.Get("thebasics:charsheet-close-unsaved-confirm"), ok =>
+        var prompt = _keepDraftOnClose ? "thebasics:charsheet-draft-write-failed" : "thebasics:charsheet-close-unsaved-confirm";
+        _unsavedCloseConfirm = new GuiDialogConfirm(capi, Lang.Get(prompt), ok =>
         {
             _unsavedCloseConfirm = null;
             if (!ok)
@@ -1075,7 +1097,8 @@ public class CharacterSheetDialog : GuiDialog
                 return;
             }
 
-            DiscardLocalDraft();
+            // A failed last write must never delete the previous recoverable version.
+            if (!_keepDraftOnClose) DiscardLocalDraft();
             var afterClose = _afterDiscardConfirmed;
             _afterDiscardConfirmed = null;
             _forceClose = true;

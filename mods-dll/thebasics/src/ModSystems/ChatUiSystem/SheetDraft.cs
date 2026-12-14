@@ -10,7 +10,8 @@ namespace thebasics.ModSystems.ChatUiSystem;
 
 internal sealed class SheetDraft
 {
-    private sealed record Entry(string Revision, string[] Ids, string[] Values);
+    private sealed record Entry(string Revision, string[] Ids, string[] Values, Entry[] Earlier = null);
+    private Entry[] _earlier = [];
     private readonly string _path;
     private readonly string[] _ids;
     private string _revision;
@@ -28,11 +29,10 @@ internal sealed class SheetDraft
         try
         {
             var saved = JsonSerializer.Deserialize<Entry>(File.ReadAllText(_path));
-            if (string.IsNullOrWhiteSpace(saved?.Revision) || saved.Ids == null || saved.Values == null ||
-                saved.Ids.Length != saved.Values.Length || saved.Ids.Any(string.IsNullOrWhiteSpace) ||
-                saved.Values.Any(value => value == null))
+            if (!Valid(saved) || saved.Earlier?.Any(item => !Valid(item) || item.Earlier != null) == true)
                 throw new JsonException();
-            _entry = saved;
+            _earlier = saved.Earlier ?? [];
+            _entry = saved with { Earlier = null };
         }
         catch (JsonException)
         {
@@ -42,6 +42,11 @@ internal sealed class SheetDraft
             File.SetLastWriteTimeUtc(invalid, DateTime.UtcNow);
         }
     }
+
+    private static bool Valid(Entry entry) =>
+        !string.IsNullOrWhiteSpace(entry?.Revision) && entry.Ids != null && entry.Values != null &&
+        entry.Ids.Length == entry.Values.Length && !entry.Ids.Any(string.IsNullOrWhiteSpace) &&
+        !entry.Values.Any(value => value == null);
 
     // Never expire a player's usable draft. Only remove old files created by failed writes or parsing.
     private static void PruneLeftovers(string root)
@@ -68,6 +73,16 @@ internal sealed class SheetDraft
     public string CopyText() => string.Join(Environment.NewLine, _entry.Ids.Zip(Values, (id, value) => $"{id}: {value}"));
 
     public bool Pending { get; private set; }
+    public bool HasEarlierDrafts => _earlier.Length != 0;
+
+    // Editing the saved sheet must not overwrite an earlier, conflicted draft.
+    // Leave the file untouched until there are new edits to record.
+    public void KeepForLater()
+    {
+        if (_entry == null || Pending) throw new InvalidOperationException("Expected a stored draft.");
+        _earlier = [_entry, .. _earlier];
+        _entry = null;
+    }
 
     public void Stage(string[] values)
     {
@@ -89,32 +104,35 @@ internal sealed class SheetDraft
         // A failed explicit discard must not write the abandoned edit back on close.
         _entry = null;
         Pending = false;
-        DeleteFile();
-    }
-
-    private void DeleteFile()
-    {
-        try { File.Delete(_path); }
-        catch (DirectoryNotFoundException) { } // A quick discard can precede the first flush.
+        Persist();
     }
 
     public void Flush()
     {
         if (!Pending) return;
-        if (_entry == null)
+        Persist();
+        Pending = false;
+    }
+
+    private void Persist()
+    {
+        var next = _entry ?? _earlier.FirstOrDefault();
+        if (next == null)
         {
-            DeleteFile();
-            Pending = false;
+            try { File.Delete(_path); }
+            catch (DirectoryNotFoundException) { } // A quick discard can precede the first flush.
             return;
         }
 
+        // When the active edit is saved or discarded, offer the previous one next time.
+        var earlier = _entry == null ? _earlier[1..] : _earlier;
+        if (earlier.Length != 0) next = next with { Earlier = earlier };
         Directory.CreateDirectory(Path.GetDirectoryName(_path));
         var temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temp, JsonSerializer.Serialize(_entry));
+            File.WriteAllText(temp, JsonSerializer.Serialize(next));
             File.Move(temp, _path, overwrite: true);
-            Pending = false;
         }
         finally { File.Delete(temp); }
     }

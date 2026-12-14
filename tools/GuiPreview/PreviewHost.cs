@@ -91,6 +91,7 @@ public sealed class PreviewHost : IDisposable
     private object? Unknown(MethodInfo m) { var call = m.DeclaringType!.Name + "." + m; UnsupportedCalls.Add(call); throw new NotSupportedException("Standalone GUI API operation not implemented: " + call); }
     private object? Core(MethodInfo m, object?[] a)
     {
+        if (m.Name == "TriggerIngameError") { RecordedEffects.Add("ingame-error:" + a[1]); return null; }
         if (m.Name.StartsWith("get_") && services.TryGetValue(m.Name[4..], out var s)) return s;
         return m.Name switch { "get_ElapsedMilliseconds" => elapsed, "get_IsShuttingDown" => disposed, "get_Side" => EnumAppSide.Client, _ => Unknown(m) };
     }
