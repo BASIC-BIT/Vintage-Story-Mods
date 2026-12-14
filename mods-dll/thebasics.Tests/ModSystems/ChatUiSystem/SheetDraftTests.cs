@@ -45,6 +45,29 @@ public class SheetDraftTests : IDisposable
     }
 
     [Fact]
+    public void OpeningADraftPrunesOnlyOldRecoveryDebris()
+    {
+        Persist("still needed");
+        var saved = Assert.Single(Directory.GetFiles(_root, "*.json"));
+        var old = DateTime.UtcNow.AddDays(-31);
+        File.SetLastWriteTimeUtc(saved, old);
+        var stale = new[] { ".tmp", ".invalid" }.Select(ext => saved + "." + Guid.NewGuid().ToString("N") + ext).ToArray();
+        var unrelated = Path.Combine(_root, "other.json." + Guid.NewGuid().ToString("N") + ".tmp");
+        foreach (var path in stale.Append(unrelated))
+        {
+            File.WriteAllText(path, "old");
+            File.SetLastWriteTimeUtc(path, old);
+        }
+        var recent = saved + "." + Guid.NewGuid().ToString("N") + ".invalid";
+        File.WriteAllText(recent, "new");
+
+        Assert.Equal("still needed", Assert.Single(Open().Values));
+        Assert.All(stale, path => Assert.False(File.Exists(path)));
+        Assert.True(File.Exists(unrelated));
+        Assert.True(File.Exists(recent));
+    }
+
+    [Fact]
     public void DiscardBeforeFirstFlushCannotRecreateTheDraft()
     {
         var draft = new SheetDraft(Path.Combine(_root, "new"), "host", "me", _view);

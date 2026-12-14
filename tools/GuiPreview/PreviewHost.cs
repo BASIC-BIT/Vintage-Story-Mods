@@ -28,6 +28,7 @@ public sealed class PreviewHost : IDisposable
     private readonly Dictionary<string, object> settingsValues = new() { ["guiScale"] = 1f, ["dialogTransparency"] = 0.8f, ["showBlockInteractionHelp"] = true, ["language"] = "en" };
     private int mouseX = -1, mouseY = -1;
     private string clipboardText = string.Empty;
+    public bool ClipboardReadOnly { get; set; }
     private long elapsed;
     private bool disposed;
     private readonly float oldScale;
@@ -108,7 +109,12 @@ public sealed class PreviewHost : IDisposable
     private object? Input(MethodInfo m, object?[] a)
     {
         // Keep preview copy/paste local to this host, including on developer machines.
-        if (m.Name == "set_ClipboardText") { clipboardText = (string)a[0]!; return null; }
+        if (m.Name == "set_ClipboardText")
+        {
+            if (ClipboardReadOnly) throw new InvalidOperationException("Preview clipboard is read-only.");
+            clipboardText = (string)a[0]!;
+            return null;
+        }
         return m.Name switch
         {
             "get_ClipboardText" => clipboardText,

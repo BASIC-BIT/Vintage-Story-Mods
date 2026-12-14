@@ -1085,7 +1085,7 @@ public class ChatUiSystem : ModSystem
         _characterSheetOpenedFromCharacterDialog = false;
     }
 
-    private static void ShowCharacterSheetMessage(string message)
+    internal static void ShowCharacterSheetMessage(string message, ICoreClientAPI client = null)
     {
         if (string.IsNullOrWhiteSpace(message))
         {
@@ -1093,7 +1093,7 @@ public class ChatUiSystem : ModSystem
         }
 
         _characterSheetMessageDialog?.TryClose();
-        _characterSheetMessageDialog = new CharacterSheetMessageDialog(_api, message);
+        _characterSheetMessageDialog = new CharacterSheetMessageDialog(client ?? _api, message);
         _characterSheetMessageDialog.TryOpen();
     }
 

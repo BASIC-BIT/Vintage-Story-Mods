@@ -828,7 +828,11 @@ public class CharacterSheetSystem : BaseBasicModSystem
                 view.TargetPlayerUid,
                 view.CharacterId,
                 view.IsAdminView,
-                Fields = view.Fields.Where(field => field.CanEdit)
+                // Only answers and their editing rules affect whether a draft still applies.
+                Fields = view.Fields.Where(field => field.CanEdit).Select(field => new
+                {
+                    field.FieldId, field.Value, field.Type, field.Optional, field.MaxLength, field.Options, field.Visibility
+                })
             }));
         }
 

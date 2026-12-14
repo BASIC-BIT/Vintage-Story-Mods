@@ -127,6 +127,7 @@ public class CharacterSheetDialog : GuiDialog
     private SheetDraft _localDraft;
     private string[] _submittedValues;
     private bool _recovering;
+    private string _copyFeedback;
     private bool _listening;
     private bool _storageWarning;
     private long _nextDraftFlush;
@@ -272,6 +273,7 @@ public class CharacterSheetDialog : GuiDialog
         _draftState.ApplyResponse(JsonConvert.SerializeObject(CaptureInputValues()), SnapshotValues(_view), false);
         if (!stale || _localDraft?.Values == null || !FlushDraft()) return false;
         _keepDraftOnClose = true;
+        if (SingleComposer?.GetButton("saveButton") is { } save) save.Enabled = false;
         return true;
     }
 
@@ -304,6 +306,8 @@ public class CharacterSheetDialog : GuiDialog
     {
         // Finish the previous character's draft before changing the storage scope.
         FlushDraft();
+        CancelDiscardConfirmation();
+        _copyFeedback = null;
         _keepDraftOnClose = false;
         _localDraft = null;
         _submittedValues = null;
@@ -347,7 +351,7 @@ public class CharacterSheetDialog : GuiDialog
         SingleComposer = capi.Gui.CreateCompo("thebasics-character-sheet-recovery", layout.DialogBounds)
             .AddShadedDialogBG(layout.BodyBounds).AddDialogTitleBar(GetDialogTitle(), OnTitleBarCloseClicked)
             .BeginChildElements(layout.BodyBounds)
-            .AddStaticText(Lang.Get(restore ? "thebasics:charsheet-draft-found" : "thebasics:charsheet-draft-conflict"),
+            .AddStaticText(_copyFeedback ?? Lang.Get(restore ? "thebasics:charsheet-draft-found" : "thebasics:charsheet-draft-conflict"),
                 CairoFont.WhiteSmallText(), ElementBounds.Fixed(0, layout.HeadshotTop, DialogWidth - 36, 115))
             .AddSmallButton(Lang.Get("thebasics:charsheet-draft-discard"), DiscardDraft, ElementBounds.Fixed(0, layout.ButtonY, 180, 30))
             .AddSmallButton(Lang.Get(restore ? "thebasics:charsheet-draft-restore" : "thebasics:charsheet-draft-copy"),
@@ -359,7 +363,20 @@ public class CharacterSheetDialog : GuiDialog
     {
         if (!_localDraft.CanRestore)
         {
-            capi.Input.ClipboardText = _localDraft.CopyText();
+            var text = _localDraft.CopyText();
+            var copied = false;
+            try
+            {
+                capi.Input.ClipboardText = text;
+                copied = capi.Input.ClipboardText?.ReplaceLineEndings() == text.ReplaceLineEndings();
+            }
+            catch (Exception ex)
+            {
+                // Platform clipboard failures must leave the draft available to retry.
+                capi.Logger.Warning("Could not copy the character sheet draft ({0}).", ex.GetType().Name);
+            }
+            _copyFeedback = Lang.Get(copied ? "thebasics:charsheet-draft-copied" : "thebasics:charsheet-draft-copy-failed");
+            ComposeDialog();
             return true;
         }
         _recovering = false;
@@ -373,10 +390,29 @@ public class CharacterSheetDialog : GuiDialog
 
     private bool DiscardDraft()
     {
-        if (!WithStorage(() => _localDraft.Discard())) return true;
-        _recovering = false;
-        ComposeDialog();
+        // This may be the only copy, even when Restore is still available.
+        if (_unsavedCloseConfirm?.IsOpened() == true) return true;
+        var draft = _localDraft;
+        _unsavedCloseConfirm = new GuiDialogConfirm(capi, Lang.Get("thebasics:charsheet-draft-discard-confirm"), ok =>
+        {
+            _unsavedCloseConfirm = null;
+            if (!ok || !_recovering || !ReferenceEquals(draft, _localDraft)) return;
+            DiscardLocalDraft();
+            _recovering = false;
+            ComposeDialog();
+        });
+        _unsavedCloseConfirm.TryOpen();
         return true;
+    }
+
+    private void DiscardLocalDraft()
+    {
+        try { _localDraft?.Discard(); }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            // A locked file must not trap the player in the editor or hide the saved sheet.
+            ChatUiSystem.ShowCharacterSheetMessage(Lang.Get("thebasics:charsheet-draft-delete-failed"), capi);
+        }
     }
 
     private Dictionary<(string Id, int Occurrence), string> CaptureInputValues() => _view.Fields
@@ -594,6 +630,7 @@ public class CharacterSheetDialog : GuiDialog
         if (_templateBounds == null && _view?.CanEdit == true && _view.Success)
         {
             composer.AddSmallButton(Lang.Get("Save"), OnSave, ElementBounds.Fixed(DialogWidth - 142, buttonY, 120, buttonHeight), EnumButtonStyle.Normal, "saveButton");
+            if (_keepDraftOnClose) composer.GetButton("saveButton").Enabled = false;
         }
     }
 
@@ -782,9 +819,7 @@ public class CharacterSheetDialog : GuiDialog
         _urlPrompt?.TryClose();
         _urlPrompt = null;
         _listening = false;
-        var unsavedCloseConfirm = _unsavedCloseConfirm;
-        _unsavedCloseConfirm = null;
-        unsavedCloseConfirm?.TryClose();
+        CancelDiscardConfirmation();
         if (!_closing)
         {
             _closing = true;
@@ -971,7 +1006,7 @@ public class CharacterSheetDialog : GuiDialog
 
     private bool OnSave()
     {
-        if (_templateBounds != null) return true;
+        if (_templateBounds != null || _keepDraftOnClose) return true;
         if (!_draftState.TryBeginRequest(JsonConvert.SerializeObject(CaptureInputValues()))) return true;
         FlushDraft();
         _submittedValues = EditableValues();
@@ -1016,6 +1051,14 @@ public class CharacterSheetDialog : GuiDialog
         return _draftState.IsDirty(JsonConvert.SerializeObject(CaptureInputValues()));
     }
 
+    private void CancelDiscardConfirmation()
+    {
+        var confirmation = _unsavedCloseConfirm;
+        _unsavedCloseConfirm = null;
+        _afterDiscardConfirmed = null;
+        confirmation?.TryClose();
+    }
+
     private void ConfirmCloseWithUnsavedChanges()
     {
         if (_unsavedCloseConfirm?.IsOpened() == true)
@@ -1032,7 +1075,7 @@ public class CharacterSheetDialog : GuiDialog
                 return;
             }
 
-            if (!WithStorage(() => _localDraft?.Discard())) return;
+            DiscardLocalDraft();
             var afterClose = _afterDiscardConfirmed;
             _afterDiscardConfirmed = null;
             _forceClose = true;

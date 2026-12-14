@@ -288,6 +288,10 @@
   "charsheet-draft-discard": "Discard draft",
   "charsheet-draft-restore": "Restore draft",
   "charsheet-draft-copy": "Copy draft",
+  "charsheet-draft-copied": "Draft copied. Paste it somewhere safe before discarding it. Closing keeps the draft.",
+  "charsheet-draft-copy-failed": "Could not copy your draft. Try again or close this window to keep it.",
+  "charsheet-draft-discard-confirm": "Permanently discard this draft? You cannot undo this. The saved sheet will stay as it is.",
+  "charsheet-draft-delete-failed": "Could not remove the draft from this device. It may appear again when you reopen the sheet.",
   "charsheet-draft-error": "Local draft storage failed. Copy your changes before leaving.",
 
   "headshot-cmd-clear-desc": "Clear your character headshot",

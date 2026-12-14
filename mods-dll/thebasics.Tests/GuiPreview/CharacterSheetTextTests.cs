@@ -29,6 +29,14 @@ public class CharacterSheetTextTests
     private static void Invoke(CharacterSheetDialog dialog, string method) =>
         typeof(CharacterSheetDialog).GetMethod(method, PrivateInstance)!.Invoke(dialog, null);
 
+    private static void AnswerDiscard(PreviewHost host, bool confirm)
+    {
+        var dialog = Assert.Single(host.Api.Gui.OpenedGuis.OfType<GuiDialogConfirm>());
+        var answer = (Action<bool>)typeof(GuiDialogConfirm).GetField("DidPressButton", PrivateInstance)!.GetValue(dialog)!;
+        answer(confirm);
+        dialog.TryClose();
+    }
+
     [VisualTheory]
     [InlineData(1.0)]
     public void Typing_survives_disconnect_and_restore_waits_for_explicit_save(double scale)
@@ -135,6 +143,7 @@ public class CharacterSheetTextTests
                 Assert.Equal("X", Assert.Single(Open(newer).Values));
                 area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'Y' });
                 Assert.True(dialog.OnSaveRejected(CharacterSheetViewMessage.ErrorCodeStale));
+                Assert.False(dialog.SingleComposer.GetButton("saveButton").Enabled);
                 area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'Z' });
                 Assert.True(dialog.TryClose());
             }
@@ -144,6 +153,11 @@ public class CharacterSheetTextTests
             Invoke(next, "RecoverDraft");
             Assert.Equal("bio: XYZ", host.Api.Input.ClipboardText);
             Invoke(next, "DiscardDraft");
+            Assert.Equal("XYZ", Assert.Single(Open(newer).Values));
+            AnswerDiscard(host, false);
+            Assert.Equal("XYZ", Assert.Single(Open(newer).Values));
+            Invoke(next, "DiscardDraft");
+            AnswerDiscard(host, true);
             Assert.Equal("newer", Area(next).GetText());
             Assert.Null(Open(newer).Values);
         }
@@ -183,6 +197,45 @@ public class CharacterSheetTextTests
     }
 
     [VisualTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Locked_draft_warns_but_still_allows_opening_the_saved_sheet_or_closing(bool closing)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, 1);
+        var root = Directory.CreateTempSubdirectory();
+        SheetDraft Open(CharacterSheetViewMessage message) => new(root.FullName, "host", "alice", message);
+        try
+        {
+            var view = EditableSheet();
+            var saved = Open(view);
+            saved.Stage(["pending"]);
+            saved.Flush();
+            using var dialog = new CharacterSheetDialog(host.Api, view, _ => Assert.Fail("Discard must not save"), draftFactory: Open);
+            Assert.True(dialog.TryOpen());
+            // A directory at the original file path makes deletion fail on all platforms.
+            var path = Assert.Single(Directory.GetFiles(root.FullName));
+            File.Move(path, path + ".original");
+            Directory.CreateDirectory(path);
+            if (closing)
+            {
+                Invoke(dialog, "RecoverDraft");
+                Assert.False(dialog.TryClose());
+                AnswerDiscard(host, true);
+                Assert.False(dialog.IsOpened());
+            }
+            else
+            {
+                Invoke(dialog, "DiscardDraft");
+                AnswerDiscard(host, true);
+                Assert.True(dialog.IsOpened());
+                Assert.Equal("", Area(dialog).GetText());
+            }
+            Assert.Single(host.Api.Gui.OpenedGuis.OfType<CharacterSheetMessageDialog>()).TryClose();
+        }
+        finally { root.Delete(true); }
+    }
+
+    [VisualTheory]
     [InlineData(1.0)]
     public void Copying_a_conflicted_draft_keeps_both_versions_and_sends_nothing(double scale)
     {
@@ -200,6 +253,11 @@ public class CharacterSheetTextTests
             view.Fields[0].Value = "newer";
             using var dialog = new CharacterSheetDialog(host.Api, view, _ => Assert.Fail("Copy must not save"), draftFactory: Open);
             host.RenderGuiDialog(dialog, 0);
+            host.ClipboardReadOnly = true;
+            Invoke(dialog, "RecoverDraft");
+            Assert.Equal("", host.Api.Input.ClipboardText);
+            Assert.Equal(text, Assert.Single(Open(view).Values));
+            host.ClipboardReadOnly = false;
             Invoke(dialog, "RecoverDraft");
             Assert.Equal("bio: " + text, host.Api.Input.ClipboardText);
             Assert.Equal("newer", view.Fields[0].Value);

@@ -22,6 +22,7 @@ internal sealed class SheetDraft
         _path = Path.Combine(root, Convert.ToHexString(SHA256.HashData(key)) + ".json");
         _ids = view.Fields.Where(field => field.CanEdit).Select(field => field.FieldId).ToArray();
         _revision = view.Revision;
+        PruneLeftovers(root);
         if (!File.Exists(_path)) return;
 
         try
@@ -36,8 +37,30 @@ internal sealed class SheetDraft
         catch (JsonException)
         {
             // Preserve any recoverable text, but allow new drafts for this character.
-            File.Move(_path, _path + "." + Guid.NewGuid().ToString("N") + ".invalid");
+            var invalid = _path + "." + Guid.NewGuid().ToString("N") + ".invalid";
+            File.Move(_path, invalid);
+            File.SetLastWriteTimeUtc(invalid, DateTime.UtcNow);
         }
+    }
+
+    // Never expire a player's usable draft. Only remove old files created by failed writes or parsing.
+    private static void PruneLeftovers(string root)
+    {
+        if (!Directory.Exists(root)) return;
+        var cutoff = DateTime.UtcNow.AddDays(-30);
+        try
+        {
+            foreach (var file in new DirectoryInfo(root).EnumerateFiles("*.json.*"))
+            {
+                if (file.LastWriteTimeUtc >= cutoff || file.Attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
+                var parts = file.Name.Split('.');
+                if (parts.Length != 4 || parts[0].Length != 64 || !parts[0].All(Uri.IsHexDigit) ||
+                    parts[1] != "json" || !Guid.TryParseExact(parts[2], "N", out _) || parts[3] is not ("tmp" or "invalid")) continue;
+                try { file.Delete(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     public string[] Values => _entry?.Values;
@@ -63,10 +86,16 @@ internal sealed class SheetDraft
 
     public void Discard()
     {
-        try { File.Delete(_path); }
-        catch (DirectoryNotFoundException) { } // A quick discard can precede the first flush.
+        // A failed explicit discard must not write the abandoned edit back on close.
         _entry = null;
         Pending = false;
+        DeleteFile();
+    }
+
+    private void DeleteFile()
+    {
+        try { File.Delete(_path); }
+        catch (DirectoryNotFoundException) { } // A quick discard can precede the first flush.
     }
 
     public void Flush()
@@ -74,7 +103,8 @@ internal sealed class SheetDraft
         if (!Pending) return;
         if (_entry == null)
         {
-            Discard();
+            DeleteFile();
+            Pending = false;
             return;
         }
 

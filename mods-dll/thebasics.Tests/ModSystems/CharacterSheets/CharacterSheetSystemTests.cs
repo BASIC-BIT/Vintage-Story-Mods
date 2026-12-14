@@ -564,6 +564,58 @@ public class CharacterSheetSystemTests
         GetStoredSheetData(player).Fields.Should().BeEmpty();
     }
 
+    [Theory]
+    [InlineData(CharacterSheetOpenRequest.ModeOwn)]
+    [InlineData(CharacterSheetOpenRequest.ModeView)]
+    [InlineData(CharacterSheetOpenRequest.ModeLook)]
+    [InlineData(CharacterSheetOpenRequest.ModeAdmin)]
+    public void SavingTheRevisionReturnedByAnEditableViewUpdatesOnlyItsTarget(string mode)
+    {
+        EnsureLangInitialized();
+        var admin = mode == CharacterSheetOpenRequest.ModeAdmin;
+        var editor = CreatePlayer();
+        var target = admin ? CreatePlayer("player-2", "Bob") : editor;
+        if (admin) editor.PrivilegeCheck = privilege => privilege == "commandplayer";
+        var system = CreateSystem(editor, target, CreateConfig(
+            new CharacterSheetFieldDefinition { Id = "summary", Label = "Summary" },
+            new CharacterSheetFieldDefinition { Id = "note", Label = "Note", Visibility = CharacterSheetFieldVisibilities.Admin }));
+        var open = new CharacterSheetOpenRequest { Mode = mode, TargetPlayerUid = target.PlayerUID };
+        var view = system.BuildClientView(editor, open);
+        view.CanEdit.Should().BeTrue();
+        view.Revision.Should().NotBeNullOrWhiteSpace();
+        var fieldId = admin ? "note" : "summary";
+        var save = CreateSaveRequest(fieldId, "recovered", view.TargetPlayerUid, view.IsAdminView);
+        save.ExpectedRevision = view.Revision;
+
+        var result = system.SaveClientFields(editor, save);
+
+        result.Success.Should().BeTrue();
+        result.Revision.Should().NotBe(view.Revision);
+        result.Revision.Should().Be(system.BuildClientView(editor, open).Revision);
+        GetStoredSheetData(target).Fields.Should().ContainSingle(field => field.FieldId == fieldId && field.Value == "recovered");
+        if (admin) GetStoredSheetData(editor).Fields.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void RevisionsIgnorePresentationButProtectFieldConstraints()
+    {
+        EnsureLangInitialized();
+        var player = CreatePlayer();
+        var field = new CharacterSheetFieldDefinition { Id = "summary", Label = "Summary", MaxLength = 60 };
+        var system = CreateSystem(player, CreateConfig(field));
+        var open = new CharacterSheetOpenRequest();
+        var before = system.BuildClientView(player, open);
+        field.Label = "First impression";
+        field.LayoutSection = CharacterSheetLayoutSections.HeaderSide;
+        var moved = system.BuildClientView(player, open);
+        moved.Fields[0].Label.Should().Be(field.Label);
+        moved.Fields[0].LayoutSection.Should().NotBe(before.Fields[0].LayoutSection);
+        moved.Revision.Should().Be(before.Revision);
+
+        field.MaxLength = 20;
+        system.BuildClientView(player, open).Revision.Should().NotBe(before.Revision);
+    }
+
     [Fact]
     public void RecoveredSaveCannotReplaceANewerServerAnswer()
     {
