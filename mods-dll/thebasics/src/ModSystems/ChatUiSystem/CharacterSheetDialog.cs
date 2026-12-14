@@ -330,6 +330,8 @@ public class CharacterSheetDialog : GuiDialog
         if (_onSave == null || !_view.CanEdit || !_view.Success || string.IsNullOrEmpty(_view.Revision)
             || string.IsNullOrEmpty(_view.WorldKey) || string.IsNullOrEmpty(_view.TargetPlayerUid)) return;
         WithStorage(() => _localDraft = _draftFactory(_view));
+        if (_localDraft?.Quarantined == true)
+            ChatUiSystem.ShowCharacterSheetMessage(Lang.Get("thebasics:charsheet-draft-quarantined", SheetDraft.QuarantineDays), capi);
         // A cached preview may predate a server edit. Wait for the fresh reply before removing anything.
         if (!cached && _localDraft?.Values != null) WithStorage(() => _localDraft.RemoveAlreadySaved(_view));
         if (keepEarlier && _localDraft?.Values != null) _localDraft.KeepForLater();
@@ -361,7 +363,12 @@ public class CharacterSheetDialog : GuiDialog
         // Reverting an edit during a save is itself an edit against the pending version.
         var reverted = _submittedValues == null &&
             values.SequenceEqual(_view.Fields.Where(f => f.CanEdit).Select(f => f.Value ?? string.Empty));
-        _localDraft.Stage(reverted ? null : values);
+        if (_localDraft.Stage(reverted ? null : values)) return;
+
+        // Keep the last good copy. This editor can no longer promise a local backup.
+        FlushDraft();
+        _localDraft = null;
+        ChatUiSystem.ShowCharacterSheetMessage(Lang.Get("thebasics:charsheet-draft-invalid"), capi);
     }
 
     private void ComposeRecovery()

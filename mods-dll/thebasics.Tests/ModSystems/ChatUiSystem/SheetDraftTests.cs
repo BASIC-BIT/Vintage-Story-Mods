@@ -44,6 +44,41 @@ public class SheetDraftTests : IDisposable
         Assert.Equal("replacement", Assert.Single(Open().Values));
     }
 
+    [Theory]
+    [InlineData(" ")]
+    [InlineData("")]
+    public void InvalidFieldIdCannotReplaceAnEarlierDraft(string id)
+    {
+        Persist("original");
+        var file = Assert.Single(Directory.GetFiles(_root));
+        var original = File.ReadAllBytes(file);
+        _view.Fields[0].FieldId = id;
+        var draft = Open();
+        draft.KeepForLater();
+        draft.Stage(["unrecoverable"]);
+        draft.Flush();
+        Assert.Equal(original, File.ReadAllBytes(file));
+        Assert.Null(draft.Values);
+        Assert.False(draft.Pending);
+    }
+
+    [Theory]
+    [InlineData("v1", -1)]
+    [InlineData("v1", 0)]
+    [InlineData("v1", 2)]
+    [InlineData(" ", 1)]
+    public void InvalidInputCannotReplaceTheLastPendingEdit(string revision, int count)
+    {
+        _view.Revision = revision;
+        var draft = Open();
+        if (revision == "v1") draft.Stage(["good"]);
+        draft.Stage(count < 0 ? [null!] : Enumerable.Repeat("bad", count).ToArray());
+        draft.Flush();
+        if (revision == "v1") Assert.Equal("good", Assert.Single(Open().Values));
+        else Assert.Empty(Directory.GetFiles(_root));
+        Assert.Empty(Directory.GetFiles(_root, "*.invalid"));
+    }
+
     [Fact]
     public void OpeningADraftPrunesOnlyOldRecoveryDebris()
     {

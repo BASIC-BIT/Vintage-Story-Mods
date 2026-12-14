@@ -118,6 +118,66 @@ public class CharacterSheetTextTests
     }
 
     [VisualTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Unreadable_draft_warns_once_and_new_typing_still_recovers(bool cached)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, 1);
+        var root = Directory.CreateTempSubdirectory();
+        SheetDraft Open(CharacterSheetViewMessage message) => new(root.FullName, "host", "alice", message);
+        try
+        {
+            var view = EditableSheet();
+            var draft = Open(view);
+            draft.Stage(["old"]);
+            draft.Flush();
+            var file = Assert.Single(root.GetFiles("*.json"));
+            File.WriteAllText(file.FullName, "{truncated");
+            using (var dialog = new CharacterSheetDialog(host.Api, view, _ => Assert.Fail("No automatic save"), draftFactory: Open, cached: cached))
+            {
+                Assert.True(dialog.TryOpen());
+                var notice = Assert.Single(host.Api.Gui.OpenedGuis.OfType<CharacterSheetMessageDialog>());
+                Assert.True(notice.DrawOrder > dialog.DrawOrder);
+                notice.TryClose();
+                dialog.SetView(EditableSheet());
+                Assert.Empty(host.Api.Gui.OpenedGuis.OfType<CharacterSheetMessageDialog>());
+                Area(dialog).OnFocusGained();
+                Area(dialog).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'X' });
+            }
+            Assert.Equal("{truncated", File.ReadAllText(Assert.Single(root.GetFiles("*.invalid")).FullName));
+            Assert.Equal("X", Assert.Single(Open(view).Values));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [VisualTheory]
+    [InlineData(1.0)]
+    public void Invalid_field_warns_once_without_losing_typed_text(double scale)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, scale);
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var view = EditableSheet();
+            view.Fields[0].FieldId = "";
+            using var dialog = new CharacterSheetDialog(host.Api, view, _ => Assert.Fail("No automatic save"),
+                draftFactory: message => new SheetDraft(root.FullName, "host", "alice", message));
+            Assert.True(dialog.TryOpen());
+            var area = Area(dialog);
+            area.OnFocusGained();
+            area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'A' });
+            Assert.Single(host.Api.Gui.OpenedGuis.OfType<CharacterSheetMessageDialog>()).TryClose();
+            area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'B' });
+            Assert.Equal("AB", area.GetText());
+            Assert.Empty(host.Api.Gui.OpenedGuis.OfType<CharacterSheetMessageDialog>());
+            host.SetClock(450);
+            host.RenderGuiDialog(dialog, 0);
+            Assert.Empty(root.GetFiles());
+        }
+        finally { root.Delete(true); }
+    }
+
+    [VisualTheory]
     [InlineData("add")]
     [InlineData("remove")]
     [InlineData("readonly")]

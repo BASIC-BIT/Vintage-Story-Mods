@@ -302,6 +302,8 @@
   "charsheet-draft-discard-earlier": "Permanently discard this draft? Your saved sheet won't change. You'll see the earlier draft next time.",
   "charsheet-draft-delete-failed": "Could not remove the draft from this device. It may appear again when you reopen the sheet.",
   "charsheet-draft-error": "Local draft storage failed. Copy your changes before leaving.",
+  "charsheet-draft-quarantined": "Your previous draft couldn't be read. Look for the .invalid file in ModData/thebasics/sheet-drafts. It stays there for {0} days.",
+  "charsheet-draft-invalid": "This sheet has an invalid field. Local drafts are off for this sheet. Copy your changes before closing.",
 
   "headshot-cmd-clear-desc": "Clear your character headshot",
   "headshot-cmd-admin-clear-desc": "Admin: Clear another player's character headshot",

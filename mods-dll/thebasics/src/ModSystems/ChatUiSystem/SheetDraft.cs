@@ -12,6 +12,7 @@ internal sealed class SheetDraft
 {
     internal const int MaxVersions = 3;
     internal const int RetentionDays = 90;
+    internal const int QuarantineDays = 30;
     private sealed record Entry(string Revision, string[] Ids, string[] Values, Entry[] Earlier = null);
     private Entry[] _earlier = [];
     private readonly string _path;
@@ -40,6 +41,7 @@ internal sealed class SheetDraft
             var invalid = _path + "." + Guid.NewGuid().ToString("N") + ".invalid";
             File.Move(_path, invalid);
             File.SetLastWriteTimeUtc(invalid, DateTime.UtcNow);
+            Quarantined = true;
         }
     }
 
@@ -81,7 +83,7 @@ internal sealed class SheetDraft
     private static void PruneFile(FileInfo file, DateTime now)
     {
         var modified = file.LastWriteTimeUtc;
-        if (modified >= now.AddDays(-30) || file.Attributes.HasFlag(FileAttributes.ReparsePoint)) return;
+        if (modified >= now.AddDays(-QuarantineDays) || file.Attributes.HasFlag(FileAttributes.ReparsePoint)) return;
         var parts = file.Name.Split('.');
         if (parts.Length < 2 || parts[0].Length != 64 || !parts[0].All(Uri.IsHexDigit) || parts[1] != "json") return;
         if (parts.Length == 2)
@@ -98,6 +100,7 @@ internal sealed class SheetDraft
         if (file.Exists && file.LastWriteTimeUtc == modified && !file.Attributes.HasFlag(FileAttributes.ReparsePoint)) file.Delete();
     }
 
+    public bool Quarantined { get; }
     public string[] Values => _entry?.Values;
     public bool CanRestore => _entry != null && _entry.Revision == _revision && _entry.Ids.SequenceEqual(_ids);
     public string CopyText() => string.Join(Environment.NewLine, _entry.Ids.Zip(Values, (id, value) => $"{id}: {value}"));
@@ -132,10 +135,14 @@ internal sealed class SheetDraft
         _entry = null;
     }
 
-    public void Stage(string[] values)
+    public bool Stage(string[] values)
     {
-        _entry = values == null ? null : new Entry(_revision, _ids, values);
+        // Apply the reader's rules before replacing even an unflushed edit.
+        var next = values == null ? null : new Entry(_revision, _ids, values);
+        if (next != null && !Valid(next)) return false;
+        _entry = next;
         Pending = true;
+        return true;
     }
 
     public void Complete(CharacterSheetViewMessage response, string[] submitted)
