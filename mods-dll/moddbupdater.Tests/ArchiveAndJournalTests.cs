@@ -399,14 +399,15 @@ public sealed class ArchiveAndJournalTests : IDisposable
             [new(trial.ModId, "3.0.0")], true);
         var inventory = RuntimeInventory(trial, [installed, dependent]);
         var direct = new Package(trial.ModId, trial.CandidateVersion, "server", new() { ["absent"] = "1.0.0" });
-        Assert.Contains("This version requires absent 1.0.0 or newer", Assert.Throws<InvalidOperationException>(() =>
-            UpdaterService.CheckPackage(inventory, installed, trial.CandidateVersion, direct)).Message);
+        UpdaterResult Check(Package manifest) => Assert.IsType<UpdaterResult>(UpdaterService.CheckPackage(inventory,
+            new(trial.ModId, trial.CandidateVersion, trial.ReleaseId, trial.CandidateHash, manifest), false));
+        var missing = Check(direct);
+        Assert.Contains("absent  ·  Missing  ·  Needs 1.0.0 or newer", missing.Text);
+        Assert.Equal("absent", missing.Presentation!.LookupId);
         var newerGame = direct with { Dependencies = new() { ["game"] = "1.23.0" } };
-        Assert.Contains("requires Vintage Story 1.23.0", Assert.Throws<InvalidOperationException>(() =>
-            UpdaterService.CheckPackage(inventory, installed, trial.CandidateVersion, newerGame)).Message);
+        Assert.Contains("Vintage Story  ·  Running 1.22.7  ·  Needs 1.23.0", Check(newerGame).Text);
         var reverse = direct with { Dependencies = new() { ["game"] = "1.22.7" } };
-        Assert.Contains("Consumer requires", Assert.Throws<InvalidOperationException>(() =>
-            UpdaterService.CheckPackage(inventory, installed, trial.CandidateVersion, reverse)).Message);
+        Assert.Contains("Required by consumer", Check(reverse).Text);
     }
 
     [Fact]
@@ -416,11 +417,12 @@ public sealed class ArchiveAndJournalTests : IDisposable
         var provider = new Installed("probe", "Probe", "2.0.0", "server", path, [], true);
         var inventory = new Inventory([provider], [folder], [], [], folder, "1.22.7", true, 0);
         var package = new Package("example", "1.0.0", "server", new() { ["probe"] = "2.0.0" });
-        UpdaterService.CheckInstallPackage(inventory, "example", "1.0.0", package);
+        var candidate = new VerifiedCandidate("example", "1.0.0", 1, new string('B', 64), package);
+        Assert.Null(UpdaterService.CheckPackage(inventory, candidate, true));
 
         var changed = inventory with { Mods = [provider with { Version = "3.0.0" }] };
         var error = Assert.Throws<InvalidOperationException>(() =>
-            UpdaterService.CheckInstallPackage(changed, "example", "1.0.0", package));
+            UpdaterService.CheckPackage(changed, candidate, true));
         Assert.Contains(path, error.Message);
     }
 

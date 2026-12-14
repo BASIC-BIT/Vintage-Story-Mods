@@ -28,7 +28,7 @@ internal sealed record UpdaterResult(string Text, string[]? Actions = null, int 
     CatalogEntry[]? Catalog = null, CatalogTag[]? CatalogTags = null, CatalogEntry? CatalogDetail = null,
     int CatalogPage = 0, int CatalogTotal = 0, bool CatalogHasMore = false, bool CatalogTruncated = false,
     ChangeTarget? ReviewedTarget = null, string TrialState = "", string GameVersion = "",
-    string InventoryWarning = "", bool IsPlan = false);
+    string InventoryWarning = "", bool IsPlan = false, string[]? GameVersions = null, string NextCursor = "");
 
 internal sealed partial class UpdaterService : IDisposable
 {
@@ -58,6 +58,7 @@ internal sealed partial class UpdaterService : IDisposable
             if (warning.Length > 0) text += $"\n{warning}";
             var trialInfo = TrialBanner(inventory, directory);
             return new UpdaterResult(text, InstalledMods: rows, TrialSummary: trialInfo.Summary,
+                Presentation: Compatibility.Audit(inventory, rows),
                 TrialState: trialInfo.State, GameVersion: inventory.Game, InventoryWarning: warning);
         }
         if (!mutex.Wait(0)) return new("Another mod update is in progress. Please wait for it to finish.");
@@ -107,14 +108,14 @@ internal sealed partial class UpdaterService : IDisposable
                     {
                         var listing = catalog.FirstOrDefault(item => item.Release.Id == releaseId);
                         if (listing is null) return new("The requested release is no longer listed for this mod.");
-                        var tags = listing.Tags.Length == 0 ? "No game versions listed"
-                            : $"Game versions: {string.Join(", ", listing.Tags.Take(8))}"
-                                + (listing.Tags.Length > 8 ? $" (+{listing.Tags.Length - 8} more)" : "");
+                        var mismatch = listing.BlockReason is "Different game version" or "Game version unlisted";
+                        var tags = UpdateDashboard.ListedVersions(listing.Tags);
                         var unavailable = new UpdatePresentation
                         {
-                            Heading = "Release details",
+                            Heading = mismatch ? "Game version mismatch" : "Release details",
                             Context = $"{name}  ·  {listing.Release.Version}",
-                            Summary = $"{listing.BlockReason}  ·  ModDB release {releaseId}\n{tags}",
+                            Summary = mismatch ? $"Server runs Vintage Story {inventory.Game}\n{tags}"
+                                : $"{listing.BlockReason}  ·  ModDB release {releaseId}\n{tags}",
                             DetailsLabel = "Release notes",
                             Details = listing.Release.Changelog ?? ""
                         };
@@ -135,9 +136,9 @@ internal sealed partial class UpdaterService : IDisposable
                 var change = local is null ? $"{name} {release.Version}" : $"{name} {local.Version} → {release.Version}";
                 var presentation = new UpdatePresentation
                 {
-                    Heading = kind switch { "install" => "Available to install", "downgrade" => "Older compatible release", _ => "Update available" },
+                    Heading = kind switch { "install" => "Available to install", "downgrade" => "Older release", _ => "Update available" },
                     Context = change,
-                    Summary = $"Vintage Story {release.Tag}  ·  ModDB release {release.Id}",
+                    Summary = $"Vintage Story {release.Tag}  ·  ModDB release {release.Id}  ·  ZIP not checked",
                     DetailsLabel = "Release notes",
                     Details = release.Changelog ?? ""
                 };
@@ -207,13 +208,15 @@ internal sealed partial class UpdaterService : IDisposable
                 Paths.SyncDirectory(directory);
                 var partial = Path.Combine(work, "download.part");
                 var staged = Path.Combine(work, "candidate.zip");
+                string hash;
                 try
                 {
                     await modDb.Download(uri, partial, cancel);
                     var candidate = Archive.Verify(partial);
                     cancel.ThrowIfCancellationRequested();
-                    if (local is null) CheckInstallPackage(inventory, id, release.Version, candidate);
-                    else CheckPackage(inventory, local, release.Version, candidate);
+                    hash = Archive.Hash(partial);
+                    var blocked = CheckPackage(inventory, new(id, release.Version, release.Id, hash, candidate), local is null);
+                    if (blocked is not null) return blocked;
                     if (!await mayMutate()) return new("Server control permission is required.");
                     if (local is null) CheckAbsent(inventory, id);
                     else CheckOriginal(inventory, local);
@@ -228,7 +231,7 @@ internal sealed partial class UpdaterService : IDisposable
                 Paths.SyncDirectory(work);
                 trial = new Trial(newId, id, local?.Version ?? "", release.Version, release.Id,
                     local?.Path ?? TrialJournal.InstallOriginalPath(root, newId), local is null ? "" : Archive.Hash(local.Path),
-                    TrialJournal.UpdatePath(root, newId), Archive.Hash(staged), TrialPhase.Verified, boot, local is null, release.FileId);
+                    TrialJournal.UpdatePath(root, newId), hash, TrialPhase.Verified, boot, local is null, release.FileId);
                 journal.Begin(trial);
                 return Status(inventory, journal, trial);
             }
@@ -248,7 +251,7 @@ internal sealed partial class UpdaterService : IDisposable
             if (action == "recheck")
             {
                 await RecheckRelease(inventory, trial, cancel);
-                CheckTrialFiles(inventory, journal, trial);
+                if (CheckTrialFiles(inventory, journal, trial) is { } blocked) return blocked;
                 return Status(inventory, journal, trial) with { Text = "ZIP verified again.\n" + Status(inventory, journal, trial).Text };
             }
             if (action == "close-recovery" && trial.Phase == TrialPhase.RollbackAwaitingRestart
@@ -271,7 +274,7 @@ internal sealed partial class UpdaterService : IDisposable
             {
                 await RecheckRelease(inventory, trial, cancel);
                 if (!await mayMutate()) return new("Server control permission is required.");
-                CheckTrialFiles(inventory, journal, trial);
+                if (CheckTrialFiles(inventory, journal, trial) is { } blocked) return blocked;
                 VerifyAtomicMove(journal, trial);
                 trial = journal.Transition(trial, TrialPhase.Arming, boot);
                 return Status(inventory, journal, trial);
@@ -314,7 +317,7 @@ internal sealed partial class UpdaterService : IDisposable
         await modDb.Resolve(trial.ModId, release, cancel);
     }
 
-    private static void CheckTrialFiles(Inventory inventory, TrialJournal journal, Trial trial)
+    private static UpdaterResult? CheckTrialFiles(Inventory inventory, TrialJournal journal, Trial trial)
     {
         var candidate = trial.Phase == TrialPhase.Verified ? journal.Staged(trial) : trial.CandidatePath;
         TrialJournal.Expect(candidate, trial.CandidateHash);
@@ -322,14 +325,14 @@ internal sealed partial class UpdaterService : IDisposable
         if (trial.IsInstall)
         {
             CheckAbsent(inventory, trial.ModId, trial.Phase == TrialPhase.Armed ? trial.CandidatePath : null);
-            CheckInstallPackage(inventory, trial.ModId, trial.CandidateVersion, Archive.Verify(candidate));
         }
         else
         {
             var local = inventory.Find(trial.ModId) ?? throw new InvalidOperationException("The mod is absent from the enabled inventory.");
             CheckOriginal(inventory, local, trial);
-            CheckPackage(inventory, local, trial.CandidateVersion, Archive.Verify(candidate));
         }
+        return CheckPackage(inventory, new(trial.ModId, trial.CandidateVersion, trial.ReleaseId,
+            trial.CandidateHash, Archive.Verify(candidate)), trial.IsInstall);
     }
 
     private static void VerifyAtomicMove(TrialJournal journal, Trial trial)
@@ -433,26 +436,12 @@ internal sealed partial class UpdaterService : IDisposable
         }
     }
 
-    internal static void CheckPackage(Inventory inventory, Installed local, string version, Package candidate)
+    internal static UpdaterResult? CheckPackage(Inventory inventory, VerifiedCandidate candidate, bool install)
     {
-        if (candidate.Id != local.Id || candidate.Version != version || candidate.Side != local.Side)
-            throw new InvalidDataException("ZIP ID, version or side differs from the approved update.");
-
-        foreach (var (dependency, requirement) in candidate.Dependencies)
-        {
-            if (dependency == local.Id)
-                throw new InvalidOperationException($"{local.Id} lists itself as a dependency. Choose another release.");
-            var game = dependency == "game";
-            if (Satisfies(game ? inventory.Game : inventory.Find(dependency)?.Version, requirement)) continue;
-            if (game)
-                throw new InvalidOperationException($"This version requires Vintage Story {requirement}. The server runs {inventory.Game}.");
-            var required = requirement is "" or "*" ? dependency : $"{dependency} {requirement} or newer";
-            throw new InvalidOperationException($"This version requires {required}. Select compatible versions of both mods and verify them together.");
-        }
-        foreach (var dependent in inventory.Mods.Where(mod => mod.Id != local.Id))
-            foreach (var (id, requirement) in dependent.Dependencies)
-                if (id == local.Id && !Satisfies(version, requirement))
-                    throw new InvalidOperationException($"{dependent.Name} requires {local.Id} {requirement}.");
+        var plan = UpdatePlanner.Validate(inventory, [candidate]);
+        if (!plan.Accepted) return Compatibility.Blocked(inventory, plan);
+        if (install) CheckInstalledProviders(inventory, candidate.Manifest);
+        return null;
     }
 
     internal static bool Satisfies(string? installed, string requirement) => installed is not null

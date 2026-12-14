@@ -11,6 +11,34 @@ internal sealed partial class ServerModsDialog
     private UpdatePresentation? draftFailure;
     private ChangeTarget? removed;
 
+    private bool SelectUpdates()
+    {
+        if (Busy || HasTrial) return false;
+        if (typedSearch != inventorySearch) ApplyInventoryFilter(focusList: false);
+        var additions = OperatorView.SuggestedUpdates(VisibleInventory(), draft);
+        if (additions.Length + draft.Count > OperatorView.PlanLimit)
+        {
+            message = $"This would select {additions.Length + draft.Count} mods. Select up to {OperatorView.PlanLimit} together. Nothing was added.";
+            Redraw();
+            return true;
+        }
+
+        var kept = draft.Count;
+        foreach (var change in additions) draft.Add(change.ModId, change);
+        if (draft.Count == 0) return false;
+        if (additions.Length > 0)
+        {
+            draftSelection = additions[0].ModId;
+            draftFailure = null;
+            removed = null;
+            draftScroll = 0;
+        }
+        SwitchSection(Section.Plan);
+        if (kept > 0)
+            feedback = $"{additions.Length} added  ·  {kept} already selected";
+        return true;
+    }
+
     private bool AddToPlan(ChangeTarget selected)
     {
         if (Busy || draft.Count >= OperatorView.PlanLimit && !draft.ContainsKey(selected.ModId)) return false;
@@ -52,10 +80,12 @@ internal sealed partial class ServerModsDialog
                 () => SwitchSection(installed.Length > 0 ? Section.Installed : Section.Browse), top, width, bottom);
             return;
         }
-        var title = width < 485 ? $"Selected ({draft.Count}/{OperatorView.PlanLimit})" : "Review changes";
+        var selection = draft.Count == OperatorView.PlanLimit ? $"{draft.Count} of {OperatorView.PlanLimit} selected"
+            : OperatorView.SelectionCount(draft.Count);
+        var title = width < 485 ? selection : "Review changes";
         Caption(composer, title, Title(), 0, top, width - 139);
         if (width >= 485)
-            Caption(composer, $"{draft.Count} of {OperatorView.PlanLimit} mods", Detail(), 171, top + 5, width - 316);
+            Caption(composer, selection, Detail(), 171, top + 5, width - 316);
         Button(composer, "View version", () => draft.TryGetValue(draftSelection, out var selected)
             && Request("review", selected.ReleaseId), width - 133, top, 133, "review-draft");
         top += 42;

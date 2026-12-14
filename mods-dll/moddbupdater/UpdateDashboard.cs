@@ -70,17 +70,18 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
         try
         {
             var releases = await modDb.Releases(key.Id, key.Version, key.Game, cancel);
+            var advisory = GameAdvisory(releases.Catalog, key.Version, key.Game);
             if (releases.Exact.FirstOrDefault() is { } selected)
             {
                 try
                 {
                     await modDb.Resolve(key.Id, selected, cancel);
                     cache[key] = new("Update available", selected.Version, "", time, time, false, revision,
-                        selected.Id, Preview(selected.Changelog));
+                        selected.Id, Preview(selected.Changelog), advisory);
                 }
                 catch (InvalidOperationException error)
                 {
-                    cache[key] = new("Blocked", selected.Version, error.Message, time, time, false, revision);
+                    cache[key] = new("Blocked", selected.Version, error.Message, time, time, false, revision, Advisory: advisory);
                 }
 
                 return;
@@ -97,8 +98,8 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
                 SemVer.TryParse(entry.Release.Version.TrimStart('v'), out var version)
                 && version.CompareTo(installed) > 0);
             cache[key] = blocked is null
-                ? new("Current", "", "No newer release listed on ModDB.", time, time, false, revision)
-                : new("Blocked", blocked.Release.Version, blocked.BlockReason ?? "No eligible ZIP.", time, time, false, revision);
+                ? new("Current", "", "No newer release listed on ModDB.", time, time, false, revision, Advisory: advisory)
+                : new("Blocked", blocked.Release.Version, blocked.BlockReason ?? "No eligible ZIP.", time, time, false, revision, Advisory: advisory);
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or JsonException
             || error is OperationCanceledException)
@@ -108,6 +109,24 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
                 ? previous with { Stale = true, Revision = revision, LastAttempt = time }
                 : new("Check failed", "", detail, time, time, false, revision);
         }
+    }
+
+    internal static string GameAdvisory(ListedRelease[] catalog, string version, string game)
+    {
+        if (!ModDb.Stable(game, out var running) || !ModDb.Stable(version, out var local)) return "";
+        var installed = catalog.Where(item => ModDb.Stable(item.Release.Version, out var listed)
+            && listed.CompareTo(local) == 0).ToArray();
+        if (installed.Length == 0) return "";
+        var tags = installed.SelectMany(release => release.Tags).Distinct().ToArray();
+        if (tags.Any(tag => ModDb.Stable(tag, out var patch) && patch.CompareTo(running) == 0)) return "";
+        return tags.Length == 0 ? "No game versions listed." : $"ModDB doesn’t list {game}. {ListedVersions(tags)}";
+    }
+
+    internal static string ListedVersions(string[] tags)
+    {
+        if (tags.Length == 0) return "No game versions listed.";
+        var newest = tags.OrderByDescending(value => ModDb.Stable(value, out var parsed) ? parsed : null);
+        return $"Listed for {string.Join(", ", newest.Take(5))}" + (tags.Length > 5 ? $" (+{tags.Length - 5} more)" : "");
     }
 
     internal static string Preview(string? notes)
@@ -167,6 +186,7 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
             CheckDetail = result is { Stale: true } ? "The last successful result is out of date." : result?.Detail ?? row.Detail,
             CheckedAt = result?.CheckedAt.ToString("O", CultureInfo.InvariantCulture) ?? "",
             Stale = result?.Stale ?? false,
+            GameAdvisory = result is { Stale: false } ? result.Advisory : "",
             ReusedCheck = result is not null && result.Revision < revision
         };
     }
@@ -174,5 +194,5 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
     private sealed record Row(CheckKey Key, Installed Mod, string? Status, string Detail);
     private readonly record struct CheckKey(string Id, string Version, string Game, string Path);
     private sealed record CheckResult(string Status, string Version, string Detail,
-        DateTimeOffset CheckedAt, DateTimeOffset LastAttempt, bool Stale, long Revision, int ReleaseId = 0, string Preview = "");
+        DateTimeOffset CheckedAt, DateTimeOffset LastAttempt, bool Stale, long Revision, int ReleaseId = 0, string Preview = "", string Advisory = "");
 }

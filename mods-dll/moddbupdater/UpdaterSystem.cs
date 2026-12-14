@@ -23,6 +23,13 @@ public sealed class UpdateRequest
     [ProtoMember(9)] public int TagId { get; set; }
     [ProtoMember(10)] public int Page { get; set; }
     [ProtoMember(11)] public ChangeTarget[] Targets { get; set; } = [];
+    [ProtoMember(12)] public string Side { get; set; } = "";
+    [ProtoMember(13)] public string Category { get; set; } = "";
+    [ProtoMember(14)] public string Contributor { get; set; } = "";
+    [ProtoMember(15)] public bool Ascending { get; set; }
+    [ProtoMember(16)] public string[] GameVersions { get; set; } = [];
+    [ProtoMember(17)] public int[] TagIds { get; set; } = [];
+    [ProtoMember(18)] public string Cursor { get; set; } = "";
 }
 
 [ProtoContract]
@@ -40,6 +47,7 @@ public sealed class InstalledModEntry
     [ProtoMember(10)] public int AvailableReleaseId { get; set; }
     [ProtoMember(11)] public string ReleasePreview { get; set; } = "";
     [ProtoMember(12)] public bool ReusedCheck { get; set; }
+    [ProtoMember(13)] public string GameAdvisory { get; set; } = "";
 }
 
 [ProtoContract]
@@ -69,6 +77,8 @@ public sealed class UpdateResponse
     [ProtoMember(22)] public string GameVersion { get; set; } = "";
     [ProtoMember(23)] public string InventoryWarning { get; set; } = "";
     [ProtoMember(24)] public bool IsPlan { get; set; }
+    [ProtoMember(25)] public string[] GameVersions { get; set; } = [];
+    [ProtoMember(26)] public string NextCursor { get; set; } = "";
 }
 
 [ProtoContract]
@@ -83,6 +93,10 @@ public sealed class CatalogEntry
     [ProtoMember(7)] public string Side { get; set; } = "";
     [ProtoMember(8)] public string[] Tags { get; set; } = [];
     [ProtoMember(9)] public string[] Images { get; set; } = [];
+    [ProtoMember(10)] public int Downloads { get; set; }
+    [ProtoMember(11)] public int Follows { get; set; }
+    [ProtoMember(12)] public int Comments { get; set; }
+    [ProtoMember(13)] public string Category { get; set; } = "";
 }
 
 [ProtoContract]
@@ -119,6 +133,9 @@ public sealed class UpdatePresentation
     [ProtoMember(4)] public string DetailsLabel { get; set; } = "";
     [ProtoMember(5)] public string Details { get; set; } = "";
     [ProtoMember(6)] public string RollbackChanges { get; set; } = "";
+    [ProtoMember(7)] public int ConflictCount { get; set; }
+    [ProtoMember(8)] public string LookupId { get; set; } = "";
+    [ProtoMember(9)] public int AdvisoryCount { get; set; }
 }
 
 public sealed class UpdaterSystem : ModSystem
@@ -219,7 +236,9 @@ public sealed class UpdaterSystem : ModSystem
                 TrialState = result.TrialState,
                 GameVersion = result.GameVersion,
                 InventoryWarning = result.InventoryWarning,
-                IsPlan = result.IsPlan
+                IsPlan = result.IsPlan,
+                GameVersions = result.GameVersions ?? [],
+                NextCursor = result.NextCursor
             }, player);
         });
     }
@@ -283,11 +302,10 @@ public sealed class UpdaterSystem : ModSystem
         return request.Action switch
         {
             "versions" or "details" or "check" => ModDb.ValidId(request.ModId) && request.ReleaseId == 0,
-            "browse" => request.SearchText is { Length: <= 160 } && request.Sort is { Length: <= 32 }
-                && request.TagId >= 0 && request.Page is >= 0 and <= 100,
+            "browse" => ModDb.ValidSearch(request),
             "plan" => request.Targets is { Length: > 0 and <= OperatorView.PlanLimit }
                 && request.Targets.All(target => target?.ModId is not null && ModDb.ValidId(target.ModId)
-                    && target.ReleaseId > 0 && target.Kind is "" or "update" or "install" or "downgrade")
+                    && target.ReleaseId > 0 && target.Version is { Length: <= 80 } && target.Kind is "" or "update" or "install" or "downgrade")
                 && request.Targets.Select(target => target.ModId).Distinct().Count() == request.Targets.Length,
             "review" => ModDb.ValidId(request.ModId) && request.ReleaseId >= 0,
             "download" or "install" => ModDb.ValidId(request.ModId) && request.ReleaseId > 0,

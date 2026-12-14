@@ -9,129 +9,241 @@ internal sealed partial class ServerModsDialog
 {
     private static readonly HttpClient ImageClient = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     {
-        MaxResponseContentBufferSize = 1_048_576,
-        Timeout = TimeSpan.FromSeconds(8)
+        MaxResponseContentBufferSize = 5 * 1024 * 1024,
+        Timeout = TimeSpan.FromSeconds(12)
     };
-
-    private LoadedTexture? catalogTexture;
-    private CancellationTokenSource? previewRequest;
-    private bool previewUnavailable;
-
-    private double AddCatalogPreview(GuiComposer composer, CatalogEntry item, double x, double top, double width, double height)
+    private static readonly SemaphoreSlim ImageSlots = new(3);
+    private sealed class Artwork : IDisposable
     {
-        var uri = ApprovedImage(item.Thumbnail) ?? item.Images.Select(ApprovedImage).FirstOrDefault(candidate => candidate is not null);
-        if (uri is null || height - top < 145) return top;
+        public readonly CancellationTokenSource Lifetime = new();
+        public LoadedTexture? Texture;
+        public bool Failed;
 
-        if (catalogTexture is { TextureId: > 0 } texture)
+        public void Dispose()
         {
-            var previewHeight = Math.Clamp((height - top) * .33, 42, 117);
-            var scale = Math.Min((width - 20) / texture.Width, previewHeight / texture.Height);
-            var bounds = ElementBounds.Fixed(x, top, texture.Width * scale, texture.Height * scale);
-            composer.AddCustomRender(bounds, (_, area) =>
-                capi.Render.Render2DTexture(texture.TextureId, area));
-            return top + bounds.fixedHeight + 11;
+            Lifetime.Cancel();
+            Lifetime.Dispose();
+            Texture?.Dispose();
+            Texture = null;
         }
-
-        if (previewRequest is not null)
-            AddText(composer, "Loading ModDB image…", CairoFont.WhiteDetailText(), x, top + 7, width, 26);
-        else
-            Button(composer, previewUnavailable ? "Retry image preview" : "Load ModDB image", () => LoadCatalogPreview(uri),
-                x, top, 174, "catalog-image");
-        return top + 38;
     }
 
-    private bool LoadCatalogPreview(Uri uri)
+    private readonly Dictionary<string, Artwork> thumbnails = new(StringComparer.Ordinal);
+    private Artwork? preview;
+    private bool galleryOpen;
+    private int imageIndex;
+
+    private static void RenderImage(ICoreClientAPI api, LoadedTexture texture, double x, double y, double width, double height)
     {
-        if (previewRequest is not null) return false;
-        var source = new CancellationTokenSource();
-        previewRequest = source;
-        previewUnavailable = false;
+        var scale = Math.Min(width / texture.Width, height / texture.Height);
+        var w = texture.Width * scale;
+        var h = texture.Height * scale;
+        api.Render.Render2DTexture(texture.TextureId, (float)(x + (width - w) * .5), (float)(y + (height - h) * .5),
+            (float)w, (float)h, 51);
+    }
+
+    private void PrimeThumbnails()
+    {
+        foreach (var item in catalog.Take(ModDb.CatalogPageSize))
+        {
+            if (thumbnails.ContainsKey(item.Thumbnail) || ModDb.ImageUri(item.Thumbnail) is not { } uri) continue;
+            var art = new Artwork();
+            thumbnails.Add(item.Thumbnail, art);
+            _ = FetchArtwork(uri, art, 160);
+        }
+    }
+
+    private LoadedTexture? Thumbnail(string url) => thumbnails.GetValueOrDefault(url)?.Texture;
+
+    private static Uri[] Images(CatalogEntry item)
+    {
+        var screenshots = item.Images.Take(32).Select(ModDb.ImageUri).OfType<Uri>().Distinct().ToArray();
+        // The logo often repeats the first screenshot at a different resolution.
+        return screenshots.Length == 0 && ModDb.ImageUri(item.Thumbnail) is { } logo ? [logo] : screenshots;
+    }
+
+    private void SelectImage(CatalogEntry item, int index = 0)
+    {
+        preview?.Dispose();
+        preview = null;
+        var images = Images(item);
+        if (images.Length == 0) return;
+        imageIndex = (index + images.Length) % images.Length;
+        preview = new Artwork();
+        _ = FetchArtwork(images[imageIndex], preview, 1536);
+    }
+
+    private bool ToggleGallery()
+    {
+        galleryOpen = !galleryOpen;
+        focusAfterCompose = galleryOpen ? "gallery-back" : "catalog-image";
         Redraw();
-        _ = FetchCatalogPreview(uri, source);
         return true;
     }
 
-    private async Task FetchCatalogPreview(Uri uri, CancellationTokenSource source)
+    private void ImageArea(GuiComposer composer, Artwork art, double x, double y, double width, double height)
     {
-        var cancel = source.Token;
-        byte[]? bytes = null;
+        if (art.Failed && catalogDetail is { } detail)
+        {
+            var w = Math.Min(146, width);
+            Button(composer, "Retry image", () =>
+            {
+                SelectImage(detail, imageIndex);
+                Redraw();
+                return true;
+            }, x + (width - w) / 2, y + (height - 31) / 2, w, "image-retry");
+            return;
+        }
+        // Reading the current texture at draw time avoids recomposing the dialog while typing.
+        composer.AddCustomRender(ElementBounds.Fixed(x, y, width, height), (_, area) =>
+        {
+            if (art.Texture is { TextureId: > 0 } image)
+                RenderImage(capi, image, area.renderX, area.renderY, area.OuterWidth, area.OuterHeight);
+        });
+    }
+
+    private double AddCatalogPreview(GuiComposer composer, CatalogEntry item, double x, double top, double width, double bottom)
+    {
+        var space = bottom - top;
+        if (catalogDetail is null)
+        {
+            if (space < 113 || !thumbnails.TryGetValue(item.Thumbnail, out var logo) || logo.Failed) return top;
+            var h = Math.Min(96, space * .45);
+            ImageArea(composer, logo, x, top, width, h);
+            return top + h + 9;
+        }
+        var images = Images(item);
+        if (images.Length == 0) return top;
+        if (preview is null) SelectImage(item, imageIndex);
+        var height = Math.Min(118, space * .47);
+        if (space < 115)
+        {
+            if (space < 71) return top;
+            Button(composer, $"Images ({images.Length})", ToggleGallery, x, top, 132, "catalog-image");
+            return top + 38;
+        }
+        var controls = Math.Min(144, width * .44);
+        ImageArea(composer, preview!, x, top, width - controls - 9, height);
+        Button(composer, images.Length > 1 ? $"Images ({images.Length})" : "View image", ToggleGallery,
+            x + width - controls, top + (height - 31) / 2, controls, "catalog-image");
+        return top + height + 10;
+    }
+
+    private void AddGallery(GuiComposer composer, CatalogEntry item, double top, double width, double bottom)
+    {
+        var images = Images(item);
+        Button(composer, "Back", ToggleGallery, 0, top, 93, "gallery-back");
+        Caption(composer, item.Name, Title(), 106, top + 1, width - 106);
+        top += 42;
+        if (preview is null) SelectImage(item, imageIndex);
+        var multiple = images.Length > 1;
+        if (preview is not null)
+            ImageArea(composer, preview, 0, top, width, bottom - top - (multiple ? 42 : 0));
+        if (multiple)
+            AddPager(composer, bottom - 31, width, $"{imageIndex + 1} / {images.Length}", true, true, change =>
+            {
+                SelectImage(item, imageIndex + change);
+                focusAfterCompose = change < 0 ? "page-prev" : "page-next";
+                Redraw();
+                return true;
+            });
+    }
+
+    private async Task FetchArtwork(Uri uri, Artwork art, int maxDimension)
+    {
+        var cancel = art.Lifetime.Token;
+        BitmapExternal? image = null;
         try
         {
-            using var response = await ImageClient.GetAsync(uri, cancel).ConfigureAwait(false);
-            if (response.IsSuccessStatusCode && response.Content.Headers.ContentType?.MediaType
-                is "image/png" or "image/jpeg" or "image/webp")
-                bytes = await response.Content.ReadAsByteArrayAsync(cancel).ConfigureAwait(false);
+            await ImageSlots.WaitAsync(cancel).ConfigureAwait(false);
+            try
+            {
+                using var response = await ImageClient.GetAsync(uri, cancel).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode && response.Content.Headers.ContentType?.MediaType
+                    is "image/png" or "image/jpeg" or "image/webp" or "image/gif")
+                {
+                    var bytes = await response.Content.ReadAsByteArrayAsync(cancel).ConfigureAwait(false);
+                    image = await Task.Run(() => DecodeImage(bytes, maxDimension), cancel).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                ImageSlots.Release();
+            }
         }
-        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException)
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException
+            or InvalidDataException or ArgumentException or TypeInitializationException or DllNotFoundException)
         {
+            // A missing thumbnail must never prevent opening a listing or verifying a release.
         }
 
+        if (cancel.IsCancellationRequested)
+        {
+            image?.Dispose();
+            return;
+        }
         capi.Event.EnqueueMainThreadTask(() =>
         {
-            if (previewRequest != source) return;
-            previewRequest = null;
-            source.Dispose();
-            if (bytes is not null) ApplyCatalogPreview(bytes);
-            previewUnavailable = catalogTexture is null;
-            if (previewUnavailable) focusAfterCompose = "catalog-image";
-            Redraw();
-        }, "moddbupdater-preview");
+            using var decoded = image;
+            if (cancel.IsCancellationRequested) return;
+            if (decoded is not null)
+            {
+                var texture = new LoadedTexture(capi);
+                try
+                {
+                    capi.Render.LoadTexture(decoded, ref texture, linearMag: true, clampMode: 1);
+                    art.Texture = texture;
+                    return;
+                }
+                catch (Exception error)
+                {
+                    texture.Dispose();
+                    capi.Logger.Debug("[ModDB Updater] Could not display ModDB image: {0}", error.GetBaseException().Message);
+                }
+            }
+            art.Failed = true;
+            if (art == preview && section == Section.Browse && editing is null && !Busy
+                && SingleComposer?.CurrentTabIndexElement is not GuiElementTextInput) Redraw();
+        }, "moddbupdater-artwork");
     }
 
-    private void ApplyCatalogPreview(byte[] bytes)
-    {
-        try
-        {
-            catalogTexture = DecodeCatalogPreview(bytes);
-        }
-        catch (Exception error)
-        {
-            capi.Logger.Debug("[ModDB Updater] Could not display ModDB image: {0}", error.GetBaseException().Message);
-        }
-    }
-
-    // Keep SkiaSharp resolution and native initialization inside the caller's exception handler.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private LoadedTexture DecodeCatalogPreview(byte[] bytes)
+    private static BitmapExternal DecodeImage(byte[] bytes, int limit)
     {
         using var stream = new MemoryStream(bytes, writable: false);
         using var codec = SKCodec.Create(stream);
-        if (codec is null || codec.Info.Width is <= 0 or > 1024 || codec.Info.Height is <= 0 or > 1024
-            || codec.EncodedFormat is not (SKEncodedImageFormat.Png or SKEncodedImageFormat.Jpeg or SKEncodedImageFormat.Webp))
+        if (codec is null || codec.Info.Width is <= 0 or > 4096 || codec.Info.Height is <= 0 or > 4096
+            || (long)codec.Info.Width * codec.Info.Height > 9_000_000
+            || codec.EncodedFormat is not (SKEncodedImageFormat.Png or SKEncodedImageFormat.Jpeg or SKEncodedImageFormat.Webp
+                or SKEncodedImageFormat.Gif))
             throw new InvalidDataException("Unsupported ModDB image format or dimensions.");
-
-        using var image = new BitmapExternal(BitmapExternal.Decode(bytes));
-        var texture = new LoadedTexture(capi);
-        try
-        {
-            capi.Render.LoadTexture(image, ref texture, linearMag: true, clampMode: 1);
-            return texture;
-        }
-        catch
-        {
-            texture.Dispose();
-            throw;
-        }
+        var scale = (double)limit / Math.Max(codec.Info.Width, codec.Info.Height);
+        if (scale >= 1) return new BitmapExternal(BitmapExternal.Decode(bytes));
+        using var original = BitmapExternal.Decode(bytes);
+        var size = new SKSizeI(Math.Max(1, (int)(original.Width * scale)), Math.Max(1, (int)(original.Height * scale)));
+        var scaled = original.Resize(size, new SKSamplingOptions(SKFilterMode.Linear))
+            ?? throw new InvalidDataException("Couldn’t scale the ModDB image.");
+        return new BitmapExternal(scaled);
     }
 
     public override void Dispose()
     {
         ClearCatalogPreview();
+        ClearPageImages();
         base.Dispose();
+    }
+
+    private void ClearPageImages()
+    {
+        foreach (var image in thumbnails.Values) image.Dispose();
+        thumbnails.Clear();
     }
 
     private void ClearCatalogPreview()
     {
-        previewRequest?.Cancel();
-        previewRequest?.Dispose();
-        previewRequest = null;
-        catalogTexture?.Dispose();
-        catalogTexture = null;
-        previewUnavailable = false;
+        preview?.Dispose();
+        preview = null;
+        galleryOpen = false;
+        imageIndex = 0;
     }
-
-    private static Uri? ApprovedImage(string value) =>
-        value.Length <= 1024 && Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
-        uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.UserInfo.Length == 0 &&
-        uri.IdnHost is "mods.vintagestory.at" or "moddbcdn.vintagestory.at" ? uri : null;
 }

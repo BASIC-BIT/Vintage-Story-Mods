@@ -4,8 +4,9 @@ namespace ModDbUpdater;
 
 internal sealed partial class ServerModsDialog
 {
-    private static readonly string[] SortValues = ["RecentlyUpdated", "Newest", "Downloads", "Follows", "Trending", "Comments"];
-    private static readonly string[] SortNames = ["Recently updated", "Newest first", "Most downloads", "Most follows", "Trending", "Most comments"];
+    private static readonly string[] SortValues = ["RecentlyUpdated", "Newest", "Downloads", "Follows", "Trending", "Comments", "Name"];
+    private static readonly string[] SortNames = ["Recently updated", "Newest first", "Most downloads", "Most follows", "Trending", "Most comments", "Name Z to A"];
+    private static readonly string[] SortAscending = ["Oldest update", "Oldest first", "Fewest downloads", "Fewest follows", "Least trending", "Fewest comments", "Name A to Z"];
 
     private CatalogEntry[] catalog = [];
     private CatalogTag[] catalogTags = [];
@@ -13,7 +14,9 @@ internal sealed partial class ServerModsDialog
     private string catalogId = "";
     private string catalogSearch = "";
     private string catalogSort = SortValues[0];
-    private int catalogTag;
+    private CatalogFilter filters = new();
+    private string[] catalogVersions = [];
+    private readonly Dictionary<int, string> pageCursors = [];
     private bool allGameVersions;
     private bool catalogLoaded;
     private int catalogPage = 1;
@@ -33,7 +36,12 @@ internal sealed partial class ServerModsDialog
         ClearCatalogPreview();
         catalogId = catalogSearch = "";
         catalogSort = SortValues[0];
-        catalogTag = catalogTotal = 0;
+        filters = new();
+        editing = null;
+        catalogVersions = [];
+        pageCursors.Clear();
+        catalogTotal = 0;
+        ClearPageImages();
         allGameVersions = catalogLoaded = catalogHasMore = catalogTruncated = false;
         catalogPage = 1;
         catalogScroll = 0;
@@ -47,6 +55,7 @@ internal sealed partial class ServerModsDialog
             if (packet.CatalogDetail is { } item && string.Equals(item.Id, catalogId, StringComparison.Ordinal))
             {
                 catalogDetail = item;
+                SelectImage(item);
                 view = View.Detail;
                 focusAfterCompose = splitCatalog ? "catalog-" + catalogId : "catalog-versions";
             }
@@ -59,6 +68,7 @@ internal sealed partial class ServerModsDialog
         }
 
         focusAfterCompose = "catalog-search";
+        if (packet.GameVersions.Length > 0) catalogVersions = packet.GameVersions;
         if (packet.CatalogTags.Length > 0) catalogTags = packet.CatalogTags;
         if (packet.CatalogPage < 1)
         {
@@ -68,10 +78,14 @@ internal sealed partial class ServerModsDialog
             return;
         }
 
+        if (packet.CatalogPage == 1) pageCursors.Clear();
+        if (packet.NextCursor.Length > 0) pageCursors[packet.CatalogPage + 1] = packet.NextCursor;
+        else pageCursors.Remove(packet.CatalogPage + 1);
         appliedQuery = requestedQuery;
         requestedQuery = null;
         catalogLoaded = true;
         catalog = packet.Catalog.DistinctBy(item => item.Id).ToArray();
+        ClearPageImages();
         catalogHasMore = packet.CatalogHasMore;
         catalogPage = packet.CatalogPage;
         catalogTotal = packet.CatalogTotal;
@@ -85,6 +99,17 @@ internal sealed partial class ServerModsDialog
 
     private void AddBrowse(GuiComposer composer, double top, double width, double bottom)
     {
+        if (editing is not null)
+        {
+            AddFilters(composer, top, width, bottom);
+            return;
+        }
+        PrimeThumbnails();
+        if (galleryOpen && catalogDetail is { } gallery)
+        {
+            AddGallery(composer, gallery, top, width, bottom);
+            return;
+        }
         splitCatalog = width >= 670 && bottom - top >= 315;
         if (!splitCatalog && view == View.Detail && catalogDetail is { } selected)
         {
@@ -98,68 +123,72 @@ internal sealed partial class ServerModsDialog
             CairoFont.TextInput(), "catalog-search");
         var searchBox = composer.GetTextInput("catalog-search");
         searchBox.SetMaxLength(120);
-        searchBox.SetPlaceHolderText(compact ? "Search mods" : "Search by name, mod ID or keyword");
+        searchBox.SetPlaceHolderText(compact ? "Search mods" : "Search mods, IDs, authors or keywords");
         searchBox.SetValue(catalogSearch);
         searchBox.Enabled = !Busy;
         Button(composer, "Search", () => SearchCatalog(1), width - 2 * btn - 7, top, btn, "search", Style.Primary);
         Button(composer, "Reset", ResetCatalog, width - btn, top, btn, "catalog-reset");
         top += 39;
 
-        var stackFilters = compact && bottom - top >= 202;
-        var gameWidth = stackFilters ? width : compact ? 104 : Math.Min(width * .31, 185);
-        var game = gameVersion.Length > 0 ? "Game " + gameVersion : "This game version";
-        Button(composer, allGameVersions ? compact && !stackFilters ? "All versions" : "All game versions" : game, ToggleGameVersion,
+        var gameWidth = compact ? 101 : Math.Min(width * .30, 184);
+        var version = filters.Versions.FirstOrDefault() ?? gameVersion;
+        if (version == ModDb.GameFamily(gameVersion)) version += ".x";
+        var game = filters.Versions.Length > 1 ? $"{filters.Versions.Length} versions"
+            : compact ? version : "Game " + version;
+        Button(composer, allGameVersions ? compact ? "All versions" : "All game versions" : game, ToggleGameVersion,
             0, top, gameWidth, "catalog-game", allGameVersions ? Style.Secondary : Style.SelectedTab);
-        if (stackFilters) top += 38;
-        var left = stackFilters ? 0 : gameWidth + 8;
-        var dropdownWidth = (width - left - 8) / 2;
-        var tagValues = new[] { "0" }.Concat(catalogTags.Select(tag => tag.Id.ToString())).ToArray();
-        var tagLabels = new[] { "All tags" }.Concat(catalogTags.Select(tag => FitLabel(Body(), tag.Name, dropdownWidth - 42))).ToArray();
-        var sortLabels = SortNames.Select(name => FitLabel(Body(), name, dropdownWidth - 42)).ToArray();
-        composer.AddDropDown(SortValues, sortLabels, Array.IndexOf(SortValues, catalogSort),
+        var fw = compact ? 90 : 125;
+        var left = gameWidth + 7;
+        var sortWidth = width - left - fw - 7;
+        var available = SortValues.Where(value => value != "Follows" || !filters.UsesWebsite).ToArray();
+        var names = available.Select(value => (filters.Ascending ? SortAscending : SortNames)[Array.IndexOf(SortValues, value)])
+            .Select(name => FitLabel(Body(), name, sortWidth - 42)).ToArray();
+        composer.AddDropDown(available, names, Array.IndexOf(available, catalogSort),
             (value, selected) =>
             {
                 if (Busy || !selected || value == catalogSort) return;
                 catalogSort = value;
+                if (value == "Name") filters.Ascending = true;
                 SearchCatalog(1);
-            }, ElementBounds.Fixed(left, top, dropdownWidth, 30), "catalog-sort")
-            .AddDropDown(tagValues, tagLabels, Math.Max(0, Array.IndexOf(tagValues, catalogTag.ToString())),
-                (value, selected) =>
-                {
-                    if (Busy || !selected || !int.TryParse(value, out var id) || id == catalogTag) return;
-                    catalogTag = id;
-                    SearchCatalog(1);
-                }, ElementBounds.Fixed(left + dropdownWidth + 8, top, dropdownWidth, 30), "catalog-tag");
+            }, ElementBounds.Fixed(left, top, sortWidth, 30), "catalog-sort");
+        var countFilters = filters.Count;
+        Button(composer, countFilters == 0 ? "Filters" : $"Filters ({countFilters})", EditFilters,
+            width - fw, top, fw, "catalog-filter", countFilters > 0 ? Style.SelectedTab : Style.Secondary);
         top += 41;
 
         if (catalog.Length == 0)
         {
             if (Busy) return;
-            AddEmpty(composer, catalogLoaded ? "No matches" : "Find a mod", "",
+            AddEmpty(composer, catalogLoaded ? "No matches" : "Find a mod", AppliedFilters(),
                 catalogLoaded ? "Clear filters" : "Search ModDB", () => catalogLoaded ? ResetCatalog() : SearchCatalog(1), top, width, bottom);
             return;
         }
         var w = splitCatalog ? Math.Floor(width * .43) : width;
         var term = appliedQuery?.SearchText is { Length: > 0 } query ? $" for “{query}”" : "";
-        var count = catalogTruncated ? $"First {catalogTotal} results" : catalogTotal == 1 ? "1 result" : $"{catalogTotal} results";
-        Caption(composer, count + term, Detail(), 0, top, w);
+        var count = catalogTotal < 0 ? $"Page {catalogPage}" : catalogTruncated ? $"First {catalogTotal} results" : catalogTotal == 1 ? "1 result" : $"{catalogTotal} results";
+        var active = AppliedFilters();
+        Caption(composer, count + term + (active.Length > 0 ? $"  ·  {active}" : ""), Detail(), 0, top, w);
         var listTop = top + 23;
         var rows = catalog.Select(item =>
         {
             var installedHere = installed.Any(mod => mod.Id == item.Id);
             var selectedVersion = draft.GetValueOrDefault(item.Id);
-            var side = OperatorView.Side(item.Side);
+            var side = CatalogSide(item);
             var detail = string.Join("  ·  ", new[] { selectedVersion is not null ? OperatorView.SelectedVersion(selectedVersion) : installedHere ? "Installed" : "",
                 side, item.Author.Length > 0 ? item.Author : item.Id }.Where(value => value.Length > 0));
             return new Row(item.Id, item.Name, detail, selectedVersion is not null || installedHere ? Positive :
-                side == "Client only" ? Warning : Muted);
+                side == "Client only" ? Warning : Muted, Thumbnail: item.Thumbnail);
         }).ToArray();
         var paging = catalogHasMore || catalogPage > 1;
         AddRows(composer, rows, splitCatalog || catalogDetail is not null ? catalogId : "",
             SelectCatalog, catalogScroll, offset => catalogScroll = offset, "catalog-", 0, listTop, w,
             Math.Max(54, bottom - listTop - (paging ? 38 : 0)));
         if (paging)
-            AddPager(composer, bottom - 31, w, $"Page {catalogPage}", catalogPage > 1, catalogHasMore, MoveCatalogPage);
+        {
+            var pages = (catalogTotal + ModDb.CatalogPageSize - 1) / ModDb.CatalogPageSize;
+            AddPager(composer, bottom - 31, w, pages > 0 ? $"{catalogPage} / {pages}" : $"Page {catalogPage}",
+                catalogPage > 1, catalogHasMore, MoveCatalogPage);
+        }
         if (splitCatalog && (catalogDetail ?? catalog.FirstOrDefault(item => item.Id == catalogId)) is { } listing)
             AddCatalogDetail(composer, listing, w + 16, top, width - w - 16, bottom, false);
     }
@@ -168,7 +197,8 @@ internal sealed partial class ServerModsDialog
     {
         catalogSearch = "";
         catalogSort = SortValues[0];
-        catalogTag = 0;
+        filters = new();
+        editing = null;
         allGameVersions = false;
         return SearchCatalog(1);
     }
@@ -178,7 +208,13 @@ internal sealed partial class ServerModsDialog
         Action = "browse",
         SearchText = catalogSearch.Trim(),
         Sort = catalogSort,
-        TagId = catalogTag,
+        TagIds = filters.Tags,
+        Category = filters.Category,
+        Side = filters.Side,
+        Contributor = filters.Contributor,
+        Ascending = filters.Ascending,
+        GameVersions = filters.Versions,
+        Cursor = pageCursors.GetValueOrDefault(page, ""),
         AllGameVersions = allGameVersions,
         Page = page
     };
@@ -198,6 +234,7 @@ internal sealed partial class ServerModsDialog
 
     private bool ToggleGameVersion()
     {
+        filters.Versions = [];
         allGameVersions = !allGameVersions;
         return SearchCatalog(1);
     }
@@ -208,6 +245,15 @@ internal sealed partial class ServerModsDialog
         catalogDetail = null;
         ClearCatalogPreview();
         ClearVersions();
+        if (!ModDb.ValidId(id) && catalog.FirstOrDefault(item => item.Id == id) is { } resource)
+        {
+            catalogDetail = resource;
+            SelectImage(resource);
+            view = View.Detail;
+            focusAfterCompose = "catalog-url";
+            Redraw();
+            return true;
+        }
         return Request("details");
     }
 
@@ -222,6 +268,13 @@ internal sealed partial class ServerModsDialog
         return true;
     }
 
+    private static string CatalogSide(CatalogEntry item) => item.Category switch
+    {
+        "e" => "External tool",
+        "o" => "Other",
+        _ => OperatorView.Side(item.Side)
+    };
+
     private void AddCatalogDetail(GuiComposer composer, CatalogEntry item, double x, double top, double width,
         double bottom, bool standalone)
     {
@@ -230,15 +283,21 @@ internal sealed partial class ServerModsDialog
             Button(composer, "Back to results", BackToBrowse, x, top, 138, "back-to-catalog");
             top += 42;
         }
-        var meta = string.Join("  ·  ", new[] { item.Author, OperatorView.Side(item.Side), item.Id }
+        var installable = ModDb.ValidId(item.Id);
+        var meta = string.Join("  ·  ", new[] { item.Author, CatalogSide(item), installable ? item.Id : "" }
             .Where(value => !string.IsNullOrWhiteSpace(value)));
         top = AddModHeader(composer, item.Name, meta, x, top, width, bottom - top - 31);
         var clientOnly = item.Side.Equals("client", StringComparison.OrdinalIgnoreCase);
         var summary = clientOnly ? "Client-only mods can’t run on this server.\n\n" + item.Summary : item.Summary;
         if (item.Tags.Length > 0) summary += "\n\n" + string.Join(", ", item.Tags);
         var actionY = bottom - 31;
-        if (catalogDetail is not null)
-            top = AddCatalogPreview(composer, item, x, top, width, actionY);
+        if (actionY - top >= 103 && (item.Downloads > 0 || item.Comments > 0 || item.Follows > 0))
+        {
+            Caption(composer, $"{item.Downloads:N0} downloads  ·  {item.Follows:N0} follows  ·  {item.Comments:N0} comments",
+                Detail(), x, top, width);
+            top += 23;
+        }
+        top = AddCatalogPreview(composer, item, x, top, width, actionY);
         if (actionY - top > 24)
             AddText(composer, summary, Body(), x, top, width, actionY - top - 10);
 
@@ -250,7 +309,8 @@ internal sealed partial class ServerModsDialog
                 capi.Gui.OpenLink(url);
                 return true;
             }, x, actionY, 157, "catalog-url");
-        Button(composer, "All versions", () => Request("versions"), x + width - 140, actionY, 140, "catalog-versions", Style.Primary);
+        if (installable)
+            Button(composer, "All versions", () => Request("versions"), x + width - 140, actionY, 140, "catalog-versions", Style.Primary);
     }
 
     private static string? SafeModDbPage(string value) =>

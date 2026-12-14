@@ -10,7 +10,7 @@ Join the server and choose **Server Mods** from the pause menu or press **Ctrl+S
 
 ## Update a mod
 
-1. In **Installed**, choose **Check all**, then select a mod. **Review** opens the suggested update. **All versions** lets you compare releases. The server reuses recent results for 30 seconds. If a check fails, the old result is marked stale. **Retry check** refreshes that mod immediately.
+1. In **Installed**, choose **Check all**. Use **Updates** to show mods with an available update, then select a mod. **Review** opens the suggested update. **All versions** lets you compare releases. The server reuses recent results for 30 seconds. If a check fails, the old result is marked stale. **Retry check** refreshes that mod immediately.
 2. Read the notes and choose **Download and verify**. The server checks the ZIP and dependencies outside the active Mods folder. **Keep playing** closes the window while the download continues. Reopen **Server Mods** to see the result.
 3. In **Update status**, use **Copy steps** to save the recovery paths somewhere you can reach if startup fails. Keep a backup of your world, configs and mod data. Only load mods from authors you trust.
 4. Choose **Load on next restart** and confirm. For a single update downloaded from a release page, this puts the new ZIP alongside the original immediately. Any restart can now load the new version. Restart through your host when you’re ready.
@@ -28,16 +28,25 @@ Join the server and choose **Server Mods** from the pause menu or press **Ctrl+S
 ## Find mods and versions
 
 - **Installed** shows the server inventory. Type a name or mod ID to narrow it. The updates filter shows confirmed updates only. To exclude a mod from update checks and changes, add its ID to `PinnedMods` in `ModConfig/moddbupdater.json`, for example `{"PinnedMods":["examplemod"]}`.
-- **Browse ModDB** searches the public catalog. With the default sort, exact mod IDs and names come first among the results ModDB returns. Filter by game version and tag, then select a result. Loading an image or opening a ModDB page is optional. Client-only listings remain readable. A server install needs a compatible stable release and satisfied dependencies.
+- **Browse ModDB** searches titles, IDs, author names, tags, summaries and descriptions. The default sort puts exact IDs and titles first. Search results show the mod logo when available. If the catalog omits the image, the server checks the listings on that page for a card image or screenshot. Select **Images** to page through a gallery. Browsing loads artwork directly on the operator's client. The server fetches the catalog and release metadata.
+- **Filters** lets you choose the mod side, category or file type, contributor, game versions, tags and sort direction. The default game filter uses the server's exact patch. You can widen it to the patch family, all versions or up to eight specific patches. A listing can match any selected tag. A broader search never relaxes the download checks. Client-only mods, external tools and listings without a server mod ID remain readable.
 - **All versions** keeps older releases, prereleases and releases for other game patches visible when ModDB returns them. The server can load only a stable ZIP tagged for this exact game patch. For a downgrade, choose **Download and verify** and confirm the older version. An older release may not read data saved by the newer version. Downgrades use the whole-folder swap described below, even for one mod.
 
 Use **Ctrl+F** to focus a visible search field. Use **Up** and **Down** to move through a list, **Enter** to select, **Right** to open the selection or reach its actions, and **Tab** to leave the list. **Esc** goes back one screen, clears an Installed filter or closes the window.
 
+## Check compatibility
+
+Open **Compatibility** in Installed to inspect declared dependencies across the enabled server inventory. **Check all** also compares public release tags for the installed versions it can match. A ModDB notice means the author did not list this game patch. A conflict means a declared requirement is unmet. A missing tag alone cannot tell you whether a running mod works.
+
+**Download and verify** checks the manifests in the actual ZIPs. It follows direct and indirect dependencies and checks unchanged mods that depend on a version you are replacing. Unrelated existing problems stay in the inventory report. If several mods need one library, the report shows the highest minimum version and lists the individual requirements. Use **Find** to look up the library. Select any additional versions yourself and verify the group again.
+
+The updater cannot detect undeclared incompatibilities, broken code, or changes to world data. Keep a world backup and check the result after restarting.
+
 ## Change several mods together
 
-1. Choose **Select version** on a release. Pick one version per mod, up to 12 mods. You can mix updates, new installs and downgrades. The version appears beside the mod in the list. Selecting a version doesn’t download anything.
+1. After **Check all**, choose **Update all** to review every available update together. **Update shown** limits new selections to matching search results. The updater keeps versions you picked yourself and skips stale, pinned and blocked suggestions. You can also use **Select version** on each release. Pick one version per mod, up to 64 mods. You can mix updates, new installs and downgrades. Selection leaves the server files alone.
 2. Choose **Review changes** or open **Changes**. **View version** opens the release again. To switch versions, open **All versions** and choose another. **Deselect** removes a choice from the list, and **Undo** brings it back until your next edit. You can close the window and return to this list until you leave the server.
-3. Choose **Download and verify**. The server checks the ZIPs together, including dependencies of unchanged mods. If a dependency is missing, search **Browse ModDB** for its ID and select a compatible version. After verification, **Update status** shows the downloads. A restart still uses the existing files.
+3. Choose **Download and verify**. The server checks the ZIPs together. If verification fails, you can adjust your selections and verify again. After verification, **Update status** shows the downloads. A restart still uses the existing files.
 4. Choose **Load on next restart** and confirm when you’re ready to swap the entire Mods folder. The updater keeps the original folder for rollback. If someone edits Mods before this step, discard the download and verify the changes again.
 
 Verifying from **Changes** or downgrading even one mod uses a copy of the entire Mods folder. Check available space first. **Discard** removes the unused copy if its files still match. **Undo changes** before restart or **Roll back** afterward moves the entire replacement folder aside, including any later additions or edits. Look in that folder for changes you want to recover.
@@ -80,6 +89,12 @@ Look under `ModConfig/moddbupdater/set-<change ID without hyphens>/replacement` 
 ## Host requirements
 
 Loading verified files requires atomic no-overwrite moves on the same filesystem. Hosts that cannot make that move can still verify downloads outside the mod folders. Archive checks verify structure, internal checksums, expected metadata, and file identity. On Linux, package ZIPs with forward-slash entry paths. Keep unrelated or unreadable archives outside the mod search folders so the updater can check for duplicates. Downloads have a ten-minute transfer limit. ModDB does not supply a publisher signature. Batches and downgrades require a single writable data Mods directory and Linux support for atomic directory exchange on the same mount. Self-updates and unattended activation are outside this preview.
+
+## Where the catalog comes from
+
+The browser keeps up to three [ModDB catalog](https://mods.vintagestory.at/list/mod) snapshots on the server for three minutes each. The [public JSON API](https://github.com/anegostudios/vsmoddb/blob/fa44df20f9b351a0e8aa13140e85f9b555c3637e/lib/api/v1/functions.php#L148) ignores page offsets, so the updater pages through each snapshot locally. It limits an index to 16,384 listings and a response to 8 MiB. The browser shows when it reaches the listing limit. The server requests fresh release data before downloading or activating files.
+
+For file type, server tweaks and team contributors, the public [website filters](https://github.com/anegostudios/vsmoddb/blob/fa44df20f9b351a0e8aa13140e85f9b555c3637e/lib/search-mods.php) provide the results. The browser matches those links to API listings. If the two sources disagree, remove those filters or search again later. The website handles account features and full descriptions. Ranking can differ. The gallery shows up to 32 screenshots and falls back to the logo when there are none. Large or unsupported images may be unavailable.
 
 ## Build
 

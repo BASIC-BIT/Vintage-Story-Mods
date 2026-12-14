@@ -3,11 +3,25 @@ namespace ModDbUpdater;
 // Keep decisions about what is known separate from presentation and from server authorization.
 internal static class OperatorView
 {
-    internal const int PlanLimit = 12;
+    internal const int PlanLimit = 64;
     internal static bool HasUpdate(InstalledModEntry row) => row.Status == "Update available" && !row.Stale;
     internal static bool NeedsAttention(InstalledModEntry row) =>
         row.Stale || row.Status is "Blocked" or "Duplicate" or "Check failed";
     internal static bool Unchecked(InstalledModEntry row) => row.Status is "" or "Unchecked";
+
+    // Only the server's checked release is eligible. Never replace an explicit selection.
+    internal static ChangeTarget[] SuggestedUpdates(InstalledModEntry[] rows, IReadOnlyDictionary<string, ChangeTarget> chosen) =>
+        rows.Where(item => HasUpdate(item) && item.AvailableReleaseId > 0 && item.AvailableVersion.Length > 0
+                && !chosen.ContainsKey(item.Id))
+            .DistinctBy(item => item.Id)
+            .Select(item => new ChangeTarget
+            {
+                ModId = item.Id,
+                ReleaseId = item.AvailableReleaseId,
+                Version = item.AvailableVersion,
+                Label = $"{Name(item)} {item.Version} → {item.AvailableVersion}",
+                Kind = "update"
+            }).ToArray();
 
     internal static string Name(InstalledModEntry row) => row.Name.Length > 0 ? row.Name : row.Label;
 
@@ -113,5 +127,8 @@ internal static class OperatorView
 
     internal static bool SameQuery(UpdateRequest query, UpdateRequest? applied) =>
         applied is not null && query.SearchText == applied.SearchText && query.Sort == applied.Sort
-        && query.AllGameVersions == applied.AllGameVersions && query.TagId == applied.TagId;
+        && query.AllGameVersions == applied.AllGameVersions && query.TagId == applied.TagId
+        && query.Side == applied.Side && query.Category == applied.Category && query.Contributor == applied.Contributor
+        && query.Ascending == applied.Ascending && query.TagIds.SequenceEqual(applied.TagIds)
+        && query.GameVersions.SequenceEqual(applied.GameVersions);
 }

@@ -154,6 +154,56 @@ public sealed class UpdatePlannerTests
         string requirement) => Assert.Equal((kind, owner, dependency, requirement),
         (issue.Kind, issue.ModId, issue.DependencyId, issue.Requirement));
 
+    [Fact]
+    public void AuditGroupsSharedRequirementsWithoutChangingVerificationOrBlockingUnrelatedRepairs()
+    {
+        var server = Server(Local("alpha", "1.0.0", ("library", "1.2.0")),
+            Local("beta", "1.0.0", ("library", "1.10.0")), Local("library", "1.1.0"));
+        var audit = Compatibility.Audit(server);
+        Assert.Equal(1, audit.ConflictCount);
+        Assert.Equal("library", audit.LookupId);
+        Assert.Contains("Installed 1.1.0  ·  Needs 1.10.0 or newer", audit.Details);
+        Assert.Contains("alpha (1.2.0+)", audit.Details);
+        Assert.Contains("beta (1.10.0+)", audit.Details);
+        Assert.Equal(2, UpdatePlanner.Inspect(server).Issues.Length);
+        Assert.True(UpdatePlanner.Validate(server, [Candidate("unrelated", "2.0.0")]).Accepted);
+        var repair = UpdatePlanner.Validate(server, [Candidate("library", "1.10.0")]);
+        Assert.True(repair.Accepted);
+    }
+
+    [Fact]
+    public void SingleAndBulkVerificationCatchTheSameTransitiveConflict()
+    {
+        var server = Server(Local("bridge", "2.0.0", ("lib", "1.2.0")));
+        var candidate = Candidate("example", "1.0.0", ("bridge", "*"));
+        var one = UpdaterService.CheckPackage(server, candidate, true);
+        var set = UpdatePlanner.Validate(server, [candidate, Candidate("another", "1.0.0", ("bridge", ""))]);
+        Assert.NotNull(one);
+        Assert.Equal("lib", one.Presentation!.LookupId);
+        Assert.Equal(1, one.Presentation.ConflictCount);
+        Assert.Contains("Required by bridge", one.Text);
+        Assert.Equal(Compatibility.Blocked(server, set).Text, one.Text);
+        Assert.True(UpdatePlanner.Validate(server, [candidate, Candidate("lib", "1.2.0")]).Accepted);
+    }
+
+    [Fact]
+    public void AuditReportsGameAndMissingModsAndExcludesDisabledOrClientOnlyOwners()
+    {
+        var server = Server(Local("alpha", "1.0.0", ("game", "1.23.0"), ("missing", "*")),
+            Local("disabled", "1.0.0", ("ghost", "*")),
+            Local("client", "1.0.0", ("ghost", "*")) with { Side = "client" }) with
+        { Disabled = ["disabled@1.0.0"] };
+        var audit = Compatibility.Audit(server);
+        Assert.Equal(2, audit.ConflictCount);
+        Assert.Contains("Running 1.22.7", audit.Details);
+        Assert.Contains("Needs 1.23.0", audit.Details);
+        Assert.DoesNotContain("ghost", audit.Details);
+        Assert.Equal("missing", audit.LookupId);
+        var partial = Compatibility.Audit(Server() with { SkippedEntries = 2 });
+        Assert.Contains("Partial", partial.Heading);
+        Assert.Contains("Missing metadata for 2", partial.Context);
+    }
+
     private static Inventory Server(params Installed[] mods) => new(mods, [], [], [], "", "1.22.7", true, 0);
 
     private static Installed Local(string id, string version, params (string Id, string Requirement)[] dependencies) =>

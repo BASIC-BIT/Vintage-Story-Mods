@@ -55,7 +55,13 @@ internal sealed partial class ServerModsDialog
         {
             var release = entry.Id;
             var selected = draft.TryGetValue(Selected, out var change) && change.ReleaseId == release;
-            var status = selected ? "Selected" : entry.Status;
+            var status = selected ? "Selected" : entry.Status switch
+            {
+                "Compatible update" => $"Update for {gameVersion}",
+                "Compatible install" => $"Install for {gameVersion}",
+                "Compatible downgrade" => $"Downgrade for {gameVersion}",
+                _ => entry.Status
+            };
             Button(composer, $"{entry.Version}   ·   {status}", () => Request("review", release),
                 x, top, width, $"release-{release}", release == selectedRelease || selected ? Style.SelectedRow : Style.Row);
             top += rowHeight;
@@ -152,12 +158,12 @@ internal sealed partial class ServerModsDialog
                 Button(composer, label, () => full ? SwitchSection(Section.Plan) : AddToPlan(target),
                     showSingle ? x : x + width - w, y, w, "add-to-plan",
                     showSingle || full ? Style.Secondary : older ? Style.Caution : Style.Primary);
-                if (full) Caption(composer, "12 of 12 selected", Detail(Warning), x, y + 7, width - w - 6);
+                if (full) Caption(composer, $"{OperatorView.PlanLimit} of {OperatorView.PlanLimit} selected", Detail(Warning), x, y + 7, width - w - 6);
             }
             bottom = y - 12;
         }
-        AddPresentation(composer, p, x, top, width, bottom, target is { Kind: "downgrade" } ? Warning
-            : target is not null ? Positive : Accent, ChangeIcon(target?.Kind));
+        AddPresentation(composer, p, x, top, width, bottom, target is null or { Kind: "downgrade" } ? Warning
+            : Positive, target is null ? Icon.Caution : ChangeIcon(target.Kind));
     }
 
     private bool ConfirmDowngrade(ChangeTarget target)

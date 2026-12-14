@@ -10,6 +10,26 @@ public sealed class UpdateDashboardTests
     private static readonly string Root = Path.GetFullPath("dashboard-test-mods");
 
     [Fact]
+    public void InstalledPatchTagsAreAdvisoryAndAnyMatchingReleaseIsSufficient()
+    {
+        ListedRelease Listing(string version, params string[] tags) =>
+            new(new Release(7, 77, version, "1.22.7", null), "Installed", tags);
+        var older = Listing("v1.2.0", "1.22.3", "1.22.6", "1.22.5");
+        var note = UpdateDashboard.GameAdvisory([older], "1.2.0", "1.22.7");
+        Assert.Contains("ModDB doesn’t list 1.22.7", note);
+        Assert.Contains("Listed for 1.22.6", note);
+        Assert.Empty(UpdateDashboard.GameAdvisory([older, Listing("1.2.0", "1.22.7")], "1.2.0", "1.22.7"));
+        Assert.Empty(UpdateDashboard.GameAdvisory([older], "1.3.0", "1.22.7"));
+        var inventory = new Inventory([], [], [], [], "", "1.22.7", true, 0);
+        var audit = Compatibility.Audit(inventory, [new() { Name = "Example", Version = "1.2.0", GameAdvisory = note },
+            new() { Name = "Stale", GameAdvisory = note, Stale = true }]);
+        Assert.Equal(1, audit.AdvisoryCount);
+        Assert.Equal(0, audit.ConflictCount);
+        Assert.Contains("Example 1.2.0", audit.Details);
+        Assert.DoesNotContain("Stale", audit.Details);
+    }
+
+    [Fact]
     public async Task CheckAllReturnsIndependentStatusesAndSkipsPinnedAndDuplicateSources()
     {
         using var handler = new Handler((request, _) => Task.FromResult(request.RequestUri!.AbsolutePath switch

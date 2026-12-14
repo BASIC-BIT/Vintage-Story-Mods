@@ -24,8 +24,8 @@ internal sealed partial class ServerModsDialog
         top += 38;
         var steps = new (string Title, string Text)[]
         {
-            ("Choose a version", "Use Check all in Installed or find a mod in Browse ModDB. Open All versions to compare releases for this server."),
-            ("Download and verify", "Download from a release page or select versions and open Changes. The server checks ZIPs and dependencies outside Mods. Only load mods you trust."),
+            ("Choose a version", "Use Check all in Installed. Review one update or choose Update all to review them together. Browse ModDB finds new mods."),
+            ("Download and verify", "Download from a release or review your selection in Changes. The server checks ZIPs and dependencies outside Mods. Only load mods you trust."),
             ("Load on next restart", "Save the recovery steps and back up the world. Confirm to put the files in place now. Restart the server through your host."),
             ("Keep changes or roll back", "Rejoin and check the mods. Open Update status to keep changes or roll back and restart. If startup fails, stop the server and follow your saved recovery steps.")
         };
@@ -201,7 +201,13 @@ internal sealed partial class ServerModsDialog
             return;
         }
         top = AddText(composer, content.Summary, Detail(White), x, top, width, Math.Min(93, detailSpace - 70)) + 8;
-        Caption(composer, content.DetailsLabel, Body(Accent), x, top, width);
+        var notice = content.AdvisoryCount > 0 && content.ConflictCount == 0;
+        if (notice)
+            composer.AddStaticCustomDraw(ElementBounds.Fixed(x, top, 20, 20), (ctx, _, bounds) =>
+                DrawIcon(ctx, Icon.Caution, bounds.drawX + bounds.OuterWidth / 2, bounds.drawY + bounds.OuterHeight / 2,
+                    bounds.OuterWidth * .85, Warning));
+        var offset = notice ? 24 : 0;
+        Caption(composer, content.DetailsLabel, Body(notice ? Warning : Accent), x + offset, top, width - offset);
         top += 23;
         composer.AddInset(ElementBounds.Fixed(x, top, width, bottom - top), 2);
         AddText(composer, content.Details, Body(), x + 11, top + 7, width - 20, bottom - top - 14);

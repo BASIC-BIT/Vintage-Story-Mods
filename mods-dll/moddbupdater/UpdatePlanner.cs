@@ -70,14 +70,34 @@ internal static class UpdatePlanner
             .ThenBy(mod => mod.Path, StringComparer.Ordinal)
             .ThenBy(mod => mod.Version, StringComparer.Ordinal)
             .ToArray();
+        issues.AddRange(DependencyIssues(inventory, final, replacements, audit: false));
+        return new(selected, final, issues.ToArray());
+    }
+
+    // Inspect everything in the server snapshot. Only the affected graph blocks a new change.
+    internal static UpdatePlanValidation Inspect(Inventory inventory)
+    {
+        var active = inventory.Mods.Where(mod => mod.Side != "client" && !IsDisabled(inventory, mod))
+            .OrderBy(mod => mod.Id, StringComparer.Ordinal).ToArray();
+        return new([], active, DependencyIssues(inventory, active, new(StringComparer.Ordinal), audit: true));
+    }
+
+    private static UpdatePlanIssue[] DependencyIssues(Inventory inventory, Installed[] final,
+        Dictionary<string, Installed> replacements, bool audit)
+    {
+        var issues = new List<UpdatePlanIssue>();
         var finalById = final.ToLookup(mod => mod.Id, StringComparer.Ordinal);
 
-        var forward = new Queue<Installed>(replacements.Values);
-        var visited = new HashSet<string>(StringComparer.Ordinal);
+        if (audit)
+            foreach (var group in finalById.Where(group => group.Count() > 1))
+                issues.Add(new(UpdatePlanIssueKind.Duplicate, group.Key, $"Multiple installed copies use the ID {group.Key}."));
+
+        var forward = new Queue<Installed>(audit ? final : replacements.Values);
+        var visited = new HashSet<Installed>();
         var checkedEdges = new HashSet<(Installed Owner, string Dependency, string Requirement)>();
         while (forward.TryDequeue(out var mod))
         {
-            if (!visited.Add(mod.Id)) continue;
+            if (!visited.Add(mod)) continue;
             foreach (var (dependency, requirement) in mod.Dependencies.OrderBy(entry => entry.Key, StringComparer.Ordinal))
                 if (CheckDependency(mod, dependency, requirement) is { } provider)
                     forward.Enqueue(provider);
@@ -88,7 +108,7 @@ internal static class UpdatePlanner
                 if (replacements.ContainsKey(dependency))
                     CheckDependency(mod, dependency, requirement);
 
-        return new(selected, final, issues.ToArray());
+        return issues.ToArray();
 
         Installed? CheckDependency(Installed owner, string dependency, string requirement)
         {

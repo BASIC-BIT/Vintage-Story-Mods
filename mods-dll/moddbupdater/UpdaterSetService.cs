@@ -65,17 +65,7 @@ internal sealed partial class UpdaterService
             }
 
             var plan = UpdatePlanner.Validate(inventory, candidates);
-            if (!plan.Accepted)
-            {
-                var details = string.Join('\n', plan.Issues.Select(issue => issue.Message).Distinct());
-                return new(details, Presentation: new UpdatePresentation
-                {
-                    Heading = "Couldn’t verify changes",
-                    Summary = "The selected versions have conflicts.",
-                    DetailsLabel = "Conflicts",
-                    Details = details
-                });
-            }
+            if (!plan.Accepted) return Compatibility.Blocked(inventory, plan);
 
             if (!await mayMutate()) return new("Server control permission is required.");
             CheckPlanDiskInventory(inventory);
@@ -149,7 +139,8 @@ internal sealed partial class UpdaterService
             "" => releases.Exact,
             _ => []
         };
-        return eligible.SingleOrDefault(release => release.Id == target.ReleaseId)
+        return eligible.SingleOrDefault(release => release.Id == target.ReleaseId
+            && (string.IsNullOrEmpty(target.Version) || target.Version == release.Version))
             ?? throw new InvalidOperationException($"Release {target.ReleaseId} for {target.ModId} is no longer eligible for this action.");
     }
 
@@ -203,7 +194,7 @@ internal sealed partial class UpdaterService
                     item.CandidateHash, Archive.Verify(path)));
             }
             var plan = UpdatePlanner.Validate(inventory, verified);
-            if (!plan.Accepted) return new(string.Join('\n', plan.Issues.Select(issue => issue.Message)));
+            if (!plan.Accepted) return Compatibility.Blocked(inventory, plan);
             if (action == "recheck") return SetStatus(inventory, journal, trial);
         }
 

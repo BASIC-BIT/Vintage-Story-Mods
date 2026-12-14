@@ -13,6 +13,7 @@ internal sealed partial class ServerModsDialog
     private int? searchCaret;
     private bool updatesOnly;
     private bool inventoryFailed;
+    private UpdatePresentation? inventoryReport;
     private float installedScroll;
     private int filterRevision;
     private int checkNotice;
@@ -26,6 +27,7 @@ internal sealed partial class ServerModsDialog
     private void ClearInventory()
     {
         installed = [];
+        inventoryReport = null;
         previousSelection = installedId = typedSearch = inventorySearch = inventoryMessage = "";
         updatesOnly = inventoryFailed = false;
         installedScroll = previousScroll = 0;
@@ -42,6 +44,7 @@ internal sealed partial class ServerModsDialog
             if (section == Section.Installed) ClearVersions();
             return;
         }
+        inventoryReport = packet.Presentation;
         installed = packet.InstalledMods.DistinctBy(item => item.Id).ToArray();
         if (packet.Action is "checkall" or "check")
         {
@@ -87,7 +90,7 @@ internal sealed partial class ServerModsDialog
         var revision = ++filterRevision;
         capi.Event.RegisterCallback(_ =>
         {
-            if (revision != filterRevision || Busy || !IsOpened() || guide || section != Section.Installed
+            if (revision != filterRevision || Busy || !IsOpened() || guide || report is not null || section != Section.Installed
                 || decision is not null || compactDetail) return;
             ApplyInventoryFilter(focusList: false);
         }, 160);
@@ -178,6 +181,10 @@ internal sealed partial class ServerModsDialog
         }
         if (!detailOnly)
         {
+            var updateCount = rows.Count(row => OperatorView.HasUpdate(row) && row.AvailableReleaseId > 0);
+            var batch = !HasTrial && updateCount > 0;
+            var audit = inventoryReport is not null;
+            var wrap = width - listWidth < 235 + (batch ? 138 : 0) + (audit ? 129 : 0);
             var space = compact ? width - 202 : listWidth;
             var canClear = inventorySearch.Length > 0 && space >= 160;
             var searchWidth = space - (canClear ? 61 : 0);
@@ -196,14 +203,33 @@ internal sealed partial class ServerModsDialog
                     focusAfterCompose = "installed-search";
                     return true;
                 }, space - 56, top, 56, "clear-search");
-            var filterWidth = compact ? 99 : 143;
-            var checkWidth = compact ? 89 : 125;
+            var filterWidth = compact ? 99 : 120;
+            var checkWidth = compact ? 89 : 101;
             var filterLabel = compact ? "Updates" : updatesOnly ? "Updates only" : OperatorView.UpdateFilter(rows);
-            Button(composer, filterLabel, ToggleUpdates,
-                width - checkWidth - filterWidth - 7, top, filterWidth, "updates-filter",
+            var align = width - checkWidth - filterWidth - 7;
+            Button(composer, filterLabel, ToggleUpdates, align, top, filterWidth, "updates-filter",
                 updatesOnly ? Style.SelectedTab : Style.Secondary);
             Button(composer, "Check all", () => Request("checkall"), width - checkWidth, top, checkWidth, "check-all",
                 installed.Any(OperatorView.Unchecked) ? Style.Primary : Style.Secondary);
+            if (wrap && (batch || audit))
+            {
+                top += 38;
+                align = width + 7;
+            }
+            if (batch)
+            {
+                align -= 138;
+                Button(composer, inventorySearch.Trim().Length > 0 ? "Update shown" : $"Update all ({updateCount})",
+                    SelectUpdates, align, top, 131, "update-all", Style.Primary);
+            }
+            if (inventoryReport is { } report)
+            {
+                var issues = report.ConflictCount;
+                Button(composer, issues > 0 ? $"Conflicts ({issues})"
+                    : report.AdvisoryCount > 0 ? $"Notices ({report.AdvisoryCount})" : "Compatibility",
+                    () => OpenReport(report), wrap ? 0 : align - 129, top, 122, "compatibility",
+                    issues > 0 || report.AdvisoryCount > 0 ? Style.Caution : Style.Secondary);
+            }
             top += 43;
         }
         if (selected is null)
@@ -275,6 +301,8 @@ internal sealed partial class ServerModsDialog
         }
         if (end - top >= 20 && (OperatorView.NeedsAttention(item) || item.Status == "Pinned"))
             top = AddText(composer, item.CheckDetail, Body(), x, top, width, Math.Min(80, end - top));
+        if (end - top >= 25 && item.GameAdvisory.Length > 0)
+            top = AddText(composer, item.GameAdvisory, Detail(Warning), x, top, width, Math.Min(52, end - top));
         top += 9;
         if (end - top >= 45 && draft.TryGetValue(item.Id, out var change))
         {

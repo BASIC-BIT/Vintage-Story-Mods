@@ -26,6 +26,42 @@ public sealed class OperatorViewTests
     }
 
     [Fact]
+    public void BulkSelectionOnlyAddsVisibleFreshUpdatesAndKeepsManualPicks()
+    {
+        InstalledModEntry Row(string id, string status = "Update available", bool stale = false, int release = 42) =>
+            new()
+            {
+                Id = id,
+                Name = id,
+                Version = "1.0.0",
+                Status = status,
+                Stale = stale,
+                AvailableReleaseId = release,
+                AvailableVersion = "2.0.0"
+            };
+        InstalledModEntry[] rows = [Row("farm"), Row("farm"), Row("farmtools"), Row("farmpin", "Pinned"),
+            Row("farmlib", stale: true), Row("farmhidden", release: 0), Row("other"), Row("farmskip", "Blocked")];
+        var original = new ChangeTarget { ModId = "farmtools", Kind = "downgrade", ReleaseId = 11, Version = "0.9.0" };
+        var selected = new Dictionary<string, ChangeTarget> { ["farmtools"] = original };
+        var changes = OperatorView.SuggestedUpdates(OperatorView.Filter(rows, "farm", true), selected);
+        var pick = Assert.Single(changes);
+        Assert.Equal(("farm", "update", 42, "2.0.0"), (pick.ModId, pick.Kind, pick.ReleaseId, pick.Version));
+        Assert.Contains("1.0.0 → 2.0.0", pick.Label);
+        Assert.Equal(["farm", "other"], OperatorView.SuggestedUpdates(rows, selected).Select(change => change.ModId));
+        Assert.Same(original, Assert.Single(selected).Value);
+    }
+
+    [Fact]
+    public void BulkLimitRejectsTheWholeRequestInsteadOfDroppingChanges()
+    {
+        var full = string.Join(',', Enumerable.Range(1, OperatorView.PlanLimit).Select(index => $"item{index}@{index}"));
+        var request = UpdaterSystem.ConsoleRequest("download", full, "");
+        Assert.NotNull(request);
+        Assert.Equal(OperatorView.PlanLimit, request.Targets.Length);
+        Assert.Null(UpdaterSystem.ConsoleRequest("download", full + ",another@10", ""));
+    }
+
+    [Fact]
     public void SelectedVersionNamesTheExactChoiceEvenForADowngrade()
     {
         var choice = new ChangeTarget { Version = "5.9.1", Kind = "downgrade" };

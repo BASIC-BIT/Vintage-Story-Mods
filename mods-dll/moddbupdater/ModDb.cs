@@ -25,7 +25,7 @@ internal sealed partial class ModDb : IDisposable
 
     internal ModDb(HttpMessageHandler? handler = null)
     {
-        client = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false })
+        client = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
         {
             Timeout = Timeout.InfiniteTimeSpan
         };
@@ -112,9 +112,9 @@ internal sealed partial class ModDb : IDisposable
         if (relative == 0) return "Installed";
         if (version is null) return "Unknown version format";
         if (!stable) return "Prerelease";
-        if (relative < 0) return "Older than installed";
         if (relative is null) return "Unsupported installed version";
         if (!matchingTag) return tagCount == 0 ? "Game version unlisted" : "Different game version";
+        if (relative < 0) return "Older than installed";
         if (fileId <= 0) return "ZIP unavailable";
         return null;
     }
@@ -167,7 +167,7 @@ internal sealed partial class ModDb : IDisposable
         throw new InvalidOperationException("Too many ModDB download redirects.");
     }
 
-    private async Task<JsonDocument?> GetJson(Uri uri, CancellationToken cancel)
+    private async Task<JsonDocument?> GetJson(Uri uri, CancellationToken cancel, int limit = MetadataLimit)
     {
         using var metadata = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         metadata.CancelAfter(TimeSpan.FromSeconds(15));
@@ -176,7 +176,7 @@ internal sealed partial class ModDb : IDisposable
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
         response.EnsureSuccessStatusCode();
         using var memory = new MemoryStream();
-        await CopyBounded(response, memory, MetadataLimit, cancel);
+        await CopyBounded(response, memory, limit, cancel);
         memory.Position = 0;
         return await JsonDocument.ParseAsync(memory, cancellationToken: cancel);
     }

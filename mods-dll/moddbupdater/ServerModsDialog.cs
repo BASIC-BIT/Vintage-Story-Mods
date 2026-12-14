@@ -46,6 +46,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
 
     internal void Clear()
     {
+        report = null;
         ClearInventory();
         ClearVersions();
         ClearCatalog();
@@ -113,6 +114,21 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             trialState = packet.TrialState;
         }
 
+        if (packet.Action is "plan" or "download" or "install" or "arm" or "recheck"
+            && packet.Presentation is { ConflictCount: > 0 } conflict)
+        {
+            report = conflict;
+            focusAfterCompose = "report-back";
+            if (packet.Action == "plan" && draft.Count > 0)
+            {
+                section = Section.Plan;
+                view = View.List;
+                draftFailure = null;
+            }
+            Compose();
+            return;
+        }
+
         switch (packet.Action)
         {
             case "installed":
@@ -173,7 +189,10 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
     {
         decision = null;
         filterRevision++;
-        guide = false;
+        guide = galleryOpen = false;
+        editing = null;
+        ClearPageImages();
+        ClearCatalogPreview();
         focusAfterCompose = null;
         base.OnGuiClosed();
     }
@@ -235,6 +254,8 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             var top = 69d;
             if (guide)
                 AddGuide(composer, top, width, bottom);
+            else if (report is { } problem)
+                AddReport(composer, problem, top, width, bottom);
             else
             {
                 if (HasTrial && section != Section.Trial && height >= 410)
@@ -327,7 +348,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             "rollback" => "Restoring the previous files…",
             _ when Busy => "Waiting for the server…",
             _ when feedback.Length > 0 => feedback,
-            _ when decision is not null || guide || recoveryOpen && section == Section.Trial => "",
+            _ when decision is not null || guide || report is not null || recoveryOpen && section == Section.Trial => "",
             _ when section == Section.Installed && view == View.List && !compactDetail => InventorySummary(),
             _ when section == Section.Plan && view == View.List && draft.Count > 0 => "Selections expire on disconnect.",
             _ => ""
@@ -343,6 +364,9 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
     {
         if (Busy) return false;
         filterRevision++;
+        report = null;
+        editing = null;
+        galleryOpen = false;
         guide = recoveryOpen = false;
         message = feedback = "";
         if (tab == Section.Trial) return OpenTrial();
@@ -363,6 +387,9 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
     {
         section = Section.Trial;
         view = View.List;
+        report = null;
+        editing = null;
+        galleryOpen = false;
         guide = recoveryOpen = false;
         trial = null;
         return Request("status");
@@ -401,6 +428,9 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
         if (Busy || Loading) return TryClose();
         if (decision is not null) CancelDecision();
         else if (guide) ToggleGuide();
+        else if (report is not null) BackFromReport();
+        else if (galleryOpen) ToggleGallery();
+        else if (editing is not null) BackFromFilters();
         else if (section == Section.Trial && recoveryOpen) ToggleRecovery();
         else if (view == View.Release && versions is not null) BackToVersions();
         else if (view is View.Versions or View.Release) BackToSource();
@@ -414,18 +444,23 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
 
     public override void OnKeyDown(KeyEvent args)
     {
-        if (!Busy && !guide && !Loading && decision is null && args.CtrlPressed && args.KeyCode == (int)GlKeys.F
+        if (!Busy && !guide && report is null && !Loading && decision is null && args.CtrlPressed && args.KeyCode == (int)GlKeys.F
             && section is Section.Installed or Section.Browse
             && SingleComposer?.GetElement(section == Section.Installed ? "installed-search" : "catalog-search") is GuiElementTextInput box)
         {
             args.Handled = SingleComposer.FocusElement(box.TabIndex);
             return;
         }
-        if (!Busy && !guide && !Loading && decision is null && SingleComposer?.CurrentTabIndexElement is { } current)
+        if (!Busy && !guide && report is null && !Loading && decision is null && SingleComposer?.CurrentTabIndexElement is { } current)
         {
             if (args.KeyCode == (int)GlKeys.Enter && current is GuiElementTextInput)
             {
-                if (section == Section.Browse) SearchCatalog(1);
+                if (editing is not null)
+                {
+                    if (choosing is null) ApplyFilters();
+                    else ApplyPickerSearch(true);
+                }
+                else if (section == Section.Browse) SearchCatalog(1);
                 else if (section == Section.Installed) ApplyInventoryFilter(focusList: true);
                 args.Handled = true;
                 return;
@@ -449,6 +484,11 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
         if (current is GuiElementTextInput)
         {
             if (key != GlKeys.Down) return false;
+            if (editing is not null && choosing is not null)
+            {
+                ApplyPickerSearch(true);
+                return true;
+            }
             if (section == Section.Installed)
             {
                 ApplyInventoryFilter(focusList: true);

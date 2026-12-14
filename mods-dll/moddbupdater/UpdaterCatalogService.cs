@@ -18,15 +18,16 @@ internal sealed partial class UpdaterService
                 Tags = detail.Tags,
                 Thumbnail = detail.LogoUrl ?? "",
                 Images = detail.ImageUrls,
-                Url = detail.PublicUrl
+                Url = detail.PublicUrl,
+                Downloads = detail.Downloads,
+                Comments = detail.Comments,
+                Follows = detail.Follows,
+                Category = "m"
             };
             return new($"{entry.Name}\n{entry.Url}\n{entry.Summary}", CatalogDetail: entry);
         }
 
-        var sort = Enum.TryParse<CatalogSort>(request.Sort, out var parsed) && Enum.IsDefined(parsed)
-            ? parsed : CatalogSort.RecentlyUpdated;
-        var page = await modDb.Search(request.SearchText, request.AllGameVersions ? null : inventory.Game,
-            request.TagId == 0 ? [] : [request.TagId], sort, Math.Max(0, request.Page - 1), cancel);
+        var page = await modDb.Search(request, inventory.Game, cancel);
         // Tag lookup is ancillary. Search remains useful when that endpoint is unavailable.
         CatalogTag[] tags = [];
         try
@@ -37,7 +38,17 @@ internal sealed partial class UpdaterService
         {
         }
 
-        var entries = page.Mods.Select(item => new CatalogEntry
+        string[] versions = [];
+        try
+        {
+            versions = await modDb.GameVersions(cancel);
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or System.Text.Json.JsonException)
+        {
+            // Browsing all versions does not require a game tag.
+        }
+
+        var entries = (await modDb.WithArtwork(page.Mods, cancel)).Select(item => new CatalogEntry
         {
             Id = item.Id,
             Name = item.Name,
@@ -46,12 +57,17 @@ internal sealed partial class UpdaterService
             Tags = item.Tags,
             Side = item.Side,
             Thumbnail = item.LogoUrl ?? "",
-            Url = item.PublicUrl
+            Url = item.PublicUrl,
+            Downloads = item.Downloads,
+            Comments = item.Comments,
+            Follows = item.Follows,
+            Category = item.Category
         }).ToArray();
         var text = entries.Length == 0 ? "No mods match this search."
             : string.Join('\n', entries.Select(item => $"{item.Id} · {item.Name}"));
         return new(text, Catalog: entries, CatalogTags: tags, CatalogPage: page.Page + 1,
-            CatalogTotal: page.Total, CatalogHasMore: page.HasMore, CatalogTruncated: page.Truncated);
+            CatalogTotal: page.Total, CatalogHasMore: page.HasMore, CatalogTruncated: page.Truncated,
+            GameVersions: versions, NextCursor: page.NextCursor);
     }
 
     private (string Summary, string State) TrialBanner(Inventory inventory, string directory)
@@ -94,11 +110,8 @@ internal sealed partial class UpdaterService
         return root;
     }
 
-    internal static void CheckInstallPackage(Inventory inventory, string id, string version, Package package)
+    private static void CheckInstalledProviders(Inventory inventory, Package package)
     {
-        if (package.Side == "client")
-            throw new InvalidDataException("Client-only mods cannot be installed on this server.");
-        CheckPackage(inventory, new Installed(id, id, version, package.Side, "", [], false), version, package);
         foreach (var dependency in package.Dependencies.Keys)
         {
             if (dependency == "game" || inventory.Find(dependency) is not { } provider
