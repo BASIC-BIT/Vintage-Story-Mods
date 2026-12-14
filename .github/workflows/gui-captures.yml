@@ -48,13 +48,16 @@ jobs:
     outputs:
       render: ${{ steps.scope.outputs.render }}
     steps:
-      - id: scope
+      - name: Check direct capture inputs
+        id: scope
         uses: actions/github-script@v7
         env:
           SKIPS: ${{ needs.select-ci.outputs.skip-list }}
         with:
           script: |
             const { base, head } = context.payload.pull_request;
+            // The first page includes the whole comparison's file list up to 300 paths.
+            // per_page limits commits. At the file cap we cannot establish completeness.
             const { data: { files } } = await github.request("GET /repos/{owner}/{repo}/compare/{basehead}", {
               ...context.repo, basehead: base.sha + "..." + head.sha, per_page: 1,
             });

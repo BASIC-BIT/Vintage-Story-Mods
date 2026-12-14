@@ -87,15 +87,32 @@ jobs:
                 current_artifact: 'gui-captures-current', baseline_ref: record.base.sha, source_ref: run.head_sha,
                 baseline_hash: '', pr_number: String(pr.number), publish: 'true', reviewed: 'false',
                 reference_label: 'Regenerated PR base at capture run (not a reviewed screenshot baseline)'};
-              // Only the exact successful PR attempt can intentionally omit both artifacts.
-              if (run.conclusion === 'success' && run.run_attempt === 1 && context.payload.workflow_run.run_attempt === 1 &&
+              // Confirm the exact attempt and compare the capture workflow itself against trusted main.
+              // A PR that changes the job definitions cannot certify its own missing evidence.
+              const path = '.github/workflows/gui-captures.yml';
+              if (run.path === path && run.conclusion === 'success' && run.run_attempt === 1 &&
+                  context.payload.workflow_run.run_attempt === 1 && record.base.ref === 'main' &&
                   pr.head.repo?.full_name === run.repository.full_name) {
-                const {data} = await github.rest.actions.listJobsForWorkflowRunAttempt({
-                  ...context.repo, run_id: run.id, attempt_number: run.run_attempt,
-                });
-                const has = (name, conclusion) => data.jobs.some(job => job.name === name && job.conclusion === conclusion);
-                if (data.total_count === 3 && data.jobs.length === 3 && has('select-ci / select', 'success') &&
-                    has('protect-inputs', 'success') && has('render', 'skipped')) selected.skipped = 'true';
+                try {
+                  const {data} = await github.rest.actions.listJobsForWorkflowRunAttempt({
+                    ...context.repo, run_id: run.id, attempt_number: run.run_attempt,
+                  });
+                  const has = (name, conclusion) => data.jobs.some(job => job.name === name && job.conclusion === conclusion);
+                  if (data.total_count === 3 && data.jobs.length === 3 && has('select-ci / select', 'success') &&
+                      has('protect-inputs', 'success') && has('render', 'skipped')) {
+                    const blob = async ref => {
+                      const {data: file} = await github.rest.repos.getContent({...context.repo, path, ref});
+                      if (file.type !== 'file' || !/^[0-9a-f]{40}$/.test(file.sha)) throw new Error('Invalid workflow file.');
+                      return file.sha;
+                    };
+                    if (await blob(record.base.sha) === await blob(run.head_sha)) {
+                      selected.skipped = 'true';
+                      core.notice('CI selection skipped setup wizard captures. No evidence was compared.');
+                    }
+                  }
+                } catch {
+                  core.warning('Unable to verify an intentional skip. Requiring capture artifacts.');
+                }
               }
             } else {
               const input = JSON.parse(process.env.DISPATCH_INPUTS);
