@@ -453,7 +453,7 @@ public class ChatUiSystem : ModSystem
         }
 
         UpdateLocalCharacterDisplayName(message);
-        CacheOwnCharacterSheetView(message);
+        CacheOwnCharacterSheetView(message, _api?.World?.Player?.PlayerUID);
 
         if (!message.Success || message.IsErrorResponse)
         {
@@ -494,7 +494,9 @@ public class ChatUiSystem : ModSystem
 
     private static void HandleCharacterSheetErrorMessage(CharacterSheetViewMessage message)
     {
-        if (message.IsSaveResponse || _pendingCharacterSheetSave) _characterSheetDialog?.OnSaveRejected();
+        var keptDraft = (message.IsSaveResponse || _pendingCharacterSheetSave) &&
+            _characterSheetDialog?.OnSaveRejected(message.ErrorCode) == true;
+        if (message.ErrorCode == CharacterSheetViewMessage.ErrorCodeStale) _lastOwnCharacterSheetView = null;
         var suppressDisabledAutoOpenError = _pendingCharacterSheetOpenFromCharacterDialog &&
                                             message.ErrorCode == CharacterSheetViewMessage.ErrorCodeDisabled;
 
@@ -512,7 +514,7 @@ public class ChatUiSystem : ModSystem
         if (message.IsSaveResponse && _characterSheetDialog?.IsOpened() == true)
         {
             // The open editor covers the game's error toast.
-            ShowCharacterSheetMessage(message.Message);
+            ShowCharacterSheetMessage(keptDraft ? Lang.Get("thebasics:charsheet-stale-kept") : message.Message);
             return;
         }
 
@@ -996,9 +998,12 @@ public class ChatUiSystem : ModSystem
         }
     }
 
-    private static void CacheOwnCharacterSheetView(CharacterSheetViewMessage message)
+    private static void CacheOwnCharacterSheetView(CharacterSheetViewMessage message, string playerUid)
     {
-        if (_api?.World?.Player == null || message.TargetPlayerUid != _api.World.Player.PlayerUID || !message.Success)
+        // Auto-open requests an editable player sheet. An admin view of the same
+        // player has its own draft and must never be shown while the request loads.
+        if (string.IsNullOrEmpty(playerUid) || message.TargetPlayerUid != playerUid ||
+            !message.Success || !message.CanEdit || message.IsAdminView)
         {
             return;
         }
@@ -2573,6 +2578,8 @@ public class ChatUiSystem : ModSystem
     public override void Dispose()
     {
         ClearedChat.Reset();
+        _lastOwnCharacterSheetView = null;
+        _pendingCharacterSheetSave = false;
         _chatTabDialog = null;
         _chatTabGameOrder = null;
         _proximityGroupId = null;

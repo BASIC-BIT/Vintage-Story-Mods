@@ -574,7 +574,9 @@ public class CharacterSheetSystemTests
         var request = CreateSaveRequest("summary", "draft");
         request.ExpectedRevision = original.Revision;
         system.SaveClientFields(player, CreateSaveRequest("summary", "newer")).Success.Should().BeTrue();
-        system.SaveClientFields(player, request).Success.Should().BeFalse();
+        var rejection = system.SaveClientFields(player, request);
+        rejection.Success.Should().BeFalse();
+        rejection.ErrorCode.Should().Be(CharacterSheetViewMessage.ErrorCodeStale);
         system.BuildClientView(player, new CharacterSheetOpenRequest()).Fields[0].Value.Should().Be("newer");
     }
 

@@ -10,16 +10,56 @@ public class SheetDraftTests : IDisposable
     private readonly string _root = Directory.CreateTempSubdirectory().FullName;
     private readonly CharacterSheetViewMessage _view = new()
     {
-        WorldKey = "world", CharacterId = "one", TargetPlayerUid = "target", CanEdit = true, Revision = "v1",
+        WorldKey = "world",
+        CharacterId = "one",
+        TargetPlayerUid = "target",
+        CanEdit = true,
+        Revision = "v1",
         Fields = { new() { FieldId = "bio", CanEdit = true, Value = "saved" }, new() { FieldId = "hidden" } }
     };
 
     private SheetDraft Open(string server = "host", string account = "me") => new(_root, server, account, _view);
 
+    private SheetDraft Persist(string text)
+    {
+        var draft = Open();
+        draft.Stage([text]);
+        draft.Flush();
+        return draft;
+    }
+
+    [Theory]
+    [InlineData("{")]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("{\"Revision\":\"v1\",\"Ids\":[\"bio\"],\"Values\":[]}")]
+    [InlineData("{\"Revision\":\"v1\",\"Ids\":[\"bio\"],\"Values\":[null]}")]
+    public void MalformedDraftIsKeptAsideAndNewEditsCanBeRecovered(string broken)
+    {
+        Persist("previous");
+        File.WriteAllText(Assert.Single(Directory.GetFiles(_root, "*.json")), broken);
+        Assert.Null(Open().Values);
+        Assert.Equal(broken, File.ReadAllText(Assert.Single(Directory.GetFiles(_root, "*.invalid"))));
+        Persist("replacement");
+        Assert.Equal("replacement", Assert.Single(Open().Values));
+    }
+
+    [Fact]
+    public void DiscardBeforeFirstFlushCannotRecreateTheDraft()
+    {
+        var draft = new SheetDraft(Path.Combine(_root, "new"), "host", "me", _view);
+        draft.Stage(["temporary"]);
+        draft.Discard();
+        draft.Flush();
+        Assert.False(draft.Pending);
+        Assert.Null(draft.Values);
+        Assert.False(Directory.Exists(Path.Combine(_root, "new")));
+    }
+
     [Fact]
     public void DisconnectWithoutCloseRecoversOnlyEditableValuesAndNeverChangesServerView()
     {
-        Open().Write(["line one\nline two"]);
+        Persist("line one\nline two");
         var reopened = Open();
         Assert.True(reopened.CanRestore);
         Assert.Equal("line one\nline two", Assert.Single(reopened.Values));
@@ -30,7 +70,7 @@ public class SheetDraftTests : IDisposable
     [Fact]
     public void ScopeIncludesEndpointWorldAccountTargetModeAndCharacter()
     {
-        Open().Write(["private"]);
+        Persist("private");
         Assert.Null(Open("other").Values);
         Assert.Null(Open(account: "other").Values);
         _view.WorldKey = "second";
@@ -49,7 +89,7 @@ public class SheetDraftTests : IDisposable
     [Fact]
     public void StaleDraftAllowsCopyAndExplicitDiscardButNotRestore()
     {
-        Open().Write(["private"]);
+        Persist("private");
         _view.Revision = "v2";
         var stale = Open();
         Assert.False(stale.CanRestore);
@@ -61,11 +101,10 @@ public class SheetDraftTests : IDisposable
     [Fact]
     public void FailureRetainsDraftAndAcknowledgementOnlyClearsSubmittedVersion()
     {
-        var draft = Open();
-        draft.Write(["submitted"]);
+        var draft = Persist("submitted");
         draft.Complete(false, ["submitted"], "v1");
         Assert.True(Open().CanRestore);
-        draft.Write(["later"]);
+        draft.Stage(["later"]);
         draft.Complete(true, ["submitted"], "v2");
         _view.Revision = "v2";
         Assert.True(Open().CanRestore);

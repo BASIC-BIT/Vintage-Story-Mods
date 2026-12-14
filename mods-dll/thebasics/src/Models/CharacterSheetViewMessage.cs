@@ -8,6 +8,7 @@ namespace thebasics.Models;
 public class CharacterSheetViewMessage
 {
     public const string ErrorCodeDisabled = "disabled";
+    public const string ErrorCodeStale = "stale";
 
     [ProtoMember(1)]
     [DefaultValue(true)]

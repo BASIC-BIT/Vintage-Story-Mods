@@ -22,11 +22,21 @@ internal sealed class SheetDraft
         _path = Path.Combine(root, Convert.ToHexString(SHA256.HashData(key)) + ".json");
         _ids = view.Fields.Where(field => field.CanEdit).Select(field => field.FieldId).ToArray();
         _revision = view.Revision;
-        if (File.Exists(_path))
+        if (!File.Exists(_path)) return;
+
+        try
         {
-            _entry = JsonSerializer.Deserialize<Entry>(File.ReadAllText(_path));
-            if (_entry?.Values == null || _entry.Ids == null || _entry.Values.Length != _entry.Ids.Length)
+            var saved = JsonSerializer.Deserialize<Entry>(File.ReadAllText(_path));
+            if (string.IsNullOrWhiteSpace(saved?.Revision) || saved.Ids == null || saved.Values == null ||
+                saved.Ids.Length != saved.Values.Length || saved.Ids.Any(string.IsNullOrWhiteSpace) ||
+                saved.Values.Any(value => value == null))
                 throw new JsonException();
+            _entry = saved;
+        }
+        catch (JsonException)
+        {
+            // Preserve any recoverable text, but allow new drafts for this character.
+            File.Move(_path, _path + "." + Guid.NewGuid().ToString("N") + ".invalid");
         }
     }
 
@@ -34,31 +44,47 @@ internal sealed class SheetDraft
     public bool CanRestore => _entry != null && _entry.Revision == _revision && _entry.Ids.SequenceEqual(_ids);
     public string CopyText() => string.Join(Environment.NewLine, _entry.Ids.Zip(Values, (id, value) => $"{id}: {value}"));
 
+    public bool Pending { get; private set; }
+
+    public void Stage(string[] values)
+    {
+        _entry = values == null ? null : new Entry(_revision, _ids, values);
+        Pending = true;
+    }
+
     public void Complete(bool success, string[] submitted, string revision)
     {
         if (!success || submitted == null) return;
         _revision = revision;
-        if (_entry == null) return;
-        if (Values.SequenceEqual(submitted)) Discard();
-        else Write(Values); // Edits made while waiting now build on the accepted save.
+        // Edits made while waiting now build on the accepted save.
+        if (_entry != null) Stage(Values.SequenceEqual(submitted) ? null : Values);
+        Flush();
     }
 
     public void Discard()
     {
-        File.Delete(_path);
+        try { File.Delete(_path); }
+        catch (DirectoryNotFoundException) { } // A quick discard can precede the first flush.
         _entry = null;
+        Pending = false;
     }
 
-    public void Write(string[] values)
+    public void Flush()
     {
-        var entry = new Entry(_revision, _ids, values);
+        if (!Pending) return;
+        if (_entry == null)
+        {
+            Discard();
+            return;
+        }
+
         Directory.CreateDirectory(Path.GetDirectoryName(_path));
         var temp = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllText(temp, JsonSerializer.Serialize(entry));
+            File.WriteAllText(temp, JsonSerializer.Serialize(_entry));
             File.Move(temp, _path, overwrite: true);
-            _entry = entry;
+            Pending = false;
         }
         finally { File.Delete(temp); }
     }

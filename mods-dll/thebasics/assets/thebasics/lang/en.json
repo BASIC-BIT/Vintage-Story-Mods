@@ -282,6 +282,7 @@
   "charsheet-gui-saved": "Character sheet saved for {0}.",
   "charsheet-close-unsaved-confirm": "Discard your unsaved character sheet changes and local draft?",
   "charsheet-stale": "The sheet changed and your edits weren't saved. Copy any text you want to keep, then close and reopen the sheet.",
+  "charsheet-stale-kept": "The saved sheet changed. Your draft is still on this device. Close and reopen this character's sheet to copy your edits.",
   "charsheet-draft-found": "You have an unsaved local draft. Restore it to review your edits before saving, or discard it to open the saved sheet. Closing keeps the draft.",
   "charsheet-draft-conflict": "The saved sheet has changed. Copy the draft to your clipboard before discarding it, then paste the edits you want into the current sheet. Closing keeps the draft.",
   "charsheet-draft-discard": "Discard draft",

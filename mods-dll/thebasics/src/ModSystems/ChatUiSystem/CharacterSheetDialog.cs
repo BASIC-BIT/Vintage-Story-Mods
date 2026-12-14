@@ -14,8 +14,11 @@ namespace thebasics.ModSystems.ChatUiSystem;
 
 public class CharacterSheetDialog : GuiDialog
 {
-    public override void OnRenderGUI(float deltaTime) =>
+    public override void OnRenderGUI(float deltaTime)
+    {
+        if (_localDraft?.Pending == true && capi.ElapsedMilliseconds >= _nextDraftFlush) FlushDraft();
         GuiPopupHoverGuard.RenderBackground(SingleComposer, false, () => base.OnRenderGUI(deltaTime));
+    }
 
     private const double DialogWidth = 520;
     // DialogWidth excludes the body's native padding.
@@ -126,6 +129,8 @@ public class CharacterSheetDialog : GuiDialog
     private bool _recovering;
     private bool _listening;
     private bool _storageWarning;
+    private long _nextDraftFlush;
+    private bool _keepDraftOnClose;
     private Dictionary<(string Id, int Occurrence), string> _preservedInputs;
 
     public CharacterSheetDialog(ICoreClientAPI capi, CharacterSheetViewMessage view, Action<CharacterSheetSaveRequest> onSave, HeadshotDialogCallbacks headshotCallbacks = null, Action onClosed = null, Action onSettings = null)
@@ -189,9 +194,13 @@ public class CharacterSheetDialog : GuiDialog
 
     public override double DrawOrder => 0.25;
 
+    // A rejected save must lead to the conflict prompt on reopen, not delete the draft.
+    private bool ShouldConfirmDiscard() =>
+        !_forceClose && HasUnsavedChanges() && !(_keepDraftOnClose && FlushDraft());
+
     public bool TryCloseFromParent(Action afterDiscardConfirmed)
     {
-        if (!_forceClose && HasUnsavedChanges())
+        if (ShouldConfirmDiscard())
         {
             _afterDiscardConfirmed = afterDiscardConfirmed;
             ConfirmCloseWithUnsavedChanges();
@@ -203,7 +212,7 @@ public class CharacterSheetDialog : GuiDialog
 
     public override bool TryClose()
     {
-        if (!_forceClose && HasUnsavedChanges())
+        if (ShouldConfirmDiscard())
         {
             _afterDiscardConfirmed = null;
             ConfirmCloseWithUnsavedChanges();
@@ -247,18 +256,23 @@ public class CharacterSheetDialog : GuiDialog
             {
                 WithStorage(() => _localDraft?.Complete(view.Success, _submittedValues, view.Revision));
                 _submittedValues = null;
+                if (view.Success) _keepDraftOnClose = false;
             }
             _view = view;
-            if (!view.IsSaveResponse && _preservedInputs == null) LoadDraft();
+            if (!view.IsSaveResponse && _preservedInputs == null && _submittedValues == null) LoadDraft();
         }
         try { ComposeDialog(); }
         finally { _preservedInputs = null; }
     }
 
-    internal void OnSaveRejected()
+    internal bool OnSaveRejected(string errorCode)
     {
+        var stale = errorCode == CharacterSheetViewMessage.ErrorCodeStale && _submittedValues != null;
         _submittedValues = null;
         _draftState.ApplyResponse(JsonConvert.SerializeObject(CaptureInputValues()), SnapshotValues(_view), false);
+        if (!stale || _localDraft?.Values == null || !FlushDraft()) return false;
+        _keepDraftOnClose = true;
+        return true;
     }
 
     internal void OnRequestFailed()
@@ -278,8 +292,19 @@ public class CharacterSheetDialog : GuiDialog
         }
     }
 
+    private bool FlushDraft()
+    {
+        if (_localDraft?.Pending != true) return true;
+        if (WithStorage(_localDraft.Flush)) return true;
+        _nextDraftFlush = capi.ElapsedMilliseconds + 5000;
+        return false;
+    }
+
     private void LoadDraft()
     {
+        // Finish the previous character's draft before changing the storage scope.
+        FlushDraft();
+        _keepDraftOnClose = false;
         _localDraft = null;
         _submittedValues = null;
         _recovering = false;
@@ -306,14 +331,13 @@ public class CharacterSheetDialog : GuiDialog
     private void RecordEdit(int index, string value)
     {
         if (!_listening || _localDraft == null) return;
+        // Group rapid keystrokes without postponing persistence during continuous typing.
+        if (!_localDraft.Pending) _nextDraftFlush = capi.ElapsedMilliseconds + 400;
         var values = EditableValues(index, value);
         // Reverting an edit during a save is itself an edit against the pending version.
-        if (_submittedValues == null && values.SequenceEqual(_view.Fields.Where(f => f.CanEdit).Select(f => f.Value ?? string.Empty)))
-        {
-            if (_localDraft.Values != null) WithStorage(_localDraft.Discard);
-            return;
-        }
-        WithStorage(() => _localDraft.Write(values));
+        var reverted = _submittedValues == null &&
+            values.SequenceEqual(_view.Fields.Where(f => f.CanEdit).Select(f => f.Value ?? string.Empty));
+        _localDraft.Stage(reverted ? null : values);
     }
 
     private void ComposeRecovery()
@@ -373,11 +397,15 @@ public class CharacterSheetDialog : GuiDialog
     private void ComposeDialog()
     {
         _listening = false;
-        if (_recovering) { ComposeRecovery(); return; }
         var oldScroll = _templateBounds == null ? 0 : -(_scrollContainer?.Bounds.fixedY ?? 0);
         var focusedId = _templateSelections.Values.FirstOrDefault(item => item.HasFocus)?.FieldId;
         _templateScrollClip = null;
         ResetCompositionState();
+        if (_recovering)
+        {
+            ComposeRecovery();
+            return;
+        }
 
         var showHeadshotSection = ShouldShowHeadshotSection();
         var title = GetDialogTitle();
@@ -741,8 +769,15 @@ public class CharacterSheetDialog : GuiDialog
         return true;
     }
 
+    public override void Dispose()
+    {
+        FlushDraft();
+        base.Dispose();
+    }
+
     public override void OnGuiClosed()
     {
+        FlushDraft();
         base.OnGuiClosed();
         _urlPrompt?.TryClose();
         _urlPrompt = null;
@@ -938,6 +973,7 @@ public class CharacterSheetDialog : GuiDialog
     {
         if (_templateBounds != null) return true;
         if (!_draftState.TryBeginRequest(JsonConvert.SerializeObject(CaptureInputValues()))) return true;
+        FlushDraft();
         _submittedValues = EditableValues();
         var request = new CharacterSheetSaveRequest
         {

@@ -86,6 +86,30 @@ public class ChatUiSystemTests
     }
 
     [Fact]
+    public void CharacterSheetAutoOpen_SkipsAdminViewsAndForgetsTheCacheOnDisconnect()
+    {
+        var previousApi = GetStaticField<ICoreClientAPI>("_api");
+        var previousCache = GetStaticField<thebasics.Models.CharacterSheetViewMessage>("_lastOwnCharacterSheetView");
+        try
+        {
+            var own = new thebasics.Models.CharacterSheetViewMessage { TargetPlayerUid = "player", CanEdit = true };
+            var admin = new thebasics.Models.CharacterSheetViewMessage { TargetPlayerUid = "player", CanEdit = true, IsAdminView = true };
+            InvokeStaticMethod("CacheOwnCharacterSheetView", own, "player");
+            InvokeStaticMethod("CacheOwnCharacterSheetView", admin, "player");
+            GetStaticField<thebasics.Models.CharacterSheetViewMessage>("_lastOwnCharacterSheetView").Should().BeSameAs(own);
+
+            SetStaticField<ICoreClientAPI>("_api", null!);
+            new ChatUiModSystem().Dispose();
+            GetStaticField<thebasics.Models.CharacterSheetViewMessage>("_lastOwnCharacterSheetView").Should().BeNull();
+        }
+        finally
+        {
+            SetStaticField("_api", previousApi);
+            SetStaticField("_lastOwnCharacterSheetView", previousCache);
+        }
+    }
+
+    [Fact]
     public void StaleAutoOpenResponse_DoesNotReplaceCachedSheetOrTitle()
     {
         var previousApi = GetStaticField<ICoreClientAPI>("_api");

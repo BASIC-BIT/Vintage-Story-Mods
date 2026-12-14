@@ -288,7 +288,7 @@ public class CharacterSheetSystem : BaseBasicModSystem
             var current = BuildSheetViewMessage(editor, target, isAdminAction ? CharacterSheetViewMode.Admin : CharacterSheetViewMode.Full,
                 includeEmpty: true, canEdit: true, isAdminView: isAdminAction);
             if (request.ExpectedRevision != current.Revision)
-                return CreateErrorView(Lang.Get("thebasics:charsheet-stale"));
+                return CreateErrorView(Lang.Get("thebasics:charsheet-stale"), CharacterSheetViewMessage.ErrorCodeStale);
         }
 
         if (!TryBuildClientFieldChanges(editor, target, request, isAdminAction, out var changes, out var errorMessage))
@@ -824,7 +824,10 @@ public class CharacterSheetSystem : BaseBasicModSystem
             if (!string.IsNullOrWhiteSpace(world)) view.WorldKey = Digest(world);
             view.Revision = Digest(Newtonsoft.Json.JsonConvert.SerializeObject(new
             {
-                view.WorldKey, view.TargetPlayerUid, view.CharacterId, view.IsAdminView,
+                view.WorldKey,
+                view.TargetPlayerUid,
+                view.CharacterId,
+                view.IsAdminView,
                 Fields = view.Fields.Where(field => field.CanEdit)
             }));
         }

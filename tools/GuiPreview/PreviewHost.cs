@@ -112,9 +112,12 @@ public sealed class PreviewHost : IDisposable
         return m.Name switch
         {
             "get_ClipboardText" => clipboardText,
-            "get_MouseX" => mouseX, "get_MouseY" => mouseY,
+            "get_MouseX" => mouseX,
+            "get_MouseY" => mouseY,
             "get_KeyboardKeyStateRaw" or "get_KeyboardKeyState" => new bool[512],
-            "GetHotKeyByCode" => null, "get_MouseGrabbed" => false, _ => Unknown(m)
+            "GetHotKeyByCode" => null,
+            "get_MouseGrabbed" => false,
+            _ => Unknown(m)
         };
     }
     private object? Settings(MethodInfo m, object?[] a) => m.Name switch
