@@ -16,6 +16,7 @@ public class CharacterSheetDialog : GuiDialog
 {
     public override void OnRenderGUI(float deltaTime)
     {
+        ApplyDeferredIfClean();
         if (_localDraft?.Pending == true) UpdateAutosave();
         GuiPopupHoverGuard.RenderBackground(SingleComposer, false, () => base.OnRenderGUI(deltaTime));
     }
@@ -118,6 +119,8 @@ public class CharacterSheetDialog : GuiDialog
     private HeadshotUrlPromptDialog _urlPrompt;
     private GuiDialogConfirm _unsavedCloseConfirm;
     private CharacterSheetViewMessage _view;
+    private CharacterSheetViewMessage _deferredView;
+    private bool _checkDeferredView;
     private bool _forceClose;
     private Action _afterDiscardConfirmed;
     private readonly Action _onClosed;
@@ -258,11 +261,14 @@ public class CharacterSheetDialog : GuiDialog
         var changedRevision = _view.Revision != view.Revision;
         if (!view.IsSaveResponse && !_recovering && ShouldDeferRefresh(sameScope, changedRevision))
         {
+            if (sameScope) _deferredView = view;
             // Updating just the footer preserves the caret and the submitted revision.
             SingleComposer?.GetDynamicText("sheetChanged")?.SetNewText(Lang.Get("thebasics:charsheet-changed"));
             return;
         }
 
+        _deferredView = null;
+        _checkDeferredView = false;
         if (!sameScope || _recovering)
         {
             _view = view;
@@ -287,14 +293,56 @@ public class CharacterSheetDialog : GuiDialog
         finally { _preservedInputs = null; }
     }
 
+    private bool ApplyDeferredIfClean()
+    {
+        if (!_checkDeferredView || _deferredView == null) return false;
+        _checkDeferredView = false;
+        // Run between input events. Rebuilding from a text callback would dispose the active control.
+        if (_submittedValues != null || HasUnsavedChanges()) return false;
+        SetView(_deferredView);
+        return true;
+    }
+
+    private bool MergeSaveReply(CharacterSheetViewMessage view)
+    {
+        if (_submittedValues == null || _preservedInputs == null) return false;
+        var original = _view.Fields.Select((field, index) => (field, index)).Where(x => x.field.CanEdit).ToArray();
+        var saved = view.Fields.Where(f => f.CanEdit).ToArray();
+        if (original.Length != _submittedValues.Length ||
+            !original.Select(x => x.field.FieldId).SequenceEqual(saved.Select(f => f.FieldId))) return false;
+
+        // A save can include a newer answer to a field we left alone. Keep any typing
+        // since submission, but never attach a conflicting edit to the new revision.
+        var values = EditableValues();
+        var conflict = false;
+        for (var i = 0; i < saved.Length; i++)
+        {
+            var incoming = saved[i].Value ?? string.Empty;
+            if (values[i] == _submittedValues[i])
+            {
+                values[i] = incoming;
+                _preservedInputs.Remove(FieldKey(_view, original[i].index));
+            }
+            else if (_submittedValues[i] == (original[i].field.Value ?? string.Empty)
+                     && incoming != _submittedValues[i] && incoming != values[i])
+                conflict = true;
+        }
+
+        if (_localDraft?.Values != null)
+            _localDraft.Stage(values.SequenceEqual(saved.Select(f => f.Value ?? string.Empty)) ? null : values);
+        return conflict;
+    }
+
     private void ApplySaveResponse(CharacterSheetViewMessage view)
     {
-        WithStorage(() => _localDraft?.Complete(view, _submittedValues));
+        var conflict = view.Success && MergeSaveReply(view);
+        WithStorage(() => _localDraft?.Complete(view, _submittedValues, conflict));
         _submittedValues = null;
         if (!view.Success) return;
 
-        _keepDraftOnClose = false;
         _recovering = _localDraft?.Values != null && !_localDraft.CanRestore;
+        // The recovery panel already keeps the old text. Only the unbacked editor needs a save lock.
+        _keepDraftOnClose = conflict && !_recovering;
         if (!_recovering) return;
 
         _copyFeedback = null;
@@ -305,6 +353,7 @@ public class CharacterSheetDialog : GuiDialog
     {
         var stale = errorCode == CharacterSheetViewMessage.ErrorCodeStale && _submittedValues != null;
         _submittedValues = null;
+        _checkDeferredView = _deferredView != null;
         var inputs = CaptureInputValues();
         _draftState.ApplyResponse(JsonConvert.SerializeObject(inputs), SnapshotValues(_view), false);
         if (!stale) return false;
@@ -322,6 +371,7 @@ public class CharacterSheetDialog : GuiDialog
     internal void OnRequestFailed()
     {
         _submittedValues = null;
+        _checkDeferredView = _deferredView != null;
         _draftState.CancelRequest();
     }
 
@@ -401,7 +451,9 @@ public class CharacterSheetDialog : GuiDialog
 
     private void RecordEdit(int index, string value)
     {
-        if (!_listening || _localDraft == null) return;
+        if (!_listening) return;
+        _checkDeferredView = _deferredView != null;
+        if (_localDraft == null) return;
         // Group rapid keystrokes without postponing persistence during continuous typing.
         if (!_localDraft.Pending) _nextDraftFlush = capi.ElapsedMilliseconds + 400;
         var values = EditableValues(index, value);
@@ -1156,7 +1208,7 @@ public class CharacterSheetDialog : GuiDialog
 
     private bool OnSave()
     {
-        if (_templateBounds != null || _keepDraftOnClose) return true;
+        if (_templateBounds != null || ApplyDeferredIfClean() || _keepDraftOnClose) return true;
         if (!_draftState.TryBeginRequest(JsonConvert.SerializeObject(CaptureInputValues()))) return true;
         FlushDraft();
         _submittedValues = EditableValues();
@@ -1175,10 +1227,12 @@ public class CharacterSheetDialog : GuiDialog
                 continue;
             }
 
+            var value = _submittedValues[request.Fields.Count];
             request.Fields.Add(new CharacterSheetFieldValueMessage
             {
                 FieldId = field.FieldId,
-                Value = GetFieldInputValue(index, field)
+                Value = value,
+                Unchanged = value == (field.Value ?? string.Empty)
             });
         }
 

@@ -150,7 +150,7 @@ internal sealed class SheetDraft
         return true;
     }
 
-    public void Complete(CharacterSheetViewMessage response, string[] submitted)
+    public void Complete(CharacterSheetViewMessage response, string[] submitted, bool conflict = false)
     {
         if (!response.Success) return;
         _ids = EditableIds(response);
@@ -160,7 +160,7 @@ internal sealed class SheetDraft
             // Never relabel text typed during a save if the reply changed the editable fields.
             // Keep the original entry for copying and use the new IDs for subsequent edits.
             if (Values.SequenceEqual(submitted)) Stage(null);
-            else if (_entry.Ids.SequenceEqual(_ids)) Stage(Values);
+            else if (!conflict && _entry.Ids.SequenceEqual(_ids)) Stage(Values);
         }
         Flush();
     }

@@ -281,17 +281,21 @@ public class CharacterSheetSystem : BaseBasicModSystem
             return CreateErrorView(Lang.Get("thebasics:charsheet-error-player-not-found"));
         }
 
-        // Older clients do not send a revision. New clients must still be editing
-        // the same character and answers, even if the dialog was open during a switch.
+        // Older clients send the full form without a revision.
+        IEnumerable<CharacterSheetFieldValueMessage> fields = request?.Fields ?? Array.Empty<CharacterSheetFieldValueMessage>();
         if (!string.IsNullOrEmpty(request?.ExpectedRevision))
         {
             var current = BuildSheetViewMessage(editor, target, isAdminAction ? CharacterSheetViewMode.Admin : CharacterSheetViewMode.Full,
                 includeEmpty: true, canEdit: true, isAdminView: isAdminAction);
             if (request.ExpectedRevision != current.Revision)
-                return CreateErrorView(Lang.Get("thebasics:charsheet-stale"), CharacterSheetViewMessage.ErrorCodeStale);
+            {
+                if (!OnlyUntouchedAnswersChanged(current, request))
+                    return CreateErrorView(Lang.Get("thebasics:charsheet-stale"), CharacterSheetViewMessage.ErrorCodeStale);
+                fields = fields.Where(field => !field.Unchanged);
+            }
         }
 
-        if (!TryBuildClientFieldChanges(editor, target, request, isAdminAction, out var changes, out var errorMessage))
+        if (!TryBuildClientFieldChanges(editor, target, fields, isAdminAction, out var changes, out var errorMessage))
         {
             return CreateErrorView(errorMessage);
         }
@@ -574,12 +578,12 @@ public class CharacterSheetSystem : BaseBasicModSystem
     }
 
 
-    private bool TryBuildClientFieldChanges(IServerPlayer editor, IServerPlayer target, CharacterSheetSaveRequest request, bool isAdminAction, out List<CharacterSheetFieldChange> changes, out string errorMessage)
+    private bool TryBuildClientFieldChanges(IServerPlayer editor, IServerPlayer target, IEnumerable<CharacterSheetFieldValueMessage> fields, bool isAdminAction, out List<CharacterSheetFieldChange> changes, out string errorMessage)
     {
         changes = new List<CharacterSheetFieldChange>();
         errorMessage = string.Empty;
 
-        foreach (var submittedField in request?.Fields ?? Array.Empty<CharacterSheetFieldValueMessage>())
+        foreach (var submittedField in fields)
         {
             if (!TryCreateClientFieldChange(editor, target, submittedField, isAdminAction, out var change, out errorMessage))
             {
@@ -784,6 +788,37 @@ public class CharacterSheetSystem : BaseBasicModSystem
     private static string Digest(string value) => Convert.ToHexString(
         System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 
+    private static string SheetRevision(CharacterSheetViewMessage view) =>
+        Digest(Newtonsoft.Json.JsonConvert.SerializeObject(new
+        {
+            view.WorldKey,
+            view.TargetPlayerUid,
+            view.CharacterId,
+            view.IsAdminView,
+            Fields = view.Fields.Where(field => field.CanEdit).Select(field => new
+            {
+                field.FieldId, field.Value, field.Type, field.Optional, field.MaxLength, field.Options, field.Visibility
+            })
+        }));
+
+    private bool OnlyUntouchedAnswersChanged(CharacterSheetViewMessage current, CharacterSheetSaveRequest request)
+    {
+        // Reconstruct the original revision on this throwaway view. Only answers that will
+        // NOT be written can come from the form. All edited values, rules and scope stay authoritative.
+        var editable = current.Fields.Where(field => field.CanEdit).ToArray();
+        if (request.Fields?.Count != editable.Length) return false;
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < editable.Length; i++)
+        {
+            var field = editable[i];
+            var sent = request.Fields[i];
+            if (sent == null || sent.FieldId != field.FieldId || !ids.Add(field.FieldId)) return false;
+            if (sent.Unchanged) field.Value = sent.Value ?? string.Empty;
+            else if (ResolveField(field.FieldId) is not { } definition || GetFieldId(definition) != field.FieldId) return false;
+        }
+        return request.ExpectedRevision == SheetRevision(current);
+    }
+
     private CharacterSheetViewMessage BuildSheetViewMessage(IServerPlayer viewer, IServerPlayer target, CharacterSheetViewMode mode, bool includeEmpty, bool canEdit, bool isAdminView)
     {
         var data = GetSheetData(target);
@@ -822,18 +857,7 @@ public class CharacterSheetSystem : BaseBasicModSystem
             view.CharacterId = target.GetActiveRpCharacterId();
             var world = API?.World?.SavegameIdentifier;
             if (!string.IsNullOrWhiteSpace(world)) view.WorldKey = Digest(world);
-            view.Revision = Digest(Newtonsoft.Json.JsonConvert.SerializeObject(new
-            {
-                view.WorldKey,
-                view.TargetPlayerUid,
-                view.CharacterId,
-                view.IsAdminView,
-                // Only answers and their editing rules affect whether a draft still applies.
-                Fields = view.Fields.Where(field => field.CanEdit).Select(field => new
-                {
-                    field.FieldId, field.Value, field.Type, field.Optional, field.MaxLength, field.Options, field.Visibility
-                })
-            }));
+            view.Revision = SheetRevision(view);
         }
 
         if (view.Fields.Count == 0 && view.Headshot == null)

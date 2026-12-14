@@ -772,6 +772,171 @@ public class CharacterSheetTextTests
     [VisualTheory]
     [InlineData(false)]
     [InlineData(true)]
+    public void A_queued_refresh_cannot_replace_a_save_reply_or_another_character(bool switchCharacter)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, 1);
+        var view = EditableSheet();
+        var sent = new List<CharacterSheetSaveRequest>();
+        using var editor = new CharacterSheetDialog(host.Api, view, sent.Add, draftFactory: _ => null!);
+        Area(editor).OnFocusGained();
+        Area(editor).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'Z' });
+        if (!switchCharacter) Invoke(editor, "OnSave");
+        var update = EditableSheet();
+        update.Revision = "v2";
+        update.Fields[0].Value = "stale";
+        editor.SetView(update);
+        var next = EditableSheet();
+        next.Revision = "v3";
+        if (switchCharacter) next.CharacterId = "other";
+        else
+        {
+            next.Fields[0].Value = "Z";
+            next.IsSaveResponse = true;
+        }
+        editor.SetView(next);
+        var area = Area(editor);
+        area.OnFocusGained();
+        area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'X' });
+        area.OnKeyDown(host.Api, new KeyEvent { KeyCode = (int)GlKeys.BackSpace });
+        host.RenderGuiDialog(editor);
+        Assert.Equal(next.Fields[0].Value, Area(editor).GetText());
+        Invoke(editor, "OnSave");
+        Assert.Equal("v3", sent.Last().ExpectedRevision);
+    }
+
+    [VisualTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Admin_typing_during_a_save_does_not_overwrite_a_concurrent_answer(bool overlap)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, 1);
+        var view = EditableSheet();
+        view.IsAdminView = true;
+        view.Fields.Add(new() { FieldId = "other", Label = "Other", CanEdit = true });
+        var sent = new List<CharacterSheetSaveRequest>();
+        using var editor = new CharacterSheetDialog(host.Api, view, sent.Add, draftFactory: _ => throw new Exception("Unexpected staff storage"));
+        Invoke(editor, "OnSave");
+        Area(editor).OnFocusGained();
+        Area(editor).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'T' });
+        var reply = EditableSheet();
+        reply.IsAdminView = true;
+        reply.Revision = "v2";
+        reply.IsSaveResponse = true;
+        reply.Fields.Add(new() { FieldId = "other", Label = "Other", CanEdit = true, Value = "fresh" });
+        if (overlap) reply.Fields[0].Value = "server";
+        editor.SetView(reply);
+        Assert.Equal("T", Area(editor).GetText());
+        Invoke(editor, "OnSave");
+        if (overlap)
+        {
+            Assert.Single(sent);
+            Assert.False(editor.SingleComposer.GetButton("saveButton").Enabled);
+            Invoke(editor, "CopyEdits");
+            Assert.Equal("bio: T", host.Api.Input.ClipboardText);
+        }
+        else
+        {
+            Assert.Equal("v2", sent[1].ExpectedRevision);
+            Assert.Equal("fresh", sent[1].Fields[1].Value);
+        }
+    }
+
+    [VisualTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Undoing_the_last_edit_applies_only_the_newest_deferred_sheet(bool admin)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, 1);
+        var view = EditableSheet();
+        view.IsAdminView = admin;
+        CharacterSheetSaveRequest? sent = null;
+        using var editor = new CharacterSheetDialog(host.Api, view, request => sent = request, draftFactory: _ => null!);
+        var area = Area(editor);
+        area.OnFocusGained();
+        area.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'X' });
+        foreach (var revision in new[] { "v2", "v3" })
+        {
+            var fresh = EditableSheet();
+            fresh.IsAdminView = admin;
+            fresh.Revision = revision;
+            fresh.Fields[0].Value = revision;
+            editor.SetView(fresh);
+        }
+        host.RenderGuiDialog(editor);
+        Assert.Same(area, Area(editor));
+        Assert.Equal("X", area.GetText());
+        area.OnKeyDown(host.Api, new KeyEvent { KeyCode = (int)GlKeys.BackSpace });
+        host.RenderGuiDialog(editor);
+        Assert.Equal("v3", Area(editor).GetText());
+        Assert.Empty(editor.SingleComposer.GetDynamicText("sheetChanged").GetText());
+        Assert.Null(sent);
+        Area(editor).OnFocusGained();
+        Area(editor).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'Z' });
+        Invoke(editor, "OnSave");
+        Assert.Equal("v3", sent!.ExpectedRevision);
+        Assert.False(Assert.Single(sent.Fields).Unchanged);
+    }
+
+    [VisualTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Saving_while_another_field_changes_preserves_the_latest_values(bool overlap)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, 1);
+        var root = Directory.CreateTempSubdirectory();
+        SheetDraft Open(CharacterSheetViewMessage v) => new(root.FullName, "host", "alice", v);
+        try
+        {
+            var view = EditableSheet();
+            view.Fields.Add(new() { FieldId = "other", Label = "Other", Type = CharacterSheetFieldTypes.LongString, CanEdit = true });
+            var fresh = EditableSheet();
+            fresh.Fields[0].Value = "A";
+            fresh.Fields.Add(new() { FieldId = "other", Label = "Other", Type = CharacterSheetFieldTypes.LongString, CanEdit = true, Value = "server" });
+            fresh.IsSaveResponse = true;
+            fresh.Revision = "v2";
+            var sent = new List<CharacterSheetSaveRequest>();
+            using var editor = new CharacterSheetDialog(host.Api, view, sent.Add, draftFactory: Open);
+            Area(editor).OnFocusGained();
+            Area(editor).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'A' });
+            Invoke(editor, "OnSave");
+            var request = Assert.Single(sent);
+            Assert.False(request.Fields[0].Unchanged);
+            Assert.True(request.Fields[1].Unchanged);
+            var controls = (Dictionary<int, GuiElementTextArea>)typeof(CharacterSheetDialog).GetField("_textAreas", PrivateInstance)!.GetValue(editor)!;
+            var edited = controls[overlap ? 1 : 0];
+            edited.OnFocusGained();
+            edited.OnKeyPress(host.Api, new KeyEvent { KeyChar = 'B' });
+            editor.SetView(fresh);
+            var draft = Open(fresh);
+            if (overlap)
+            {
+                Assert.False(draft.CanRestore);
+                Assert.Equal("B", draft.Values[1]);
+                Assert.Null(editor.SingleComposer.GetElement("saveButton"));
+                Invoke(editor, "RecoverDraft");
+                Assert.Contains("other: B", host.Api.Input.ClipboardText);
+                Invoke(editor, "OpenSavedSheet");
+                Assert.True(editor.SingleComposer.GetButton("saveButton").Enabled);
+                Invoke(editor, "OnSave");
+                Assert.Equal("v2", sent[1].ExpectedRevision);
+                Assert.Equal("server", sent[1].Fields[1].Value);
+            }
+            else
+            {
+                Assert.True(draft.CanRestore);
+                Assert.Equal(new[] { "AB", "server" }, draft.Values);
+                Assert.Equal("AB", Area(editor).GetText());
+                Invoke(editor, "OnSave");
+                Assert.Equal("server", sent[1].Fields[1].Value);
+                Assert.True(sent[1].Fields[1].Unchanged);
+            }
+        }
+        finally { root.Delete(true); }
+    }
+
+    [VisualTheory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void Stale_edits_without_a_backup_only_copy_changed_fields_on_request(bool admin)
     {
         using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, 1);
