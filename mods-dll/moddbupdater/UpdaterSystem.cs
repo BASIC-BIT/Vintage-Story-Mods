@@ -35,6 +35,11 @@ public sealed class InstalledModEntry
     [ProtoMember(5)] public string CheckedAt { get; set; } = "";
     [ProtoMember(6)] public string CheckDetail { get; set; } = "";
     [ProtoMember(7)] public bool Stale { get; set; }
+    [ProtoMember(8)] public string Name { get; set; } = "";
+    [ProtoMember(9)] public string Version { get; set; } = "";
+    [ProtoMember(10)] public int AvailableReleaseId { get; set; }
+    [ProtoMember(11)] public string ReleasePreview { get; set; } = "";
+    [ProtoMember(12)] public bool ReusedCheck { get; set; }
 }
 
 [ProtoContract]
@@ -60,6 +65,10 @@ public sealed class UpdateResponse
     [ProtoMember(18)] public bool CatalogHasMore { get; set; }
     [ProtoMember(19)] public bool CatalogTruncated { get; set; }
     [ProtoMember(20)] public ChangeTarget? ReviewedTarget { get; set; }
+    [ProtoMember(21)] public string TrialState { get; set; } = "";
+    [ProtoMember(22)] public string GameVersion { get; set; } = "";
+    [ProtoMember(23)] public string InventoryWarning { get; set; } = "";
+    [ProtoMember(24)] public bool IsPlan { get; set; }
 }
 
 [ProtoContract]
@@ -108,6 +117,7 @@ public sealed class UpdatePresentation
     [ProtoMember(3)] public string Summary { get; set; } = "";
     [ProtoMember(4)] public string DetailsLabel { get; set; } = "";
     [ProtoMember(5)] public string Details { get; set; } = "";
+    [ProtoMember(6)] public string RollbackChanges { get; set; } = "";
 }
 
 public sealed class UpdaterSystem : ModSystem
@@ -115,7 +125,7 @@ public sealed class UpdaterSystem : ModSystem
     private const string Channel = "moddbupdater";
     private const string Permission = "controlserver";
     private static readonly string[] Actions = [
-        "installed", "checkall", "browse", "details", "versions", "review", "download", "install",
+        "installed", "checkall", "check", "browse", "details", "versions", "review", "download", "install",
         "plan", "status", "arm", "recheck",
         "cancel", "discard", "accept", "rollback", "resume", "close-recovery"
     ];
@@ -190,7 +200,9 @@ public sealed class UpdaterSystem : ModSystem
                 TrialSummary = result.TrialSummary, RecoveryInstructions = result.RecoveryInstructions,
                 Catalog = result.Catalog ?? [], CatalogTags = result.CatalogTags ?? [], CatalogDetail = result.CatalogDetail,
                 CatalogPage = result.CatalogPage, CatalogTotal = result.CatalogTotal, CatalogHasMore = result.CatalogHasMore,
-                CatalogTruncated = result.CatalogTruncated, ReviewedTarget = result.ReviewedTarget
+                CatalogTruncated = result.CatalogTruncated, ReviewedTarget = result.ReviewedTarget,
+                TrialState = result.TrialState, GameVersion = result.GameVersion,
+                InventoryWarning = result.InventoryWarning, IsPlan = result.IsPlan
             }, player);
         });
     }
@@ -199,11 +211,11 @@ public sealed class UpdaterSystem : ModSystem
     {
         var action = args[0] as string;
         if (string.IsNullOrEmpty(action))
-            return TextCommandResult.Success("/servermods installed | checkall | browse [query] | details <modid> | status | versions <modid> | review <modid> [release] | download/install <modid> <release> | plan <modid@release,...> (prefix downgrade IDs with -) | arm/recheck/cancel/discard/accept/rollback/resume/close-recovery <trial ID>");
+            return TextCommandResult.Success("/servermods installed | checkall | check <modid> | browse [query] | details <modid> | status | versions <modid> | review <modid> [release] | download/install <modid> <release> | plan <modid@release,...> (prefix downgrade IDs with -) | arm/recheck/cancel/discard/accept/rollback/resume/close-recovery <trial ID>");
 
         var id = args[1] as string ?? "";
         _ = int.TryParse(args[2] as string, out var release);
-        var usesModId = action is "versions" or "details" or "review" or "download" or "install";
+        var usesModId = action is "check" or "versions" or "details" or "review" or "download" or "install";
         var request = new UpdateRequest
         {
             Action = action, ModId = usesModId ? id : "", TrialId = usesModId ? "" : id, ReleaseId = release,
@@ -232,7 +244,7 @@ public sealed class UpdaterSystem : ModSystem
         if (!Actions.Contains(request.Action) || request.ModId is null || request.TrialId is null) return false;
         return request.Action switch
         {
-            "versions" or "details" => ModDb.ValidId(request.ModId) && request.ReleaseId == 0,
+            "versions" or "details" or "check" => ModDb.ValidId(request.ModId) && request.ReleaseId == 0,
             "browse" => request.SearchText is { Length: <= 160 } && request.Sort is { Length: <= 32 }
                 && request.TagId >= 0 && request.Page is >= 0 and <= 100,
             "plan" => request.Targets is { Length: > 0 and <= 12 }
@@ -285,8 +297,8 @@ public sealed class UpdaterSystem : ModSystem
             catch (Exception ex)
             {
                 api.Logger.Warning("[ModDB Updater] {0}: {1}", request.Action, ex);
-                result = new UpdaterResult(ex is OperationCanceledException ? "ModDB request expired."
-                    : ex.Message + "\nCheck pending status before retrying.");
+                var reason = ex is OperationCanceledException ? "ModDB request expired." : ex.Message;
+                result = new UpdaterResult(OperatorView.FailureMessage(request.Action, reason));
             }
             api.Event.EnqueueMainThreadTask(() =>
             {

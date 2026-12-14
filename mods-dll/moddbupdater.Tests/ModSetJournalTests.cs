@@ -11,9 +11,24 @@ public sealed class ModSetJournalTests : IDisposable
     private readonly string folder = Directory.CreateTempSubdirectory("modset-journal-").FullName;
     private readonly Guid boot = Guid.NewGuid();
     private string Active => Path.Combine(folder, "Mods");
-    private string State => Path.Combine(folder, "updater");
+    private string State => Path.Combine(folder, "ModConfig", UpdaterService.ModId);
     private string[] Roots => [Active];
     private ModSetJournal Journal => new(State, Roots);
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public void StatusDistinguishesLaterFilesFromAReplacedDirectory()
+    {
+        var trial = Prepare();
+        Assert.False(ModSetActivation.HasActivatedRoots(trial.Evidence, Roots));
+        var armed = Journal.Transition(trial, TrialPhase.Arming, boot);
+        Assert.True(ModSetActivation.HasActivatedRoots(armed.Evidence, Roots));
+        File.WriteAllText(Path.Combine(Active, "new.txt"), "new file");
+        Assert.True(ModSetActivation.HasActivatedRoots(armed.Evidence, Roots));
+        Directory.Move(armed.Evidence.ReplacementRoot, Path.Combine(folder, "moved"));
+        Assert.False(ModSetActivation.HasActivatedRoots(armed.Evidence, Roots));
+        Directory.CreateDirectory(armed.Evidence.ReplacementRoot);
+        Assert.False(ModSetActivation.HasActivatedRoots(armed.Evidence, Roots));
+    }
 
     [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
     public void DowngradeAndInstallShareATrialAndRestoreThePriorSet()
@@ -241,6 +256,41 @@ public sealed class ModSetJournalTests : IDisposable
         Assert.Equal("latest version", File.ReadAllText(armed.Members[0].OriginalPath!));
         Assert.False(Directory.Exists(other));
         Assert.Equal("older version", File.ReadAllText(Journal.Staged(armed.Id, armed.Members[0].ModId)));
+    }
+
+    [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]
+    public async Task ANewSingleTrialOwnsRollbackEvenWhenAnOlderPlanWasKept()
+    {
+        var armed = Journal.Transition(Prepare(), TrialPhase.Arming, boot);
+        var accepted = Journal.Transition(armed, TrialPhase.Accepted, Guid.NewGuid());
+        using var updater = new UpdaterService();
+        var inventory = new Inventory([], Roots, [], [], folder, "1.22.7", true, 0);
+        Task<UpdaterResult> Request(string action, Guid id) => updater.Execute(inventory,
+            new UpdateRequest { Action = action }, id, () => Task.FromResult(true));
+        var kept = await Request("status", Guid.Empty);
+        Assert.Contains(accepted.Evidence.ReplacementRoot, kept.Presentation!.Details);
+        Assert.Contains("couldn’t confirm", kept.Presentation.Summary);
+        Assert.Contains("rollback", kept.Actions!);
+
+        var single = new TrialJournal(State, inventory.InRoots);
+        var id = Guid.NewGuid();
+        var original = armed.Members[0].CandidatePath;
+        var candidate = Path.Combine(Active, $"moddb-trial-{id:N}.zip");
+        var staged = Path.Combine(Directory.CreateDirectory(single.TrialDirectory(id)).FullName, "candidate.zip");
+        File.WriteAllText(staged, "a newer release");
+        single.Begin(new Trial(id, "existing", "1.0.0", "3.0.0", 103, original, Archive.Hash(original),
+            candidate, Archive.Hash(staged), TrialPhase.Verified, boot));
+        var trial = single.Transition(single.Read()!, TrialPhase.Arming, boot);
+        Assert.Equal(TrialPhase.Armed, trial.Phase);
+        // Even a touched set record cannot take over while the single trial is unfinished.
+        File.SetLastWriteTimeUtc(Journal.JournalPath, DateTime.UtcNow.AddMinutes(1));
+        Assert.Equal(id, (await Request("status", Guid.Empty)).TrialId);
+        var stale = await Request("rollback", accepted.Id);
+        Assert.Contains("pending trial changed", stale.Text);
+        Assert.Equal(TrialPhase.Armed, single.Read()!.Phase);
+        Assert.Equal(TrialPhase.Accepted, Journal.Read()!.Phase);
+        Assert.Equal("a newer release", File.ReadAllText(candidate));
+        Assert.Equal("older version", File.ReadAllText(original));
     }
 
     [Fact(SkipUnless = nameof(IsLinux), Skip = "Mod-set exchange uses Linux filesystem calls.")]

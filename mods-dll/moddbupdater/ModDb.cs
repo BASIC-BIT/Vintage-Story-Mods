@@ -54,6 +54,7 @@ internal sealed partial class ModDb : IDisposable
             || !Property(mod, "releases", JsonValueKind.Array, out var rows))
             throw new InvalidDataException("ModDB returned an invalid release list.");
 
+        var clientOnly = string.Equals(Text(mod, "side"), "client", StringComparison.OrdinalIgnoreCase);
         var catalog = new Dictionary<int, (ListedRelease Listing, SemVer? Version)>();
         var older = new List<(SemVer Version, string Tag)>();
         var downgrades = new HashSet<int>();
@@ -80,9 +81,10 @@ internal sealed partial class ModDb : IDisposable
             var isZip = Text(row, "filename")?.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) == true;
             var reason = ReleaseBlockReason(retracted, installed is null ? 1 : relative, parsed, stableTarget,
                 matchingTag, tags.Length, isZip ? fileKey : 0);
+            if (clientOnly && reason is null or "Older than installed") reason = "Client only";
             var release = new Release(releaseKey, fileKey, version, game, PlainText(Text(row, "changelog")));
             if (!catalog.TryAdd(releaseKey, (new ListedRelease(release, reason, tags), parsed))) continue;
-            if (relative < 0 && !retracted && stableTarget && matchingTag && fileKey > 0 && isZip)
+            if (!clientOnly && relative < 0 && !retracted && stableTarget && matchingTag && fileKey > 0 && isZip)
                 downgrades.Add(releaseKey);
 
             if (relative <= 0 || relative is null || !stableTarget || !knownGame || matchingTag || retracted || fileKey <= 0 || !isZip)

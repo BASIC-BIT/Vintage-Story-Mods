@@ -23,6 +23,25 @@ public sealed class ModDbTests
         Assert.Equal(100, Assert.Single(releases.Exact).Id);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("1.0.0")]
+    [InlineData("3.0.0")]
+    public async Task ClientOnlyReleasesRemainReadableButCannotStartAServerTrial(string? installed)
+    {
+        const string json = """
+            {"mod":{"side":"Client","releases":[{"modidstr":"probe","modversion":"2.0.0","releaseid":100,"fileid":200,
+            "filename":"probe.zip","tags":["1.22.7"],"changelog":"New setting."}]}}
+            """;
+        using var client = new ModDb(new Handler(_ => Json(json)));
+        var releases = await client.Releases("probe", installed, "1.22.7", TestContext.Current.CancellationToken);
+        Assert.Empty(releases.Exact);
+        Assert.Empty(releases.Downgrades);
+        var listing = Assert.Single(releases.Catalog);
+        Assert.Equal("Client only", listing.BlockReason);
+        Assert.Equal("New setting.", listing.Release.Changelog);
+    }
+
     [Fact]
     public async Task ReleaseNotesKeepParagraphsAndDisplayEscapedMarkupLiterally()
     {

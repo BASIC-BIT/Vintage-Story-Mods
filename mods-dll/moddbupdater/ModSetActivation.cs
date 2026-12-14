@@ -156,6 +156,23 @@ internal static class ModSetActivation
         throw new IOException($"The original mod set or recorded root identities changed. Check {evidence.ActiveRoot} and {evidence.ReplacementRoot}");
     }
 
+    // Cheap status check. The actual rollback still verifies the retained bytes under the journal lock.
+    internal static bool HasActivatedRoots(ModSetEvidence evidence, IReadOnlyCollection<string> effectiveRoots)
+    {
+        try
+        {
+            var parents = CheckRecordedParents(evidence, effectiveRoots);
+            var active = ReadStat(evidence.ActiveRoot, isDirectory: true);
+            var retained = ReadStat(evidence.ReplacementRoot, isDirectory: true);
+            return active.SameMount(parents.Active) && active.Identity == evidence.Replacement.Identity
+                && retained.SameMount(parents.Replacement) && retained.Identity == evidence.Original.Identity;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            return false;
+        }
+    }
+
     internal static bool IsOriginalActive(ModSetEvidence evidence, IReadOnlyCollection<string> effectiveRoots) =>
         IsOriginalActive(evidence, CheckRecordedParents(evidence, effectiveRoots).Active);
 

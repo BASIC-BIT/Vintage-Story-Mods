@@ -27,7 +27,8 @@ internal sealed record UpdaterResult(string Text, string[]? Actions = null, int 
     ModVersionEntry[]? Releases = null, string TrialSummary = "", string RecoveryInstructions = "",
     CatalogEntry[]? Catalog = null, CatalogTag[]? CatalogTags = null, CatalogEntry? CatalogDetail = null,
     int CatalogPage = 0, int CatalogTotal = 0, bool CatalogHasMore = false, bool CatalogTruncated = false,
-    ChangeTarget? ReviewedTarget = null);
+    ChangeTarget? ReviewedTarget = null, string TrialState = "", string GameVersion = "",
+    string InventoryWarning = "", bool IsPlan = false);
 
 internal sealed partial class UpdaterService : IDisposable
 {
@@ -45,15 +46,19 @@ internal sealed partial class UpdaterService : IDisposable
     {
         var (action, id, releaseId) = (request.Action, request.ModId, request.ReleaseId);
         var directory = Path.GetFullPath(Path.Combine(inventory.DataPath, "ModConfig", ModId));
-        if (action is "installed" or "checkall")
+        if (action is "installed" or "checkall" or "check")
         {
             using var check = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             check.CancelAfter(TimeSpan.FromMinutes(2));
-            var rows = action == "checkall" ? await dashboard.CheckAll(inventory, check.Token) : dashboard.Snapshot(inventory);
-            var text = string.Join('\n', rows.Select(row => $"{row.Label} · {row.Status}"));
-            if (inventory.SkippedEntries > 0)
-                text += $"\n{inventory.SkippedEntries} loader entries had incomplete metadata. Check the server log.";
-            return new UpdaterResult(text, InstalledMods: rows, TrialSummary: TrialBanner(inventory, directory));
+            var rows = action == "installed" ? dashboard.Snapshot(inventory)
+                : await dashboard.Refresh(inventory, check.Token, action == "check" ? id : null);
+            var text = string.Join('\n', rows.Where(row => action != "check" || row.Id == id).Select(row => $"{row.Label} · {row.Status}"));
+            var warning = inventory.SkippedEntries > 0
+                ? $"Missing metadata for {inventory.SkippedEntries} entries. Check the server log." : "";
+            if (warning.Length > 0) text += $"\n{warning}";
+            var trialInfo = TrialBanner(inventory, directory);
+            return new UpdaterResult(text, InstalledMods: rows, TrialSummary: trialInfo.Summary,
+                TrialState: trialInfo.State, GameVersion: inventory.Game, InventoryWarning: warning);
         }
         if (!mutex.Wait(0)) return new("Another update operation is running. Try again shortly.");
         try
@@ -62,7 +67,11 @@ internal sealed partial class UpdaterService : IDisposable
             timeout.CancelAfter(action is "download" or "install" or "plan" ? TimeSpan.FromMinutes(12) : TimeSpan.FromMinutes(2));
             var cancel = timeout.Token;
             if (action is "browse" or "details")
-                return (await Browse(inventory, request, cancel)) with { TrialSummary = TrialBanner(inventory, directory) };
+            {
+                var trialInfo = TrialBanner(inventory, directory);
+                return (await Browse(inventory, request, cancel)) with
+                    { TrialSummary = trialInfo.Summary, TrialState = trialInfo.State, GameVersion = inventory.Game };
+            }
             if (action is "review" or "versions")
             {
                 var local = inventory.Find(id);
@@ -110,8 +119,12 @@ internal sealed partial class UpdaterService : IDisposable
                         return new($"{unavailable.Context}\n{unavailable.Summary}\n{unavailable.Details}",
                             Presentation: unavailable);
                     }
-                    return new($"{name} {local?.Version}. No eligible stable release tags game {inventory.Game}."
-                        + (advisory is null ? "" : $"\nAn older game patch is tagged for {advisory}"));
+                    var explanation = $"No newer stable release lists Vintage Story {inventory.Game}."
+                        + (advisory is null ? "" : $"\nVersion {advisory} targets an earlier game patch.");
+                    return new($"{name} {local?.Version}. {explanation}", Presentation: new UpdatePresentation
+                    {
+                        Heading = "No compatible update", Context = $"{name}  ·  {local?.Version}", Summary = explanation
+                    });
                 }
                 var release = (selected ?? downgrade)!;
                 var kind = local is null ? "install" : downgrade is null ? "update" : "downgrade";
@@ -137,7 +150,9 @@ internal sealed partial class UpdaterService : IDisposable
                     presentation.Summary += $"\n{invalid.Message}";
                     return new($"{summary}\n\nBlocked: {invalid.Message}", Presentation: presentation);
                 }
-                presentation.Summary += "\nThe updater checks ZIP metadata and dependencies during download.";
+                presentation.Summary += kind == "downgrade"
+                    ? "\nAn older release may not read newer save data. Downgrades must go through a plan."
+                    : "\nDownloading checks the ZIP and dependencies. Your server keeps running its current mods.";
                 return new($"{summary}\n\nThe updater checks ZIP metadata and dependencies after download.",
                     kind == "downgrade" ? [] : [kind == "install" ? "install" : "download"], release.Id, Presentation: presentation,
                     ReviewedTarget: new ChangeTarget { ModId = id, ReleaseId = release.Id, Kind = kind, Label = change });
@@ -438,62 +453,82 @@ internal sealed partial class UpdaterService : IDisposable
     internal UpdaterResult Status(Inventory inventory, TrialJournal journal, Trial trial)
     {
         var original = trial.IsInstall ? "Not installed" : trial.OriginalVersion;
-        var title = $"{trial.ModId} {original} → {trial.CandidateVersion}";
+        var direction = trial.Phase is TrialPhase.RollingBack or TrialPhase.Cancelling or TrialPhase.RollbackAwaitingRestart or TrialPhase.Restored
+            ? $"{trial.CandidateVersion} → {original}" : $"{original} → {trial.CandidateVersion}";
+        var title = $"{trial.ModId} {direction}";
         var candidateLoaded = trial.Boot != boot
             && Matches(inventory, trial.ModId, trial.CandidateVersion, trial.CandidatePath);
         var (heading, state, actions) = trial.Phase switch
         {
-            TrialPhase.Verified => ("Download verified", "The candidate is staged outside Mods. Choose Load on next restart to start the trial.", new[] { "arm", "recheck", "discard" }),
-            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The next restart can activate the candidate, even if the restart is unplanned.", ["recheck", "cancel"]),
-            TrialPhase.Armed when candidateLoaded => ("Trial is running", "The expected ZIP loaded and the world ticked. Test the mod before accepting.", ["accept", "rollback"]),
+            TrialPhase.Verified => ("Download verified", "ZIP and dependency checks passed. The file stays outside Mods until you choose Load on next restart. Only load mods from authors you trust.", new[] { "arm", "recheck", "discard" }),
+            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The server is still running its previous mods. Restart it from your host, then rejoin to test. Any restart can load this ZIP.", ["recheck", "cancel"]),
+            TrialPhase.Armed when candidateLoaded => ("Trial is running", "The expected ZIP loaded and the world started. Try the mod in game, then keep the change or restore the previous files.", ["accept", "rollback"]),
             TrialPhase.Armed => ("Trial startup unconfirmed", "Startup did not confirm the expected ZIP. Check the server logs.", ["rollback"]),
-            TrialPhase.Accepted => ("Update kept", "Accepted. The original ZIP is archived.", ["rollback"]),
+            TrialPhase.Accepted => ("Update kept", "You kept this version. You can roll back until you prepare another trial.", ["rollback"]),
             TrialPhase.RollbackAwaitingRestart when trial.Boot != boot && inventory.Ready =>
                 ("Original startup unconfirmed", "The server restarted, but the original mod was not confirmed. Check its startup logs. You can close recovery after verifying the restored files.", ["close-recovery"]),
-            TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "Rollback files are in place. Restart to verify the original ZIP.", Array.Empty<string>()),
-            TrialPhase.Restored => ("Original version restored", "The original ZIP loaded and the world ticked after rollback.", []),
-            TrialPhase.Cancelled => ("Trial withdrawn", "Trial withdrawn. The candidate is outside all active mod roots.", []),
-            TrialPhase.RecoveryClosed => ("Recovery closed", "Recovery closed with the original ZIP restored. Check the mod's startup logs.", []),
+            TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "The previous files are in place. Restart the server and rejoin to verify the original ZIP.", Array.Empty<string>()),
+            TrialPhase.Restored => ("Original version restored", "The server loaded the previous version after rollback.", []),
+            TrialPhase.Cancelled => ("Trial withdrawn", "The server will keep using the previous files. No restart is needed.", []),
+            TrialPhase.RecoveryClosed => ("Recovery closed", "The previous files are in place. Check the server log to confirm startup.", []),
             _ => ("Recovery action needed", $"File operation pending ({trial.Phase}). Inspect pending.json and file hashes if resume fails.", ["resume"])
         };
         if (!OperatingSystem.IsLinux() && trial.Phase == TrialPhase.Verified)
         {
-            state += " Arming is available on Linux.";
+            state = "The ZIP is verified outside Mods. Loading it on restart requires a supported Linux host.";
             actions = ["recheck", "discard"];
         }
+        if (trial.Phase == TrialPhase.Armed && candidateLoaded && !trial.IsInstall)
+            state = $"The expected ZIP loaded and the world started. A duplicate ID warning for {trial.ModId} is expected while both versions are in Mods. Keeping or rolling back leaves one ZIP.";
         if (trial.IsInstall)
         {
-            if (trial.Phase == TrialPhase.Accepted) (heading, state) = ("Install kept", "The new ZIP stays active.");
+            if (trial.Phase == TrialPhase.Accepted) (heading, state) = ("Install kept", "You kept this install. You can remove it through rollback until you prepare another trial.");
             if (trial.Phase == TrialPhase.Restored) (heading, state) = ("Install removed", "The server restarted without the new mod.");
             if (trial.Phase == TrialPhase.RollbackAwaitingRestart && actions.Length == 0)
                 state = "The new ZIP is outside Mods. Restart to verify its removal.";
         }
+        if (trial.Phase == TrialPhase.Accepted && inventory.Ready
+            && !Matches(inventory, trial.ModId, trial.CandidateVersion, trial.CandidatePath))
+            state = "This is the last kept version. The server couldn’t confirm that this ZIP is running now. Check Installed and the server log before rolling back.";
         var name = inventory.Mods.FirstOrDefault(mod => mod.Id == trial.ModId)?.Name ?? trial.ModId;
+        var rollbackChanges = $"{name}  ·  {trial.CandidateVersion} → {original}";
         var presentation = new UpdatePresentation
         {
             Heading = heading,
-            Context = $"{name}  ·  Original {original}  ·  Candidate {trial.CandidateVersion}",
+            Context = trial.Phase switch
+            {
+                TrialPhase.Restored or TrialPhase.Cancelled or TrialPhase.RecoveryClosed => $"{name}  ·  {original}",
+                TrialPhase.RollbackAwaitingRestart or TrialPhase.RollingBack or TrialPhase.Cancelling => rollbackChanges,
+                TrialPhase.Accepted => $"{name}  ·  {trial.CandidateVersion}",
+                _ => $"{name}  ·  {original} → {trial.CandidateVersion}"
+            },
+            RollbackChanges = rollbackChanges,
             Summary = state
         };
         if (trial.Phase is TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed)
         {
-            presentation.DetailsLabel = "Retained files";
+            presentation.DetailsLabel = "Trial folder";
             presentation.Details = journal.TrialDirectory(trial.Id);
-            return new UpdaterResult($"{title}\n{state}\nAny retained trial files are in {presentation.Details}.",
-                actions, trial.ReleaseId, trial.Id, Presentation: presentation, TrialSummary: $"{name} · {original} → {trial.CandidateVersion} · {heading}");
+            var outcome = trial.Phase == TrialPhase.Restored ? title : $"{trial.ModId} {original}";
+            return new UpdaterResult($"{heading}  ·  {outcome}\n{state}\nAny retained trial files are in {presentation.Details}.",
+                actions, trial.ReleaseId, trial.Id, Presentation: presentation, TrialState: trial.Phase.ToString());
         }
         if (trial.Phase == TrialPhase.RollbackAwaitingRestart)
-            return new UpdaterResult($"{title}\n{state}", actions, trial.ReleaseId, trial.Id, Presentation: presentation, TrialSummary: $"{name} · {original} → {trial.CandidateVersion} · {heading}");
+            return new UpdaterResult($"{rollbackChanges}\n{state}", actions, trial.ReleaseId, trial.Id, Presentation: presentation, TrialSummary: $"{heading}  ·  {name}", TrialState: trial.Phase.ToString());
 
-        var recovery = $"\n\nBefore restarting, have a restorable world backup and know how to access host files."
-            + $"\nIf the server cannot start, stop it and move the candidate outside all mod roots:"
-            + $"\n{trial.CandidatePath}\nFor example, move it here:\n{journal.Staged(trial)}"
-            + (trial.IsInstall ? "" : $"\nIf the original was archived, move this file:\n{journal.Archived(trial)}\nBack to:\n{trial.OriginalPath}")
-            + "\nRestart after restoring files. Restore the world backup if the trial changed persistent data.";
+        var last = trial.IsInstall ? 3 : 4;
+        var recovery = "\n\nKeep a restorable backup of your world, configs and mod data."
+            + "\n\n1. Stop the server and pause automatic restarts."
+            + $"\n\n2. If this trial ZIP is in Mods, move it outside all mod folders.\n{trial.CandidatePath}"
+            + $"\nMove it to this location if vacant\n{journal.Staged(trial)}"
+            + (trial.IsInstall ? "" : $"\n\n3. If the original was archived, move it from\n{journal.Archived(trial)}\nback to\n{trial.OriginalPath}")
+            + $"\n\n{last}. Check the paths before restarting. Never overwrite an existing file. If a move has files at both its source and destination, keep the server stopped and check pending.json and the file hashes."
+            + $"\n\n{last + 1}. Restore the backup if the trial changed saved data. Then start the server and check its log.";
         presentation.DetailsLabel = "Host recovery";
         presentation.Details = recovery.TrimStart();
         return new UpdaterResult($"{title}\n{state}{recovery}", actions, trial.ReleaseId, trial.Id, Presentation: presentation,
-            TrialSummary: $"{name} · {original} → {trial.CandidateVersion} · {heading}", RecoveryInstructions: recovery.TrimStart());
+            TrialSummary: Closed(trial) ? "" : $"{heading}  ·  {name}  {direction}",
+            RecoveryInstructions: recovery.TrimStart(), TrialState: trial.Phase.ToString());
     }
 
     internal static bool Matches(Inventory inventory, string id, string version, string path)

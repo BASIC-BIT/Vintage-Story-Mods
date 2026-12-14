@@ -1,0 +1,138 @@
+using Xunit;
+
+namespace ModDbUpdater.Tests;
+
+public sealed class OperatorViewTests
+{
+    [Fact]
+    public void AFailedRefreshDoesNotCountCachedVersionsAsUpdatesOrCurrent()
+    {
+        InstalledModEntry[] rows = [
+            new() { Id = "first", Name = "Farm", Status = "Update available", AvailableReleaseId = 32, AvailableVersion = "2.1" },
+            new() { Id = "second", Name = "Farm Tools", Status = "Update available", AvailableReleaseId = 12, Stale = true },
+            new() { Id = "third", Status = "Current", Stale = true },
+            new() { Id = "fourth", Status = "Check failed" },
+            new() { Id = "fifth", Status = "Unchecked" },
+            new() { Id = "sixth", Status = "Pinned" }
+        ];
+        Assert.Equal("6 installed  ·  1 update  ·  3 to review  ·  1 pinned  ·  1 unchecked", OperatorView.Summary(rows));
+        Assert.Equal("first", Assert.Single(OperatorView.Filter(rows, " FARM ", true)).Id);
+        Assert.Equal("second", Assert.Single(OperatorView.Filter(rows, "SecONd", false)).Id);
+        Assert.Equal("Review 2.1", OperatorView.ReviewLabel(rows[0]));
+        Assert.Equal("Retry check", OperatorView.ReviewLabel(rows[1]));
+        Assert.DoesNotContain("up to date", OperatorView.EmptyUpdates(rows[1..]));
+        Assert.Contains("Check all", OperatorView.EmptyUpdates(rows[4..]));
+        Assert.Contains("blocked", OperatorView.EmptyUpdates(rows[1..4]));
+    }
+
+    [Theory]
+    [InlineData("Compatible update", true)]
+    [InlineData("Compatible install", true)]
+    [InlineData("Compatible downgrade", true)]
+    [InlineData("Installed", false)]
+    [InlineData("Prerelease", false)]
+    [InlineData("Different game version", false)]
+    public void CompatibleFilterStillOffersExplicitDowngrades(string status, bool expected)
+    {
+        Assert.Equal(expected, OperatorView.Compatible(new ModVersionEntry { Status = status }));
+    }
+
+    [Theory]
+    [InlineData("Accepted", false)]
+    [InlineData("Restored", false)]
+    [InlineData("Cancelled", false)]
+    [InlineData("RecoveryClosed", false)]
+    [InlineData("Verified", true)]
+    [InlineData("Armed", true)]
+    [InlineData("Arming", true)]
+    [InlineData("RollbackAwaitingRestart", true)]
+    [InlineData("Unknown", true)]
+    public void OnlyPendingWorkShouldInterruptAVisit(string phase, bool pending)
+    {
+        Assert.Equal(pending, OperatorView.NeedsTrial(phase, "Previous trial summary"));
+        Assert.False(OperatorView.NeedsTrial("", ""));
+    }
+
+    [Fact]
+    public void UncheckedAndFailedFiltersDoNotClaimThereAreNoUpdates()
+    {
+        Assert.Equal("Updates only", OperatorView.UpdateFilter([new() { Status = "Unchecked" }]));
+        Assert.Equal("Updates only", OperatorView.UpdateFilter([new() { Status = "Check failed" }]));
+        Assert.Equal("Updates (0)", OperatorView.UpdateFilter([new() { Status = "Current" }]));
+        Assert.Equal("Updates (1)", OperatorView.UpdateFilter([new() { Status = "Update available" },
+            new() { Status = "Update available", Stale = true }]));
+    }
+
+    [Theory]
+    [InlineData("Verified", "arm", false)]
+    [InlineData("Armed", "cancel", true)]
+    [InlineData("Armed", "accept", false)]
+    [InlineData("Armed", "rollback", false)]
+    [InlineData("Armed", "", false)]
+    [InlineData("RollbackAwaitingRestart", "", true)]
+    [InlineData("RollbackAwaitingRestart", "close-recovery", false)]
+    [InlineData("Restored", "", false)]
+    [InlineData("Cancelled", "", false)]
+    [InlineData("Accepted", "rollback", false)]
+    [InlineData("Unknown", "", false)]
+    public void OnlyPromptForAHostRestartWhenTheFilesAreInPlace(string phase, string action, bool restart)
+    {
+        var hint = OperatorView.TrialHint(phase, action.Length == 0 ? [] : [action]);
+        Assert.Equal(restart, hint.StartsWith("Restart", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void EveryFileChangeRequiresStatusBeforeRetryAfterTimeout()
+    {
+        foreach (var name in new[] { "download", "install", "plan", "arm", "cancel", "discard",
+                     "accept", "rollback", "close-recovery", "resume" })
+            Assert.True(OperatorView.ChangesFiles(name));
+        Assert.False(OperatorView.ChangesFiles("versions"));
+    }
+
+    [Theory]
+    [InlineData("rollback", false)]
+    [InlineData("cancel", true)]
+    public void RestoringAPlanShowsReverseChangesAndDescribesFolderMoves(string action, bool beforeRestart)
+    {
+        var trial = new UpdateResponse
+        {
+            IsPlan = true,
+            Presentation = new UpdatePresentation { Details = "mod 1 → 2", RollbackChanges = "mod 2 → 1" }
+        };
+        Assert.Equal("mod 2 → 1", OperatorView.TrialSelection(trial, action));
+        Assert.Equal("mod 1 → 2", OperatorView.TrialSelection(trial, "arm"));
+        var body = OperatorView.RestoreNotice(trial.IsPlan, beforeRestart);
+        Assert.Contains("entire Mods folder", body);
+        Assert.Contains("later additions and edits", body);
+        Assert.Equal(beforeRestart, body.Contains("No restart is needed", StringComparison.Ordinal));
+        Assert.Equal(!beforeRestart, body.Contains("Restart through your host", StringComparison.Ordinal));
+        Assert.DoesNotContain("entire Mods folder", OperatorView.RestoreNotice(false, beforeRestart));
+    }
+
+    [Fact]
+    public void LookupFailuresDoNotTellTheOperatorToRecoverFiles()
+    {
+        const string issue = "Connection interrupted.";
+        foreach (var action in new[] { "browse", "details", "versions", "review", "installed", "check", "checkall" })
+            Assert.Equal(issue, OperatorView.FailureMessage(action, issue));
+        Assert.Contains("Refresh Trial", OperatorView.FailureMessage("arm", issue));
+    }
+
+    [Fact]
+    public void CatalogPagingOnlyAppliesToTheDisplayedQuery()
+    {
+        var original = new UpdateRequest { SearchText = "carry", Sort = "Trending", TagId = 2, Page = 1 };
+        var next = new UpdateRequest { SearchText = "carry", Sort = "Trending", TagId = 2, Page = 2 };
+        Assert.True(OperatorView.SameQuery(original, next));
+        Assert.False(OperatorView.SameQuery(original, null));
+        next.AllGameVersions = true;
+        Assert.False(OperatorView.SameQuery(original, next));
+        next.AllGameVersions = false;
+        next.SearchText = "map";
+        Assert.False(OperatorView.SameQuery(original, next));
+        next.SearchText = original.SearchText;
+        next.TagId = 9;
+        Assert.False(OperatorView.SameQuery(original, next));
+    }
+}

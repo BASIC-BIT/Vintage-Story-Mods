@@ -16,6 +16,7 @@ internal sealed class UpdaterClient : IDisposable
     private long nextAccessProbeAt;
     private int sequence;
     private bool awaitingOpen;
+    private bool waitingForResume;
     private bool allowed;
     private bool inWorld;
 
@@ -61,9 +62,20 @@ internal sealed class UpdaterClient : IDisposable
 
     private bool Open()
     {
-        if (!inWorld || !safe.IsConnected || awaitingOpen) return false;
+        if (!inWorld || !safe.IsConnected || awaitingOpen || waitingForResume) return false;
+        // Reopening must not supersede a download or a pending file operation. Request access
+        // separately, so either response can reach the dialog first without losing the other.
+        if (dialog.Busy)
+        {
+            if (!allowed) return false;
+            waitingForResume = true;
+            safe.SendPacketSafely(new UpdateRequest { Action = "access" });
+            return true;
+        }
         awaitingOpen = true;
-        return Send(new UpdateRequest { Action = "installed" });
+        if (Send(new UpdateRequest { Action = dialog.OpenAction })) return true;
+        awaitingOpen = false;
+        return false;
     }
 
     private bool Send(UpdateRequest request)
@@ -72,13 +84,23 @@ internal sealed class UpdaterClient : IDisposable
         request.Sequence = ++sequence;
         safe.SendPacketSafely(request);
         if (dialog.IsOpened()) dialog.SetBusy(request.Action);
+        var opening = awaitingOpen || dialog.Loading;
+        if (awaitingOpen && allowed)
+        {
+            api.Event.RegisterCallback(_ =>
+            {
+                if (!awaitingOpen || request.Sequence != sequence || !allowed) return;
+                awaitingOpen = false;
+                dialog.ShowOpening(request.Action);
+            }, 400);
+        }
         api.Event.RegisterCallback(_ =>
         {
             if (request.Sequence != sequence) return;
             if (awaitingOpen) awaitingOpen = false;
             if (dialog.Busy)
                 dialog.TimedOut();
-        }, request.Action switch
+        }, opening ? 10_000 : request.Action switch
         {
             "download" or "install" or "plan" => 725_000,
             _ => 125_000
@@ -92,8 +114,17 @@ internal sealed class UpdaterClient : IDisposable
         if (packet is { Action: "access", Sequence: 0 })
         {
             if (awaitingOpen) return;
-            if (packet.Allowed) SetAccess(true);
-            else DenyAccess();
+            if (!packet.Allowed) DenyAccess();
+            else
+            {
+                SetAccess(true);
+                if (waitingForResume)
+                {
+                    waitingForResume = false;
+                    dialog.TryOpen();
+                    dialog.Redraw();
+                }
+            }
             return;
         }
         if (packet.Sequence != sequence) return;
@@ -106,7 +137,7 @@ internal sealed class UpdaterClient : IDisposable
         if (awaitingOpen)
         {
             awaitingOpen = false;
-            if (packet.Action != "installed") return;
+            if (packet.Action is not ("installed" or "status")) return;
             dialog.TryOpen();
         }
         dialog.Receive(packet);
@@ -130,7 +161,7 @@ internal sealed class UpdaterClient : IDisposable
     private void Reset()
     {
         SetAccess(false);
-        awaitingOpen = false;
+        waitingForResume = awaitingOpen = false;
         sequence++;
         dialog.TryClose();
         dialog.Clear();

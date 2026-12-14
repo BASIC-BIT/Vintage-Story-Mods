@@ -286,12 +286,42 @@ public sealed class ArchiveAndJournalTests : IDisposable
 
         var confirmed = updater.Status(inventory, journal, trial);
         Assert.Contains("expected ZIP loaded", confirmed.Text);
+        Assert.Contains("duplicate ID warning for probe", confirmed.Presentation!.Summary);
         Assert.Contains("accept", confirmed.Actions!);
 
         var ambiguous = updater.Status(inventory with { Mods = [old with { Ready = true }, updated] }, journal, trial);
         Assert.Contains("did not confirm", ambiguous.Text);
+        Assert.DoesNotContain("duplicate ID warning", ambiguous.Presentation!.Summary);
         Assert.Contains(trial.CandidatePath, ambiguous.Text);
         Assert.DoesNotContain("accept", ambiguous.Actions!);
+    }
+
+    [Theory]
+    [InlineData(false, "1.0.0")]
+    [InlineData(true, "Not installed")]
+    public void RecoveryStepsAndRollbackDescribeTheDestination(bool install, string destination)
+    {
+        var (journal, trial) = MakeTrial(install);
+        using var updater = new UpdaterService();
+        var inventory = RuntimeInventory(trial, []);
+        var status = updater.Status(inventory, journal, trial with { Phase = TrialPhase.Accepted });
+        Assert.Contains("couldn’t confirm", status.Presentation!.Summary);
+        var changes = status.Presentation.RollbackChanges;
+        Assert.Contains($"2.0.0 → {destination}", changes);
+        var recovery = status.RecoveryInstructions;
+        Assert.Contains(trial.CandidatePath, recovery);
+        Assert.Contains(journal.Staged(trial), recovery);
+        Assert.Equal(!install, recovery.Contains(journal.Archived(trial), StringComparison.Ordinal));
+        Assert.True(recovery.IndexOf("Restore the backup", StringComparison.Ordinal) <
+            recovery.IndexOf("Then start the server", StringComparison.Ordinal));
+        var restoring = updater.Status(inventory, journal, trial with { Phase = TrialPhase.RollbackAwaitingRestart });
+        Assert.Equal(changes, restoring.Presentation!.Context);
+        var restored = updater.Status(inventory, journal, trial with { Phase = TrialPhase.Restored });
+        Assert.Contains($"2.0.0 → {destination}", restored.Text);
+        Assert.DoesNotContain($"{destination} → 2.0.0", restored.Text);
+        Assert.StartsWith(restored.Presentation!.Heading, restored.Text);
+        var cancelled = updater.Status(inventory, journal, trial with { Phase = TrialPhase.Cancelled });
+        Assert.DoesNotContain("→ 2.0.0", cancelled.Text);
     }
 
     [Fact]

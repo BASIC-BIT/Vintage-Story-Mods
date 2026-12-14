@@ -11,7 +11,8 @@ internal sealed partial class UpdaterService
         if (single is null) return true;
         if (!ModSetJournal.IsTerminal(set)) return true;
         if (!Closed(single)) return false;
-        // Only the default view uses timestamps. All mutations still bind to a journal ID.
+        // A pending trial always owns the operation, even over an older accepted plan.
+        // When both are history, mutations still need the selected record's exact ID.
         return File.GetLastWriteTimeUtc(Path.Combine(directory, "pending-set.json"))
             >= File.GetLastWriteTimeUtc(Path.Combine(directory, "pending.json"));
     }
@@ -156,7 +157,7 @@ internal sealed partial class UpdaterService
     {
         if (!journal.HasExpectedRoots(trial))
             return new("The server's mod search paths changed during the trial. Review the recorded paths.",
-                TrialId: trial.Id, RecoveryInstructions: SetRecovery(journal, trial));
+                TrialId: trial.Id, RecoveryInstructions: SetRecovery(journal, trial), TrialState: "Unknown", IsPlan: true);
         if (action == "status") return SetStatus(inventory, journal, trial);
         if (action == "observe")
         {
@@ -236,41 +237,64 @@ internal sealed partial class UpdaterService
     {
         var (heading, summary, actions) = trial.Phase switch
         {
-            TrialPhase.Verified => ("Plan verified", "Review the entire mod set before arming it.", new[] { "arm", "recheck", "discard" }),
-            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "Any restart can load this mod set.", ["cancel"]),
-            TrialPhase.Armed when SetCandidateLoaded(inventory, trial) => ("Trial is running", "The server loaded every approved ZIP and the world ticked.", ["accept", "rollback"]),
+            TrialPhase.Verified => ("Plan verified", "ZIP and dependency checks passed. Only load mods from authors you trust. Load on next restart swaps the Mods folder and keeps the original for rollback.", new[] { "arm", "recheck", "discard" }),
+            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The new files are in place. Restart the server from your host, then rejoin to test. Any restart can load these changes.", ["cancel"]),
+            TrialPhase.Armed when SetCandidateLoaded(inventory, trial) => ("Trial is running", "The server loaded every approved ZIP and the world started. Try the changes in game before keeping them.", ["accept", "rollback"]),
             TrialPhase.Armed => ("Trial startup unconfirmed", "The server did not confirm every approved ZIP.", ["rollback"]),
-            TrialPhase.Accepted => ("Plan kept", "The prior directory is retained for rollback. Rolling back also moves aside files added to Mods since arming.", ["rollback"]),
+            TrialPhase.Accepted when inventory.Ready && !SetCandidateLoaded(inventory, trial) =>
+                ("Plan kept", "The server couldn’t confirm every kept ZIP is running now. Check Installed and the server log. Rollback still moves the entire Mods folder aside, including later edits.", ["rollback"]),
+            TrialPhase.Accepted => ("Plan kept", "You can roll back until you prepare another trial. Rollback moves the entire Mods folder aside, including later edits.", ["rollback"]),
             TrialPhase.RollbackAwaitingRestart when trial.Boot != boot && inventory.Ready =>
                 ("Original startup unconfirmed", "Check what loaded and confirm recovery before closing it.", ["close-recovery"]),
-            TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "The prior files are in place.", []),
+            TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "The prior files are in place. Restart the server from your host, then rejoin to verify them.", []),
             TrialPhase.Restored => ("Original mod set restored", "The restored inventory was confirmed after startup.", []),
             TrialPhase.Cancelled => ("Plan withdrawn", "The updater will no longer activate this plan.", []),
             TrialPhase.RecoveryClosed => ("Recovery closed", "The original files are in place. Check startup logs.", []),
-            _ => ("Recovery action needed", "An interrupted filesystem operation needs reconciliation.", ["resume"])
+            _ => ("Recovery action needed", "A file move was interrupted. Resume recovery to check the files and finish the move.", ["resume"])
         };
-        var changes = string.Join('\n', trial.Members.Select(item =>
+        if (trial.Phase is TrialPhase.Armed or TrialPhase.Accepted &&
+            !ModSetActivation.HasActivatedRoots(trial.Evidence, inventory.Roots))
+        {
+            heading = "Review the server files";
+            summary = "A recorded Mods directory moved or changed identity. Check the active and retained folders against the recovery instructions before making changes.";
+            actions = [];
+        }
+        var count = trial.Members.Length == 1 ? "1 change" : $"{trial.Members.Length} changes";
+        var restoring = trial.Phase is TrialPhase.RollingBack or TrialPhase.Cancelling or TrialPhase.RollbackAwaitingRestart
+            or TrialPhase.Restored or TrialPhase.RecoveryClosed;
+        var rollbackChanges = string.Join('\n', trial.Members.Select(item =>
+            $"{item.ModId} · {item.CandidateVersion} → {item.OriginalVersion ?? "Not installed"}"));
+        var changes = restoring ? rollbackChanges : string.Join('\n', trial.Members.Select(item =>
             $"{item.ModId} · {item.OriginalVersion ?? "Not installed"} → {item.CandidateVersion} · ModDB {item.ReleaseId}"));
         if (trial.PreserveDisplaced && trial.Phase is (TrialPhase.RollbackAwaitingRestart or TrialPhase.Restored
             or TrialPhase.RecoveryClosed or TrialPhase.Cancelled))
             summary += $" The displaced directory, including later file changes, is preserved at {trial.Evidence.ReplacementRoot}.";
         var recovery = trial.Phase is TrialPhase.Restored or TrialPhase.RecoveryClosed or TrialPhase.Cancelled
             ? "" : SetRecovery(journal, trial);
+        if (trial.Phase == TrialPhase.Accepted && actions.Contains("rollback"))
+            changes += $"\n\nPrevious Mods folder\n{trial.Evidence.ReplacementRoot}"
+                + "\nThis full copy stays on disk after a new trial takes over. Archive it once you no longer need it.";
         var presentation = new UpdatePresentation
         {
-            Heading = heading, Summary = summary, Context = $"{trial.Members.Length} planned change(s)",
-            DetailsLabel = "Reviewed releases", Details = changes
+            Heading = heading, Summary = summary, Context = count,
+            DetailsLabel = restoring ? "Rollback changes" : trial.Phase == TrialPhase.Cancelled ? "Previous trial" : "Selected releases",
+            Details = changes, RollbackChanges = rollbackChanges
         };
         return new($"{heading}\n{summary}\n{changes}" + (recovery.Length == 0 ? "" : $"\n\n{recovery}"), actions, TrialId: trial.Id,
-            Presentation: presentation, TrialSummary: $"{trial.Members.Length} planned change(s) · {heading}",
-            RecoveryInstructions: recovery);
+            Presentation: presentation, TrialSummary: ModSetJournal.IsTerminal(trial) ? "" : $"{heading}  ·  {count}",
+            RecoveryInstructions: recovery, TrialState: trial.Phase.ToString(), IsPlan: true);
     }
 
     private static string SetRecovery(ModSetJournal journal, ModSetTrial trial) =>
-        $"Keep a restorable backup of world, configs and mod data. Stop the server and suspend host restart attempts before recovery."
-        + $"\nRead the recorded phase and fingerprints in {journal.JournalPath}."
-        + $"\nActive Mods directory: {trial.Evidence.ActiveRoot}"
-        + $"\nRetained directory: {trial.Evidence.ReplacementRoot}"
-        + "\nIf the candidate tree was activated, move the active directory to an unused location outside all mod roots, then rename the intact prior directory to the recorded active path. Finally rename the displaced candidate directory to the exact recorded retained path. Keep all three renames on the same filesystem so the updater can identify the original directories. Preserve both copies. If the two directories cannot be identified, inspect the record and hashes before moving anything."
-        + "\nRestore the world backup if the trial changed persistent data, then restart normally.";
+        "Keep a restorable backup of your world, configs and mod data."
+        + "\n\n1. Stop the server and pause automatic restarts."
+        + $"\n\n2. Check the recorded phase and directory fingerprints in\n{journal.JournalPath}"
+        + $"\n\nActive Mods directory\n{trial.Evidence.ActiveRoot}"
+        + $"\nRetained directory\n{trial.Evidence.ReplacementRoot}"
+        + "\n\nIf you cannot identify both folders, stop here and check their hashes. Never overwrite or delete a folder."
+        + "\n\n3. Only if the trial folder is active, rename these folders in order on the same filesystem."
+        + "\n   a. Move the active folder to an unused path outside every mod folder."
+        + "\n   b. Move the intact original from the retained path to the active path."
+        + "\n   c. Move the trial folder from the temporary path to the exact retained path."
+        + "\n\n4. Restore the backup if the trial changed saved data. Then start the server and check its log.";
 }

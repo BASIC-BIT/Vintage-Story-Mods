@@ -31,18 +31,56 @@ public sealed class UpdateDashboardTests
                 Mod("duplicate"), Mod("duplicate", file: "second.zip")]);
 
         Assert.Equal("Unchecked", Row(dashboard.Snapshot(inventory), "available").Status);
-        var rows = await dashboard.CheckAll(inventory, TestContext.Current.CancellationToken);
+        var rows = await dashboard.Refresh(inventory, TestContext.Current.CancellationToken);
 
         Assert.Equal("Current", Row(rows, "current").Status);
         Assert.Equal("Different game version", Row(rows, "incompatible").CheckDetail);
         var available = Row(rows, "available");
         Assert.Equal("Update available", available.Status);
         Assert.Equal("2.0.0", available.AvailableVersion);
+        Assert.Equal("available", available.Name);
+        Assert.Equal("1.0.0", available.Version);
+        Assert.Equal(100, available.AvailableReleaseId);
+        Assert.Equal("Release notes\nA fix", available.ReleasePreview);
+        Assert.Empty(Row(rows, "current").ReleasePreview);
         Assert.True(DateTimeOffset.TryParse(available.CheckedAt, out _));
         Assert.Equal("Check failed", Row(rows, "fails").Status);
         Assert.Equal("Pinned", Row(rows, "pinned").Status);
         Assert.All(rows.Where(row => row.Id == "duplicate"), row => Assert.Equal("Blocked", row.Status));
         Assert.Equal(5, handler.Requests.Count);
+    }
+
+    [Fact]
+    public void DashboardExcerptsAreBoundedAndDoNotSplitUnicodePairs()
+    {
+        Assert.Empty(UpdateDashboard.Preview(null));
+        Assert.Equal("One\nTwo", UpdateDashboard.Preview(" One\n\nTwo "));
+        var first = new string('a', 298);
+        Assert.Equal(first + "…", UpdateDashboard.Preview(first + "🌳more"));
+        Assert.Equal(new string('x', 266) + "…", UpdateDashboard.Preview(new string('x', 266) + " " + new string('a', 54)));
+    }
+
+    [Fact]
+    public async Task RetryRefreshesOnlyTheFailedRowAndPreservesTheOtherRows()
+    {
+        var offline = true;
+        using var handler = new Handler((request, _) => Task.FromResult(offline
+            ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+            : Catalog("probe", "1.0.0", "1.22.7")));
+        using var modDb = new ModDb(handler);
+        var dashboard = new UpdateDashboard(modDb, new TestClock());
+        var inventory = InventoryFor([], [Mod("probe"), Mod("other")]);
+        var cancel = TestContext.Current.CancellationToken;
+        var failed = await dashboard.Refresh(inventory, cancel, "probe");
+        Assert.Equal("Check failed", Row(failed, "probe").Status);
+        Assert.Equal("Unchecked", Row(failed, "other").Status);
+        offline = false;
+        var retried = await dashboard.Refresh(inventory, cancel, "probe");
+        Assert.Equal("Current", Row(retried, "probe").Status);
+        Assert.Equal("Current", Row(dashboard.Snapshot(inventory), "probe").Status);
+        Assert.Equal("Unchecked", Row(retried, "other").Status);
+        Assert.DoesNotContain(retried, item => item.ReusedCheck);
+        Assert.Equal(2, handler.Requests.Count);
     }
 
     [Fact]
@@ -58,16 +96,21 @@ public sealed class UpdateDashboardTests
         var inventory = InventoryFor([], [Mod("probe")]);
         var cancel = TestContext.Current.CancellationToken;
 
-        var first = Assert.Single(await dashboard.CheckAll(inventory, cancel));
+        var first = Assert.Single(await dashboard.Refresh(inventory, cancel));
         offline = true;
-        Assert.Equal(first.CheckedAt, Assert.Single(await dashboard.CheckAll(inventory, cancel)).CheckedAt);
+        Assert.False(first.ReusedCheck);
+        var reused = Assert.Single(await dashboard.Refresh(inventory, cancel));
+        Assert.True(reused.ReusedCheck);
+        Assert.Equal(first.CheckedAt, reused.CheckedAt);
+        Assert.False(Assert.Single(dashboard.Snapshot(inventory)).ReusedCheck);
         Assert.Single(handler.Requests);
         clock.UtcNow += TimeSpan.FromSeconds(31);
-        var stale = Assert.Single(await dashboard.CheckAll(inventory, cancel));
+        var stale = Assert.Single(await dashboard.Refresh(inventory, cancel));
 
         Assert.Equal("Current", stale.Status);
         Assert.Equal(first.CheckedAt, stale.CheckedAt);
         Assert.True(stale.Stale);
+        Assert.False(stale.ReusedCheck);
         Assert.True(Assert.Single(dashboard.Snapshot(inventory)).Stale);
         Assert.Equal("Unchecked", Assert.Single(dashboard.Snapshot(inventory with { Game = "1.22.8" })).Status);
         Assert.Equal("Unchecked", Assert.Single(dashboard.Snapshot(inventory with { Mods = [Mod("probe", "2.0.0")] })).Status);
@@ -101,9 +144,9 @@ public sealed class UpdateDashboardTests
         var dashboard = new UpdateDashboard(modDb);
         var inventory = InventoryFor([], Enumerable.Range(1, 8).Select(i => Mod($"mod{i}")).ToArray());
 
-        var first = dashboard.CheckAll(inventory, cancel);
+        var first = dashboard.Refresh(inventory, cancel);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(10), cancel);
-        var second = dashboard.CheckAll(inventory, cancel);
+        var second = dashboard.Refresh(inventory, cancel);
         release.SetResult();
 
         foreach (var rows in await Task.WhenAll(first, second))
@@ -123,7 +166,7 @@ public sealed class UpdateDashboardTests
     {
         mod = new
         {
-            releases = new[] { new { modidstr = id, modversion = version, releaseid = 100, fileid = 200, filename = id + ".zip", tags = new[] { game } } }
+            releases = new[] { new { modidstr = id, modversion = version, releaseid = 100, fileid = 200, filename = id + ".zip", tags = new[] { game }, changelog = "<p>Release notes</p><p>A fix</p>" } }
         }
     }));
 

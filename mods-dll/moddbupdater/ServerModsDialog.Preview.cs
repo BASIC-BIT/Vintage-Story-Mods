@@ -17,26 +17,26 @@ internal sealed partial class ServerModsDialog
     private CancellationTokenSource? previewRequest;
     private bool previewUnavailable;
 
-    private double AddCatalogPreview(GuiComposer composer, CatalogEntry item, double top, double width, double height)
+    private double AddCatalogPreview(GuiComposer composer, CatalogEntry item, double x, double top, double width, double height)
     {
         var uri = ApprovedImage(item.Thumbnail) ?? item.Images.Select(ApprovedImage).FirstOrDefault(candidate => candidate is not null);
-        if (uri is null) return top;
+        if (uri is null || height - top < 145) return top;
 
         if (catalogTexture is { TextureId: > 0 } texture)
         {
-            var previewHeight = Math.Clamp((height - top) * .3, 50, 105);
+            var previewHeight = Math.Clamp((height - top) * .33, 42, 117);
             var scale = Math.Min((width - 20) / texture.Width, previewHeight / texture.Height);
-            var bounds = ElementBounds.Fixed(0, top, texture.Width * scale, texture.Height * scale);
+            var bounds = ElementBounds.Fixed(x, top, texture.Width * scale, texture.Height * scale);
             composer.AddCustomRender(bounds, (_, area) =>
                 capi.Render.Render2DTexture(texture.TextureId, area));
             return top + bounds.fixedHeight + 11;
         }
 
         if (previewRequest is not null)
-            AddText(composer, "Loading ModDB image…", CairoFont.WhiteDetailText(), 0, top + 7, width, 26);
+            AddText(composer, "Loading ModDB image…", CairoFont.WhiteDetailText(), x, top + 7, width, 26);
         else
             Button(composer, previewUnavailable ? "Retry image preview" : "Load ModDB image", () => LoadCatalogPreview(uri),
-                0, top, 168, "catalog-image");
+                x, top, 174, "catalog-image");
         return top + 38;
     }
 
@@ -112,6 +112,12 @@ internal sealed partial class ServerModsDialog
             texture.Dispose();
             throw;
         }
+    }
+
+    public override void Dispose()
+    {
+        ClearCatalogPreview();
+        base.Dispose();
     }
 
     private void ClearCatalogPreview()

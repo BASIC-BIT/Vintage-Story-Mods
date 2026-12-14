@@ -42,7 +42,7 @@ internal sealed partial class UpdaterService
             CatalogTotal: page.Total, CatalogHasMore: page.HasMore, CatalogTruncated: page.Truncated);
     }
 
-    private string TrialBanner(Inventory inventory, string directory)
+    private (string Summary, string State) TrialBanner(Inventory inventory, string directory)
     {
         try
         {
@@ -50,15 +50,15 @@ internal sealed partial class UpdaterService
             var set = sets.Read();
             var journal = new TrialJournal(directory, inventory.InRoots);
             var single = journal.Read();
-            if (UseSet(directory, set, single))
-                return SetStatus(inventory, sets, set!).TrialSummary;
-            return single is null || single.Phase is TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed
-                ? "" : Status(inventory, journal, single).TrialSummary;
+            var status = UseSet(directory, set, single)
+                ? SetStatus(inventory, sets, set!)
+                : single is null ? null : Status(inventory, journal, single);
+            return (status?.TrialSummary ?? "", status?.TrialState ?? "");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
             or System.Text.Json.JsonException)
         {
-            return "Trial status unavailable. Open Update trial for details.";
+            return ("Trial status unavailable. Open Trial for details.", "Unknown");
         }
     }
 
