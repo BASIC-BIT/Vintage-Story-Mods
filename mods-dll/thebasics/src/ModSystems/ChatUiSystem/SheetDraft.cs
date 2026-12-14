@@ -75,6 +75,23 @@ internal sealed class SheetDraft
     public bool Pending { get; private set; }
     public bool HasEarlierDrafts => _earlier.Length != 0;
 
+    // The server may have committed a save just before its reply was lost.
+    // Only an authoritative sheet with all the same editable answers can settle it.
+    public void RemoveAlreadySaved(CharacterSheetViewMessage view)
+    {
+        if (_entry == null) return;
+        var fields = view.Fields.Where(field => field.CanEdit).ToArray();
+        var ids = fields.Select(field => field.FieldId).ToArray();
+        var answers = fields.Select(field => field.Value ?? string.Empty).ToArray();
+        var remaining = _earlier.Prepend(_entry)
+            .Where(item => !item.Ids.SequenceEqual(ids) || !item.Values.SequenceEqual(answers)).ToArray();
+        if (remaining.Length == _earlier.Length + 1) return;
+
+        _entry = remaining.FirstOrDefault();
+        _earlier = remaining.Skip(1).ToArray();
+        Persist();
+    }
+
     // Editing the saved sheet must not overwrite an earlier, conflicted draft.
     // Leave the file untouched until there are new edits to record.
     public void KeepForLater()

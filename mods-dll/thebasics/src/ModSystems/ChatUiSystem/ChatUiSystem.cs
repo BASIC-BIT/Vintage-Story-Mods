@@ -227,10 +227,10 @@ public class ChatUiSystem : ModSystem
         // keep it dismissed until the character window is closed and opened again.
         _characterDialogSheetAutoOpenHandled = true;
         _characterSheetOpenedFromCharacterDialog = true;
-        var showedCachedSheet = _lastOwnCharacterSheetView != null;
+        var showedCachedSheet = _lastOwnCharacterSheetView != null && _characterSheetDialog == null;
         if (showedCachedSheet)
         {
-            OpenCharacterSheetDialog(_lastOwnCharacterSheetView);
+            OpenCharacterSheetDialog(_lastOwnCharacterSheetView, cached: true);
         }
 
         _pendingCharacterSheetOpenFromCharacterDialog = true;
@@ -522,11 +522,12 @@ public class ChatUiSystem : ModSystem
         _api.TriggerIngameError(_api.World, "charsheet", message.Message);
     }
 
-    private static void OpenCharacterSheetDialog(CharacterSheetViewMessage message)
+    private static void OpenCharacterSheetDialog(CharacterSheetViewMessage message, bool cached = false)
     {
         if (_characterSheetDialog == null)
         {
-            _characterSheetDialog = new CharacterSheetDialog(_api, message, SendCharacterSheetSaveRequest, BuildHeadshotCallbacks(), OnCharacterSheetDialogClosed, OpenCharacterSheetSettings);
+            _characterSheetDialog = new CharacterSheetDialog(_api, message, SendCharacterSheetSaveRequest, null,
+                BuildHeadshotCallbacks(), OnCharacterSheetDialogClosed, OpenCharacterSheetSettings, cached);
         }
         else
         {

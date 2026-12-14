@@ -141,7 +141,7 @@ public class CharacterSheetDialog : GuiDialog
 
     internal CharacterSheetDialog(ICoreClientAPI capi, CharacterSheetViewMessage view, Action<CharacterSheetSaveRequest> onSave,
         System.Func<CharacterSheetViewMessage, SheetDraft> draftFactory, HeadshotDialogCallbacks headshotCallbacks = null,
-        Action onClosed = null, Action onSettings = null) : base(capi)
+        Action onClosed = null, Action onSettings = null, bool cached = false) : base(capi)
     {
         _draftFactory = draftFactory ?? CreateDraft;
         _view = view;
@@ -150,7 +150,7 @@ public class CharacterSheetDialog : GuiDialog
         _headshotCallbacks = headshotCallbacks;
         _onClosed = onClosed;
         _onSettings = onSettings;
-        LoadDraft();
+        LoadDraft(cached);
         ComposeDialog();
     }
 
@@ -304,7 +304,7 @@ public class CharacterSheetDialog : GuiDialog
         return false;
     }
 
-    private void LoadDraft()
+    private void LoadDraft(bool cached = false)
     {
         // Finish the previous character's draft before changing the storage scope.
         FlushDraft();
@@ -317,6 +317,8 @@ public class CharacterSheetDialog : GuiDialog
         if (_onSave == null || !_view.CanEdit || !_view.Success || string.IsNullOrEmpty(_view.Revision)
             || string.IsNullOrEmpty(_view.WorldKey) || string.IsNullOrEmpty(_view.TargetPlayerUid)) return;
         WithStorage(() => _localDraft = _draftFactory(_view));
+        // A cached preview may predate a server edit. Wait for the fresh reply before removing anything.
+        if (!cached && _localDraft?.Values != null) WithStorage(() => _localDraft.RemoveAlreadySaved(_view));
         _recovering = _localDraft?.Values != null;
     }
 
@@ -406,7 +408,8 @@ public class CharacterSheetDialog : GuiDialog
         // This may be the only copy, even when Restore is still available.
         if (_unsavedCloseConfirm?.IsOpened() == true) return true;
         var draft = _localDraft;
-        _unsavedCloseConfirm = new GuiDialogConfirm(capi, Lang.Get("thebasics:charsheet-draft-discard-confirm"), ok =>
+        var prompt = draft.HasEarlierDrafts ? "thebasics:charsheet-draft-discard-earlier" : "thebasics:charsheet-draft-discard-confirm";
+        _unsavedCloseConfirm = new GuiDialogConfirm(capi, Lang.Get(prompt), ok =>
         {
             _unsavedCloseConfirm = null;
             if (!ok || !_recovering || !ReferenceEquals(draft, _localDraft)) return;
@@ -1087,7 +1090,8 @@ public class CharacterSheetDialog : GuiDialog
             return;
         }
 
-        var prompt = _keepDraftOnClose ? "thebasics:charsheet-draft-write-failed" : "thebasics:charsheet-close-unsaved-confirm";
+        var prompt = _keepDraftOnClose ? "thebasics:charsheet-draft-write-failed" :
+            _localDraft?.HasEarlierDrafts == true ? "thebasics:charsheet-close-unsaved-earlier" : "thebasics:charsheet-close-unsaved-confirm";
         _unsavedCloseConfirm = new GuiDialogConfirm(capi, Lang.Get(prompt), ok =>
         {
             _unsavedCloseConfirm = null;

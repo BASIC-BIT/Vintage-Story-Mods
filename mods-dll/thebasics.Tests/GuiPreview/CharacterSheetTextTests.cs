@@ -365,6 +365,70 @@ public class CharacterSheetTextTests
     }
 
     [VisualTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_lost_save_reply_does_not_prompt_for_identical_server_answers(bool admin)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, 1);
+        var root = Directory.CreateTempSubdirectory();
+        SheetDraft Open(CharacterSheetViewMessage message) => new(root.FullName, "host", "alice", message);
+        try
+        {
+            var view = EditableSheet();
+            view.IsAdminView = admin;
+            CharacterSheetSaveRequest? request = null;
+            using (var editor = new CharacterSheetDialog(host.Api, view, value => request = value, draftFactory: Open))
+            {
+                Area(editor).OnFocusGained();
+                Area(editor).OnKeyPress(host.Api, new KeyEvent { KeyChar = 'A' });
+                Invoke(editor, "OnSave");
+                // Leave before the server can acknowledge the save.
+            }
+            Assert.Equal("A", Assert.Single(Open(view).Values));
+            view.Revision = "v2";
+            view.Fields[0].Value = Assert.Single(request!.Fields).Value;
+            using var reopened = new CharacterSheetDialog(host.Api, view, _ => Assert.Fail("No repeat save"), draftFactory: Open);
+            Assert.Null(Open(view).Values);
+            Assert.Equal("A", Area(reopened).GetText());
+            Assert.Equal("", host.Api.Input.ClipboardText);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [VisualTheory]
+    [InlineData(1.0)]
+    public void A_cached_preview_cannot_resolve_a_draft_before_the_server_replies(double scale)
+    {
+        using var host = new PreviewHost(Environment.GetEnvironmentVariable("VINTAGE_STORY")!, Environment.GetEnvironmentVariable("THEBASICS_GUI_ASSETS")!, 1600, 1000, scale);
+        var root = Directory.CreateTempSubdirectory();
+        SheetDraft Open(CharacterSheetViewMessage message) => new(root.FullName, "host", "alice", message);
+        try
+        {
+            var view = EditableSheet();
+            var draft = Open(view);
+            draft.Stage(["mine"]);
+            draft.Flush();
+            view.Revision = "cached";
+            view.Fields[0].Value = "mine";
+            using var editor = new CharacterSheetDialog(host.Api, view, _ => Assert.Fail("No automatic save"), draftFactory: Open, cached: true);
+            Assert.Equal("mine", Assert.Single(Open(view).Values));
+
+            var fresh = EditableSheet();
+            fresh.Revision = "v2";
+            fresh.Fields[0].Value = "different";
+            editor.SetView(fresh);
+            Assert.Equal("mine", Assert.Single(Open(fresh).Values));
+            var accepted = EditableSheet();
+            accepted.Revision = "v3";
+            accepted.Fields[0].Value = "mine";
+            editor.SetView(accepted);
+            Assert.Null(Open(accepted).Values);
+            Assert.Equal("mine", Area(editor).GetText());
+        }
+        finally { root.Delete(true); }
+    }
+
+    [VisualTheory]
     [InlineData(1.0)]
     public void Closing_settings_unregisters_dialog_and_releases_textures(double scale)
     {

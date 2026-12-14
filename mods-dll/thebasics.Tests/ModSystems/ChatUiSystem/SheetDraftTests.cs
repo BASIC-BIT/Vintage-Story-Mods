@@ -122,6 +122,44 @@ public class SheetDraftTests : IDisposable
     }
 
     [Fact]
+    public void MatchingServerAnswersOnlyClearTheResolvedVersion()
+    {
+        Persist("earlier");
+        _view.Revision = "v2";
+        var draft = Open();
+        draft.KeepForLater();
+        draft.Stage(["accepted"]);
+        draft.Flush();
+
+        _view.Revision = "v3";
+        _view.Fields[0].Value = "accepted";
+        _view.Fields[1].Value = "read-only change";
+        var reopened = Open();
+        reopened.RemoveAlreadySaved(_view);
+        Assert.Equal("earlier", Assert.Single(reopened.Values));
+        Assert.False(reopened.HasEarlierDrafts);
+        Assert.Equal("earlier", Assert.Single(Open().Values));
+    }
+
+    [Theory]
+    [InlineData("bio", "different", false)]
+    [InlineData("bio", "answer ", false)]
+    [InlineData("other", "answer", false)]
+    [InlineData("bio", "answer", true)]
+    public void ReconciliationRequiresEveryEditableIdAndAnswerToMatch(string id, string value, bool extraField)
+    {
+        Persist("answer");
+        _view.Revision = "v2";
+        _view.Fields[0].FieldId = id;
+        _view.Fields[0].Value = value;
+        _view.Fields[1].CanEdit = extraField;
+        var reopened = Open();
+        reopened.RemoveAlreadySaved(_view);
+        Assert.Equal("answer", Assert.Single(reopened.Values));
+        Assert.Equal("answer", Assert.Single(Open().Values));
+    }
+
+    [Fact]
     public void DiscardAndRevertOnlyRemoveTheNewestEdit()
     {
         Persist("first");
