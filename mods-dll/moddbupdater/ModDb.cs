@@ -219,10 +219,10 @@ internal sealed partial class ModDb : IDisposable
     private static bool ValidHost(Uri uri, string host) =>
         uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.UserInfo.Length == 0 && uri.IdnHost == host;
 
-    private static string PlainText(string? html, int limit = 1_800)
+    private static string PlainText(string? html, int limit = 1_800, int markupLimit = 12_000)
     {
         if (string.IsNullOrEmpty(html)) return "";
-        var markup = html[..Math.Min(html.Length, 12000)];
+        var markup = html[..Math.Min(html.Length, markupLimit)];
         var lines = Regex.Replace(markup, @"<(?:br\b[^>]*|/(?:p|h[1-6]|li|div|blockquote|pre)\s*)>", "\n",
             RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
         var text = WebUtility.HtmlDecode(Regex.Replace(lines, "<[^>]*>", "", RegexOptions.NonBacktracking));

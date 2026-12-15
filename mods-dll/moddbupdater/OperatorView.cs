@@ -4,15 +4,16 @@ namespace ModDbUpdater;
 internal static class OperatorView
 {
     internal const int PlanLimit = 64;
-    internal static bool HasUpdate(InstalledModEntry row) => row.Status == "Update available" && !row.Stale && !row.DetailsPending;
+    internal static bool HasUpdate(InstalledModEntry row) =>
+        row.Status == "Update available" && !row.Stale && !row.DetailsPending
+        && row.AvailableReleaseId > 0 && !string.IsNullOrWhiteSpace(row.AvailableVersion);
     internal static bool NeedsAttention(InstalledModEntry row) =>
         row.Stale || row.Status is "Blocked" or "Duplicate" or "Check failed";
     internal static bool Unchecked(InstalledModEntry row) => row.Status is "" or "Unchecked";
 
     // Only the server's checked release is eligible. Never replace an explicit selection.
     internal static ChangeTarget[] SuggestedUpdates(InstalledModEntry[] rows, IReadOnlyDictionary<string, ChangeTarget> chosen) =>
-        rows.Where(item => HasUpdate(item) && item.AvailableReleaseId > 0 && item.AvailableVersion.Length > 0
-                && !chosen.ContainsKey(item.Id))
+        rows.Where(item => HasUpdate(item) && !chosen.ContainsKey(item.Id))
             .DistinctBy(item => item.Id)
             .Select(item => new ChangeTarget
             {
@@ -58,12 +59,10 @@ internal static class OperatorView
             ? "Unpinned mods have no confirmed updates." : "Your checked mods are up to date.";
     }
 
-    internal static string UpdateFilter(InstalledModEntry[] items)
+    internal static string UpdatesTab(InstalledModEntry[] items, bool withCount)
     {
         var count = items.Count(HasUpdate);
-        if (count == 0 && items.Any(row => row.DetailsPending)) return "Updates";
-        return count == 0 && items.Any(row => Unchecked(row) || NeedsAttention(row))
-            ? "Updates only" : $"Updates ({count})";
+        return withCount && count > 0 ? $"Updates ({count})" : "Updates";
     }
 
     internal static bool RestartRequired(string phase, string[] actions) =>
@@ -84,6 +83,7 @@ internal static class OperatorView
         var version = item.Version.Length == 0 ? "Installed" : item.Version;
         if (item.DetailsPending) return version;
         if (item.Stale || item.Status == "Check failed") return version + "  ·  ModDB error";
+        if (HasUpdate(item)) return version + "  ·  Update " + item.AvailableVersion;
         if (item.Status == "Pinned") return version + "  ·  Pinned";
         return version;
     }
@@ -99,7 +99,7 @@ internal static class OperatorView
     }
 
     internal static string ReviewLabel(InstalledModEntry item) =>
-        HasUpdate(item) && item.AvailableReleaseId > 0 ? $"Review {item.AvailableVersion}"
+        HasUpdate(item) ? $"Review {item.AvailableVersion}"
         : item.Stale || item.Status == "Check failed" ? "Retry check" : "Check this mod";
 
     internal static string SelectedVersion(ChangeTarget target) =>

@@ -6,13 +6,13 @@ Manage mods on a dedicated Vintage Story server from the pause menu. This previe
 
 Install the preview ZIP on the server and on each operator’s client. Ordinary players can join without the preview. The server checks the existing `controlserver` privilege for access and again before changing files.
 
-Press Esc and choose **Server Mods** in the separate **ModDB Updater** panel beside or above the game menu. **Ctrl+Shift+U** also opens it, including when the window is too small for the panel. You can rebind the shortcut in Controls. Open **?** at the top right for the update walkthrough, including restart and recovery steps. **Back** returns to the same view. If you have a pending update when you rejoin, **Server Mods** opens on **Update status**. Smaller windows shorten the tab to **Status**.
+Press Esc and choose **Server Mods** in the separate **ModDB Updater** panel beside or above the game menu. **Ctrl+Shift+U** also opens it, including when the window is too small for the panel. You can rebind the shortcut in Controls. Open **?** at the top right for the update walkthrough, including restart and recovery steps. **Back** returns to the same view. If you have a pending update when you rejoin, **Server Mods** opens on **Status**. On a narrow screen, look for the clock icon.
 
 ## Update a mod
 
-1. **Installed** shows what the server is running. Select a mod to read the release date and changelog for that version. Choose **Updates** to see newer compatible releases, then **Review** for a specific update. **All versions** lets you compare other releases.
+1. **Installed** shows what the server is running. Select a mod to read the release date and changelog for that version. An up arrow and version mark a compatible update. Choose **Review** here or open **Updates** to compare all eligible mods. **All versions** lets you compare other releases.
 2. Read the notes and choose **Download and verify**. The server checks the ZIP and dependencies outside the active Mods folder. **Keep playing** closes the window while the download continues. Reopen **Server Mods** to see the result.
-3. In **Update status**, use **Copy steps** to save the recovery paths somewhere you can reach if startup fails. Keep a backup of your world, configs and mod data. Only load mods from authors you trust.
+3. In **Status**, use **Copy steps** to save the recovery paths somewhere you can reach if startup fails. Keep a backup of your world, configs and mod data. Only load mods from authors you trust.
 4. Choose **Load on next restart** and confirm. For a single update downloaded from a release page, this puts the new ZIP alongside the original immediately. Any restart can now load the new version. Restart through your host when you’re ready.
 5. Rejoin and open **Server Mods**. A duplicate ID warning is expected while both versions are in Mods. Check which version loaded and whether it works. **Keep changes** archives the old ZIP. You can still roll back until another download is verified.
 
@@ -28,7 +28,9 @@ Press Esc and choose **Server Mods** in the separate **ModDB Updater** panel bes
 ## Find mods and versions
 
 - **Installed** lists server mods immediately. Type a name or mod ID to narrow the list. In the background, the server looks up eligible mod IDs on ModDB in groups of up to four, prioritizing your selection and visible rows. Successful results are reused for five minutes. The date is the author's release date. Private or ambiguous releases may have no date or notes.
-- If a lookup fails, **Retry ModDB** reloads that mod. You can still read saved notes. **Updates** excludes stale or unverified results. Press it again to return to the full list.
+- If a lookup fails, **Retry ModDB** reloads that mod. You can still read saved notes. **Updates** excludes stale or unverified results. **Installed** and **Updates** keep separate search terms and scroll positions.
+- Choose **Comments** in **Installed**, **Updates** or **Browse ModDB** to read the public discussion. **Back** or Esc returns to the same mod. The reader shows text, dates and nested replies. It marks hidden parents and keeps the text readable if reply links are unavailable. Use the page controls for older discussions.
+- Opening **Comments** contacts ModDB directly from your client to read the public API and mod page. It sends no login data. The reader never posts comments, opens links from their text or loads embedded media.
 - To exclude a mod from automatic ModDB lookups and changes, add its ID to `PinnedMods` in `ModConfig/moddbupdater.json`, for example `{"PinnedMods":["examplemod"]}`.
 - **Browse ModDB** searches titles, IDs, author names, tags, summaries and descriptions. The default sort puts exact IDs and titles first. Search results show the mod logo when available. If the catalog omits the image, the server checks the listings on that page for a card image or screenshot. Select **Images** to page through a gallery. Browsing loads artwork directly on the operator's client. The server fetches the catalog and release metadata.
 - **Filters** lets you choose the mod side, category or file type, contributor, game versions, tags and sort direction. The default game filter uses the server's exact patch. You can widen it to the patch family, all versions or up to eight specific patches. A listing can match any selected tag. A broader search never relaxes the download checks. Client-only mods, external tools and listings without a server mod ID remain readable.
@@ -46,9 +48,9 @@ The updater cannot detect undeclared incompatibilities, broken code, or changes 
 
 ## Change several mods together
 
-1. Open **Installed** and choose **Updates**. Once all lookups have finished, choose **Update all** to review all confirmed updates together. **Update shown** limits new selections to matching search results. The updater keeps versions you picked yourself and skips stale, pinned and blocked suggestions. You can also use **Select version** on each release. Pick one version per mod, up to 64 mods. You can mix updates, new installs and downgrades. Selection leaves the server files alone.
+1. Open **Updates**. Once all lookups have finished, choose **Update all** to review all confirmed updates together. **Update shown** limits new selections to matching search results. The updater keeps versions you picked yourself and skips stale, pinned and blocked suggestions. You can also use **Select version** on each release. Pick one version per mod, up to 64 mods. You can mix updates, new installs and downgrades. Selection leaves the server files alone.
 2. Choose **Review changes** or open **Changes**. **View version** opens the release again. To switch versions, open **All versions** and choose another. **Deselect** removes a choice from the list, and **Undo** brings it back until your next edit. You can close the window and return to this list until you leave the server.
-3. Choose **Download and verify**. The server checks the ZIPs together. If verification fails, you can adjust your selections and verify again. After verification, **Update status** shows the downloads. A restart still uses the existing files.
+3. Choose **Download and verify**. The server checks the ZIPs together. If verification fails, you can adjust your selections and verify again. After verification, **Status** shows the downloads. A restart still uses the existing files.
 4. Choose **Load on next restart** and confirm when you’re ready to swap the entire Mods folder. The updater keeps the original folder for rollback. If someone edits Mods before this step, discard the download and verify the changes again.
 
 Verifying from **Changes** or downgrading even one mod uses a copy of the entire Mods folder. Check available space first. **Discard** removes the unused copy if its files still match. **Undo changes** before restart or **Roll back** afterward moves the entire replacement folder aside, including any later additions or edits. Look in that folder for changes you want to recover.
@@ -75,7 +77,7 @@ For an older version use `/servermods download -<modid>@<release>`. The minus si
 
 ## Recover without a running server
 
-Stop the server and pause automatic restarts. Follow the steps you copied from **Update status**. Never overwrite a file or a folder during recovery.
+Stop the server and pause automatic restarts. Follow the steps you copied from **Status**. Never overwrite a file or a folder during recovery.
 
 - **Folder swap**. Use the active and retained paths from the copied instructions. With the server stopped, follow the three moves in order to restore the previous Mods folder. If you can’t identify both folders, stop and compare them to the record in `ModConfig/moddbupdater/pending-set.json`.
 - **Single ZIP**. Read `CandidatePath` and `OriginalPath` in `ModConfig/moddbupdater/pending.json`. Move the new ZIP out of all mod search folders. If the previous ZIP was archived, move `<change ID without hyphens>/original.zip` from the updater’s folder back to `OriginalPath`. A new install has no previous ZIP.
@@ -84,7 +86,7 @@ Restore your world backup separately if the mods changed saved data. Start the s
 
 ### Manage retained files
 
-After a folder swap, **Keep changes** retains a full copy of the previous Mods folder. **Update status** shows its path. A later update replaces the in-game rollback option. The older folder stays on disk, so three swaps can leave three full folders.
+After a folder swap, **Keep changes** retains a full copy of the previous Mods folder. **Status** shows its path. A later update replaces the in-game rollback option. The older folder stays on disk, so three swaps can leave three full folders.
 
 Look under `ModConfig/moddbupdater/set-<change ID without hyphens>/replacement` for each retained folder. When a new record replaces an older one, the older record moves to `history.json` in its own folder. Compare the IDs in `pending-set.json` and `pending.json` first. Keep the folders for pending changes and any rollback or recovery you still need. With the server stopped, archive unneeded older copies off the server after checking them for later edits. Single ZIP updates can also leave archives in their own folders.
 

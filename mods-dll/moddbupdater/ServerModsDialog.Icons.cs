@@ -5,7 +5,7 @@ namespace ModDbUpdater;
 
 internal sealed partial class ServerModsDialog
 {
-    private enum Icon { None, Help, Package, Search, Changes, Clock, Download, Restart, Check, Caution, Up, Down, Plus, Undo }
+    private enum Icon { None, Help, Package, Search, Changes, Clock, Download, Restart, Check, Caution, Up, Down, Plus, Undo, Comments }
 
     private static Icon ChangeIcon(string? kind) => kind switch
     {
@@ -38,6 +38,17 @@ internal sealed partial class ServerModsDialog
                 ctx.CurveTo(9, 5, 15.3, 5, 15.3, 9);
                 ctx.CurveTo(15.3, 11.5, 12, 11, 12, 14);
                 Line(12, 17, 12, 17.2);
+                break;
+            case Icon.Comments:
+                Line(3, 4, 21, 4);
+                ctx.LineTo(21, 17);
+                ctx.LineTo(11, 17);
+                ctx.LineTo(5, 21);
+                ctx.LineTo(5, 17);
+                ctx.LineTo(3, 17);
+                ctx.ClosePath();
+                Line(7, 9, 17, 9);
+                Line(7, 12.5, 14, 12.5);
                 break;
             case Icon.Package:
                 Line(3, 7, 12, 2);

@@ -24,10 +24,10 @@ internal sealed partial class ServerModsDialog
         top += 38;
         var steps = new (string Title, string Text)[]
         {
-            ("Choose a version", "Installed shows the versions on this server. Open Updates to review one or all available updates. Browse ModDB finds new mods."),
+            ("Choose a version", "Review a release from Installed. Updates lists every available update. Browse ModDB finds new mods."),
             ("Download and verify", "Download from a release or review your selection in Changes. The server checks ZIPs and dependencies outside Mods. Only load mods you trust."),
             ("Load on next restart", "Save the recovery steps and back up the world. Confirm to put the files in place now. Restart the server through your host."),
-            ("Keep changes or roll back", "Rejoin and check the mods. Open Update status to keep changes or roll back and restart. If startup fails, stop the server and follow your saved recovery steps.")
+            ("Keep changes or roll back", "Rejoin and check the mods. Open Status to keep changes or roll back and restart. If startup fails, stop the server and follow your saved recovery steps.")
         };
         if (roomy)
         {
@@ -42,10 +42,10 @@ internal sealed partial class ServerModsDialog
         }
         else AddText(composer, string.Join("\n\n", steps.Select((step, i) => $"{i + 1}. {step.Title}\n{step.Text}")), Body(),
             x, top, contentWidth, bottom - top - 46);
-        var start = section != Section.Installed || view != View.List || compactDetail ? null
+        var start = ShowingComments || section != Section.Installed || view != View.List || compactDetail ? null
             : HasTrial ? "View status" : draft.Count > 0 ? "Review changes"
             : installed.Length == 0 ? "Browse ModDB" : null;
-        var back = view == View.Release ? "Back to release" : view == View.Versions ? "Back to versions"
+        var back = ShowingComments ? "Back to comments" : view == View.Release ? "Back to release" : view == View.Versions ? "Back to versions"
             : section == Section.Browse ? "Back to browser" : section == Section.Trial ? "Back to status"
             : section == Section.Plan ? "Back to changes" : "Back to mods";
         Button(composer, back, ToggleGuide, x, bottom - 31, 153, "guide-back",

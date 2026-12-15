@@ -3,7 +3,8 @@ using Vintagestory.API.Common;
 
 namespace ModDbUpdater;
 
-internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.Func<UpdateRequest, bool> send) : GuiDialog(clientApi)
+internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.Func<UpdateRequest, bool> send,
+    System.Func<string, CancellationToken, Task<Discussion>>? readDiscussion = null) : GuiDialog(clientApi)
 {
     private enum Section { Installed, Browse, Plan, Trial }
     private enum View { List, Detail, Versions, Release }
@@ -47,6 +48,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
     internal void Clear()
     {
         report = null;
+        CloseComments();
         ClearInventory();
         ClearVersions();
         ClearCatalog();
@@ -187,6 +189,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
 
     public override void OnGuiClosed()
     {
+        CloseComments();
         lookup.Reset();
         decision = null;
         filterRevision++;
@@ -255,6 +258,8 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             var top = 69d;
             if (guide)
                 AddGuide(composer, top, width, bottom);
+            else if (ShowingComments)
+                AddComments(composer, top, width, bottom);
             else if (report is { } problem)
                 AddReport(composer, problem, top, width, bottom);
             else
@@ -300,39 +305,50 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
 
     private void AddNavigation(GuiComposer composer, double width)
     {
-        var narrow = width < 550;
-        var mini = width < 405;
-        var tiny = width < 355;
-        var gap = narrow ? 3 : 6;
+        var gap = width < 600 ? 3 : 6;
         const int guideWidth = 31;
-        var tabs = Math.Min(588, width - guideWidth - 4 * gap);
-        // Reserve room for the two-digit selection count and pending indicator so tabs never jump.
-        var installedWidth = mini ? 53 : 79;
-        var browseWidth = narrow ? 67 : 123;
-        var changesWidth = tiny ? 79 : 109;
-        var statusWidth = width < 610 ? tiny ? 59 : 70 : 126;
-        var extra = (tabs - installedWidth - browseWidth - changesWidth - statusWidth) / 4;
+        var tiny = width < 385;
+        var shortLabels = width < 500;
+        var showCounts = width >= 425;
+        var tabs = Math.Min(685, width - guideWidth - 5 * gap);
+        var installedWidth = shortLabels ? 53 : 82;
+        var updatesWidth = showCounts ? shortLabels ? 108 : 120 : 76;
+        var browseWidth = width < 355 ? 31 : width < 600 ? 67 : 123;
+        var changesWidth = shortLabels ? 79 : 109;
+        var statusWidth = tiny ? 31 : shortLabels ? 59 : 76;
+        var extra = (tabs - installedWidth - updatesWidth - browseWidth - changesWidth - statusWidth) / 5;
         var x = 0d;
-        void Tab(Section target, string title, double size, Icon icon)
+
+        void Tab(Section target, string title, int size, Icon icon, bool updates = false)
         {
-            Button(composer, title, () => SwitchSection(target), x, 26, size + extra,
-                "section-" + target, section == target && !guide ? Style.SelectedTab : Style.Tab,
-                icon: width >= 665 ? icon : Icon.None);
+            var active = section == target && (target != Section.Installed || updates == updatesOnly) && !guide;
+            var key = updates ? "updates-filter" : "section-" + target;
+            var iconOnly = size == 31;
+            var tab = Button(composer, iconOnly ? "" : title, () => SwitchSection(target, updates), x, 26,
+                size + extra, key, active ? Style.SelectedTab : Style.Tab,
+                icon: width >= 665 || iconOnly ? icon : Icon.None);
+            if (iconOnly) Hint(tab, title, key + "-hint");
             x += size + extra + gap;
         }
-        Tab(Section.Installed, mini ? "Mods" : "Installed", installedWidth, Icon.Package);
-        Tab(Section.Browse, narrow ? "Browse" : "Browse ModDB", browseWidth, Icon.Search);
-        Tab(Section.Plan, tiny || draft.Count == 0 ? "Changes" : $"Changes ({draft.Count})", changesWidth, Icon.Changes);
-        var status = width < 610 ? "Status" : "Update status";
-        Tab(Section.Trial, HasTrial && !tiny ? status + " •" : status, statusWidth, Icon.Clock);
+
+        void Hint(Choice button, string text, string key)
+        {
+            var hint = new GuiElementHoverText(capi, text, Detail(White), 130,
+                ElementBounds.Fixed(width - 177, width - x >= 177 && key == "guide-hint" ? 27 : -8, 130, 26));
+            hint.SetAutoDisplay(false);
+            hint.SetFollowMouse(false);
+            button.Hint = hint;
+            composer.AddInteractiveElement(hint, key);
+        }
+
+        Tab(Section.Installed, shortLabels ? "Mods" : "Installed", installedWidth, Icon.Package);
+        Tab(Section.Installed, OperatorView.UpdatesTab(installed, showCounts), updatesWidth, Icon.Up, updates: true);
+        Tab(Section.Browse, width < 600 ? "Browse" : "Browse ModDB", browseWidth, Icon.Search);
+        Tab(Section.Plan, shortLabels || draft.Count == 0 ? "Changes" : $"Changes ({draft.Count})", changesWidth, Icon.Changes);
+        Tab(Section.Trial, HasTrial && !shortLabels ? "Status •" : "Status", statusWidth, Icon.Clock);
         var help = Button(composer, "?", ToggleGuide, width - guideWidth, 26, guideWidth, "guide",
             guide ? Style.SelectedTab : Style.Tab, icon: Icon.Help);
-        var hint = new GuiElementHoverText(capi, "How updates work", Detail(White), 130,
-            ElementBounds.Fixed(width - 177, width - x >= 177 ? 27 : -8, 130, 26));
-        hint.SetAutoDisplay(false);
-        hint.SetFollowMouse(false);
-        help.Hint = hint;
-        composer.AddInteractiveElement(hint, "guide-hint");
+        Hint(help, "How updates work", "guide-hint");
     }
 
     private void AddFooter(GuiComposer composer, double width, double height)
@@ -349,6 +365,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             _ when Busy => "Waiting for the server…",
             _ when feedback.Length > 0 => feedback,
             _ when decision is not null || guide || report is not null || recoveryOpen && section == Section.Trial => "",
+            _ when ShowingComments => "",
             _ when section == Section.Installed && view == View.List && !compactDetail => InventorySummary(),
             _ when section == Section.Plan && view == View.List && draft.Count > 0 => "Selections expire on disconnect.",
             _ => ""
@@ -360,9 +377,10 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             Caption(composer, $"Vintage Story {gameVersion}", Detail(), width - 157, height - 18, 157, EnumTextOrientation.Right);
     }
 
-    private bool SwitchSection(Section tab)
+    private bool SwitchSection(Section tab, bool updates = false)
     {
         if (Busy) return false;
+        CloseComments();
         filterRevision++;
         report = null;
         editing = null;
@@ -370,11 +388,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
         guide = recoveryOpen = false;
         message = feedback = "";
         if (tab == Section.Trial) return OpenTrial();
-        if (tab == Section.Installed && section == Section.Installed && updatesOnly)
-        {
-            updatesOnly = false;
-            ApplyInventoryFilter(focusList: false);
-        }
+        if (tab == Section.Installed && updatesOnly != updates) SwitchInventory(updates);
         if (tab != section || view != View.List || compactDetail)
         {
             section = tab;
@@ -433,6 +447,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
         if (Busy || Loading) return TryClose();
         if (decision is not null) CancelDecision();
         else if (guide) ToggleGuide();
+        else if (ShowingComments) BackFromComments();
         else if (report is not null) BackFromReport();
         else if (galleryOpen) ToggleGallery();
         else if (editing is not null) BackFromFilters();
@@ -441,7 +456,8 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
         else if (view is View.Versions or View.Release) BackToSource();
         else if (section == Section.Browse && view == View.Detail) BackToBrowse();
         else if (section == Section.Installed && compactDetail) BackToInstalled();
-        else if (section == Section.Installed && (inventorySearch.Length > 0 || updatesOnly)) ResetFilters();
+        else if (section == Section.Installed && inventorySearch.Length > 0) ResetFilters();
+        else if (section == Section.Installed && updatesOnly) SwitchSection(Section.Installed);
         else return base.OnEscapePressed();
         // GuiManager retries this index if true, assuming the dialog was removed.
         return false;

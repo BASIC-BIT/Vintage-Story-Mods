@@ -15,12 +15,22 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     using var host = new PreviewHost(game, "mods-dll/thebasics/assets", width, height, scale);
     var api = host.Api;
     var queue = new Queue<UpdateRequest>();
+    var commentRequest = new TaskCompletionSource<Discussion>();
+    var fixture = new Discussion([
+        new(101, "Hazel", "Oct 14, 2026", "Does the orchard journal keep its entries when I update an existing world?"),
+        new(102, "Rowan", "Oct 15, 2026", "Yes, your entries carry over. Open the journal once to refresh the calendar.",
+            101, "Hazel", 1, true),
+        new(103, "Hazel", "Oct 16, 2026", "That worked. My pear trees still have their first harvest dates.", 102, "Rowan", 2),
+        new(104, "Moss", "Oct 16, 2026", "Can I share a journal with another player?", 101, "Hazel", 1),
+        new(105, "Alder", "Oct 11, 2026", "The calendar is useful on a long season server."),
+        .. Enumerable.Range(106, 22).Select(i => new ModComment(i, "Cedar", "Oct 9, 2026", "Field note " + i))
+    ], "");
     using var dialog = new ServerModsDialog(api, request =>
     {
         if (request.Action != "metadata") throw new InvalidOperationException("Unexpected preview action " + request.Action);
         queue.Enqueue(request);
         return true;
-    });
+    }, (_, _) => commentRequest.Task);
     var compact = mode == "compact";
     void Save(string name)
     {
@@ -98,11 +108,22 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     Click("updates-filter");
     if (dialog.SingleComposer.GetElement("update-all") is not null) throw new InvalidOperationException("Partial update-all.");
     Frame("finding-updates");
-    Click("updates-filter");
+    Click("section-Installed");
     initial.InstalledMods = rows.Select(Loaded).ToArray();
     dialog.Receive(initial);
     if (compact) Click("installed-example0");
     Frame("installed");
+    if (dialog.SingleComposer.GetElement("check") is null || dialog.SingleComposer.GetElement("update-all") is not null)
+        throw new InvalidOperationException("Installed needs a single review action.");
+    Click("comments");
+    Frame("comments-loading");
+    commentRequest.SetResult(fixture);
+    host.FlushMainThreadTasks();
+    Frame("comments");
+    Click("page-next");
+    Frame("comments-last");
+    Click("comments-back");
+    if (dialog.SingleComposer.GetElement("check") is null) throw new InvalidOperationException("Lost selection.");
     if (compact) Click("installed-back");
     Click("installed-example2");
     Frame("unavailable");
@@ -110,6 +131,11 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     Click("updates-filter");
     if (dialog.SingleComposer.GetElement("update-all") is null) throw new InvalidOperationException("Missing update-all.");
     Frame("updates");
+    if (compact) Click("installed-example0");
+    Click("comments");
+    Click("comments-back");
+    if (compact) Click("installed-back");
+    if (dialog.SingleComposer.GetElement("update-all") is null) throw new InvalidOperationException("Lost Updates view.");
     if (host.UnsupportedCalls.Count > 0) throw new InvalidOperationException(string.Join(", ", host.UnsupportedCalls));
     dialog.TryClose();
 }

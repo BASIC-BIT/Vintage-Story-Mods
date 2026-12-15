@@ -488,6 +488,111 @@ public sealed class ModDbTests
         await Assert.ThrowsAsync<InvalidDataException>(() => malformed.Releases("probe", "1.0.0", "1.22.7", cancel));
     }
 
+    [Fact]
+    public async Task DiscussionMatchesPublicCommentsByAssetAndExplicitReplyLinks()
+    {
+        var handler = new Handler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/mod/probe" => Json("""{"statuscode":"200","mod":{"modid":202,"assetid":18}}"""),
+            "/api/comments/18" => Json("""
+                {"statuscode":200,"comments":[
+                  {"commentid":22,"assetid":18,"text":"<p>Fixed &amp; tested</p>","created":"2026-11-30 12:00:00"},
+                  {"commentid":23,"assetid":18,"text":"<img src='https://example.org/irrelevant' />"},
+                  {"commentid":9,"assetid":18,"text":"<p>@First</p><p>New topic</p>"},
+                  {"commentid":12,"assetid":18,"text":"Reply"},
+                  {"commentid":10,"assetid":18,"text":"Question?"}]}
+                """),
+            "/show/mod/18" => Json("""
+                <div class="comments threaded">
+                 <div id="cmt-10" class="editbox comment" data-d="0"><a href="/show/user/abc">First</a><div class="body">ignored</div></div>
+                 <div id="cmt-12" class="editbox comment rsp" data-d="1"><a href="/show/user/def">Jane &amp; Co</a><a class="reference" href="#cmt-10">First</a><div class="body"></div></div>
+                 <div id="cmt-22" class="editbox comment rsp" data-d="2"><a href="/show/user/abc">First</a><small class="flair flair-author"></small><a class="reference" href="#cmt-12">Jane</a><div class="body"></div></div>
+                 <div id="cmt-23" class="editbox comment rsp" data-d="1"><a href="/show/user/xyz">Other</a><a class="reference" href="#cmt-10">First</a><div class="body"></div></div>
+                 <div id="cmt-9" class="editbox comment"><a href="/show/user/xyz">Other</a><div class="body"><a class="reference" href="#cmt-10">First</a></div></div>
+                </div>
+                """),
+            _ => throw new InvalidOperationException("Unexpected URL")
+        });
+        using var db = new ModDb(handler);
+        var result = await db.Comments("probe", TestContext.Current.CancellationToken);
+        Assert.False(result.Incomplete);
+        Assert.Equal([10, 12, 22, 23, 9], result.Comments.Select(c => c.Id));
+        Assert.Equal([0, 1, 2, 1, 0], result.Comments.Select(c => c.Depth));
+        Assert.Equal([0, 10, 12, 10, 0], result.Comments.Select(c => c.ParentId));
+        var reply = result.Comments[2];
+        Assert.True(reply.IsModAuthor);
+        Assert.Equal("Jane & Co", reply.ReplyTo);
+        Assert.Equal("Nov 30, 2026", reply.Date);
+        Assert.Equal("Fixed & tested", reply.Body);
+        Assert.Equal("[Media on ModDB]", result.Comments[3].Body);
+        Assert.All(handler.Requests, url => Assert.Equal("mods.vintagestory.at", url.Host));
+        Assert.Equal(3, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task MissingThreadMarkupStillShowsEveryCommentForTheChosenAsset()
+    {
+        var rows = Enumerable.Range(1, 151).Select(i => new { commentid = i, assetid = i == 150 ? 55 : 45,
+            userid = 7, text = i == 10 ? new string('a', 15000) : "Comment" });
+        var handler = new Handler(request => request.RequestUri!.AbsolutePath == "/api/comments/45"
+            ? Json(JsonSerializer.Serialize(new { statuscode = 200, comments = rows }))
+            : new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        using var db = new ModDb(handler);
+        var result = await db.Comments("@45", TestContext.Current.CancellationToken);
+        Assert.True(result.Incomplete);
+        Assert.Equal(150, result.Comments.Length);
+        Assert.DoesNotContain(result.Comments, item => item.Id == 150);
+        Assert.Equal(15000, result.Comments.Single(c => c.Id == 10).Body.Length);
+        Assert.All(result.Comments, item => Assert.True(item.ParentId == 0 && item.Author == "User 7"));
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
+    public void DiscussionPagesKeepThreadsTogetherAndRetainAllRepliesAcrossLongThreads()
+    {
+        var items = Enumerable.Range(1, 83).Select(i => new ModComment(i, "Author", "", "Body",
+            Depth: i < 17 || i == 22 ? 0 : i < 22 ? i - 17 : i - 22)).ToArray();
+        var discussion = new Discussion(items, "");
+        var pages = discussion.Pages();
+        Assert.Equal(21, items[pages[0]].Length);
+        Assert.All(pages, page => Assert.InRange(items[page].Length, 1, 24));
+        Assert.Equal(items, pages.SelectMany(page => items[page]).ToArray());
+        Assert.Empty(new Discussion([], "").Pages());
+    }
+
+    [Fact]
+    public async Task HiddenReplyReferenceDoesNotAttachToAnUnrelatedComment()
+    {
+        using var db = new ModDb(new Handler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/comments/12" => Json("""
+                {"statuscode":"200","comments":[{"commentid":5,"assetid":12,"text":"Another thread"},
+                  {"commentid":6,"assetid":12,"text":"Answer"}]}
+                """),
+            _ => Json("""
+                <div class="comments threaded">
+                 <div id="cmt-5" class="editbox comment"><div class="body"></div></div>
+                 <div id="cmt-6" class="editbox comment rsp"><span class="reference">[Reference Hidden]</span><div class="body"></div></div>
+                </div>
+                """)
+        }));
+        var discussion = await db.Comments("@12", TestContext.Current.CancellationToken);
+        Assert.False(discussion.Incomplete);
+        Assert.True(discussion.Comments[1].HiddenParent);
+        Assert.Equal(0, discussion.Comments[1].ParentId);
+    }
+
+    [Fact]
+    public async Task EmptyDiscussionAvoidsAnUnnecessaryPageRequest()
+    {
+        var handler = new Handler(_ => Json("""{"statuscode":200,"comments":[]}"""));
+        using var db = new ModDb(handler);
+        var result = await db.Comments("@45", TestContext.Current.CancellationToken);
+        Assert.Empty(result.Comments);
+        Assert.False(result.Incomplete);
+        Assert.Single(handler.Requests);
+    }
+
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(body, Encoding.UTF8, "application/json")

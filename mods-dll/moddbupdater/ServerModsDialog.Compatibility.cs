@@ -59,8 +59,9 @@ internal sealed partial class ServerModsDialog
         if (installed.Any(item => item.Id == id))
         {
             section = Section.Installed;
-            typedSearch = inventorySearch = "";
-            updatesOnly = false;
+            if (updatesOnly) SwitchInventory(false);
+            previousSelection = typedSearch = inventorySearch = "";
+            focusAfterCompose = null;
             installedScroll = 0;
             installedId = id;
             compactDetail = true;

@@ -24,6 +24,9 @@ internal sealed partial class ServerModsDialog
     private UpdatePresentation? dependencyReport;
     private string previousSelection = "";
     private float previousScroll;
+    private sealed record InventoryPlace(string Search = "", string Id = "", float Offset = 0,
+        string UnfilteredId = "", float UnfilteredOffset = 0);
+    private InventoryPlace otherList = new();
 
     private string InventorySummary()
     {
@@ -43,7 +46,7 @@ internal sealed partial class ServerModsDialog
     internal void PollMetadata(long now)
     {
         metadataChanged |= lookup.Expire(installed, now);
-        if (Busy || Loading || section != Section.Installed || guide || report is not null || decision is not null
+        if (Busy || Loading || ShowingComments || section != Section.Installed || guide || report is not null || decision is not null
             || view != View.List || inventoryFailed || typedSearch != inventorySearch || capi.Input.MouseButton.Left) return;
         if (metadataChanged)
         {
@@ -80,7 +83,7 @@ internal sealed partial class ServerModsDialog
             focusAfterCompose = "installed-search";
             return;
         }
-        string[] controls = ["updates-filter", "compatibility", "update-all", "versions", "check", "guide",
+        string[] controls = ["updates-filter", "compatibility", "update-all", "versions", "comments", "check", "guide",
             "section-Installed", "section-Browse", "section-Plan", "section-Trial", "clear-search", "installed-back", "notes-scroll"];
         focusAfterCompose = controls.Concat(rowKeys).FirstOrDefault(key => SingleComposer.GetElement(key) == current);
     }
@@ -96,6 +99,7 @@ internal sealed partial class ServerModsDialog
         previousSelection = installedId = typedSearch = inventorySearch = inventoryMessage = "";
         updatesOnly = inventoryFailed = false;
         installedScroll = previousScroll = 0;
+        otherList = new();
         filterRevision++;
     }
 
@@ -134,12 +138,12 @@ internal sealed partial class ServerModsDialog
     private void OnInventoryText(string value)
     {
         if (typedSearch == value || Busy) return;
-        if (typedSearch.Length == 0 && !updatesOnly) (previousSelection, previousScroll) = (installedId, installedScroll);
+        if (typedSearch.Length == 0) (previousSelection, previousScroll) = (installedId, installedScroll);
         typedSearch = value;
         var revision = ++filterRevision;
         capi.Event.RegisterCallback(_ =>
         {
-            if (revision != filterRevision || Busy || !IsOpened() || guide || report is not null || section != Section.Installed
+            if (revision != filterRevision || Busy || !IsOpened() || guide || ShowingComments || report is not null || section != Section.Installed
                 || decision is not null || compactDetail) return;
             ApplyInventoryFilter(focusList: false);
         }, 160);
@@ -150,7 +154,7 @@ internal sealed partial class ServerModsDialog
         filterRevision++;
         inventorySearch = typedSearch;
         installedScroll = 0;
-        if (inventorySearch.Length == 0 && !updatesOnly && previousSelection.Length > 0)
+        if (inventorySearch.Length == 0 && previousSelection.Length > 0)
         {
             installedId = previousSelection;
             installedScroll = previousScroll;
@@ -172,18 +176,25 @@ internal sealed partial class ServerModsDialog
     private bool ResetFilters()
     {
         typedSearch = "";
-        updatesOnly = false;
         ApplyInventoryFilter(focusList: true);
         return true;
     }
 
-    private bool ToggleUpdates()
+    // Both tabs use the same inventory and review flow, but keep separate searches and positions.
+    private void SwitchInventory(bool updates)
     {
-        if (!updatesOnly && typedSearch.Length == 0) (previousSelection, previousScroll) = (installedId, installedScroll);
-        updatesOnly = !updatesOnly;
-        ApplyInventoryFilter(focusList: false);
-        focusAfterCompose = "updates-filter";
-        return true;
+        var restore = otherList;
+        otherList = new(typedSearch, installedId, installedScroll, previousSelection, previousScroll);
+        updatesOnly = updates;
+        inventorySearch = typedSearch = restore.Search;
+        installedId = restore.Id;
+        installedScroll = restore.Offset;
+        previousSelection = restore.UnfilteredId;
+        previousScroll = restore.UnfilteredOffset;
+        compactDetail = false;
+        ClearVersions();
+        SelectFirstVisible();
+        focusAfterCompose = updates ? "updates-filter" : "section-Installed";
     }
 
     private bool SelectInstalled(string id)
@@ -230,19 +241,20 @@ internal sealed partial class ServerModsDialog
         }
         if (!detailOnly)
         {
-            var updateCount = rows.Count(row => OperatorView.HasUpdate(row) && row.AvailableReleaseId > 0);
+            var updateCount = rows.Count(OperatorView.HasUpdate);
             var loading = installed.Any(item => item.DetailsPending);
             var batch = updatesOnly && !HasTrial && updateCount > 0 && !loading;
             inventoryReport = dependencyReport is null ? null : Compatibility.WithAdvisories(dependencyReport, installed);
             var audit = inventoryReport is not null;
-            var wrap = width - listWidth < 140 + (updatesOnly ? 138 : 0) + (audit ? 129 : 0);
-            var space = compact ? width - 123 : listWidth;
+            var actions = (updatesOnly ? 138 : 0) + (audit ? 129 : 0);
+            var wrap = compact && width - actions < 190;
+            var space = compact && !wrap ? width - actions : listWidth;
             var canClear = inventorySearch.Length > 0 && space >= 160;
             var searchWidth = space - (canClear ? 61 : 0);
             composer.AddTextInput(ElementBounds.Fixed(0, top, searchWidth, 31), OnInventoryText, CairoFont.TextInput(), "installed-search");
             var input = composer.GetTextInput("installed-search");
             input.SetMaxLength(96);
-            input.SetPlaceHolderText(compact ? "Find a mod" : "Find by name or ID   (Ctrl+F)");
+            input.SetPlaceHolderText(updatesOnly ? "Find an update" : compact ? "Find a mod" : "Find by name or ID   (Ctrl+F)");
             typedSearch = inventorySearch;
             input.SetValue(inventorySearch);
             input.Enabled = !Busy;
@@ -254,19 +266,10 @@ internal sealed partial class ServerModsDialog
                     focusAfterCompose = "installed-search";
                     return true;
                 }, space - 56, top, 56, "clear-search");
-            var filterWidth = compact ? 116 : 125;
-            var filterLabel = OperatorView.UpdateFilter(installed);
-            var align = width - filterWidth;
-            Button(composer, filterLabel, ToggleUpdates, align, top, filterWidth, "updates-filter",
-                updatesOnly ? Style.SelectedTab : Style.Secondary, icon: updatesOnly ? Icon.Check : Icon.None);
-            if (wrap && (updatesOnly || audit))
-            {
-                top += 38;
-                align = width + 7;
-            }
+            if (wrap) top += 38;
             if (batch)
             {
-                align -= 138;
+                var align = width - 131;
                 Button(composer, inventorySearch.Trim().Length > 0 ? "Update shown" : $"Update all ({updateCount})",
                     SelectUpdates, align, top, 131, "update-all", Style.Primary);
             }
@@ -275,7 +278,7 @@ internal sealed partial class ServerModsDialog
                 var issues = report.ConflictCount;
                 Button(composer, issues > 0 ? $"Conflicts ({issues})"
                     : report.AdvisoryCount > 0 ? $"Notices ({report.AdvisoryCount})" : "Compatibility",
-                    () => OpenReport(report), wrap ? 0 : listWidth + 16, top, 122, "compatibility",
+                    () => OpenReport(report), wrap ? 0 : updatesOnly ? width - 260 : width - 122, top, 122, "compatibility",
                     issues > 0 || report.AdvisoryCount > 0 ? Style.Caution : Style.Secondary);
             }
             top += 43;
@@ -286,7 +289,7 @@ internal sealed partial class ServerModsDialog
             var finding = updatesOnly && installed.Any(row => row.DetailsPending);
             AddEmpty(composer, finding ? "Looking for updates…" : search ? "No matching mods" : "No confirmed updates",
                 finding ? InventorySummary() : search ? "" : OperatorView.EmptyUpdates(installed),
-                "Clear filters", ResetFilters, top, width, bottom);
+                search ? "Clear search" : "Installed", search ? ResetFilters : () => SwitchSection(Section.Installed), top, width, bottom);
             return;
         }
 
@@ -298,10 +301,11 @@ internal sealed partial class ServerModsDialog
                 var status = updatesOnly ? $"{entry.Version} → {entry.AvailableVersion}" : OperatorView.InstalledStatus(entry);
                 if (selectedVersion is not null) status = $"{entry.Version}  ·  {OperatorView.SelectedVersion(selectedVersion)}";
                 var unavailable = entry.Stale || entry.Status == "Check failed";
+                var available = OperatorView.HasUpdate(entry);
                 var icon = entry.DetailsPending ? Icon.Clock : selectedVersion is not null ? Icon.Check
-                    : unavailable ? Icon.Caution : updatesOnly ? Icon.Up : Icon.Package;
+                    : unavailable ? Icon.Caution : available ? Icon.Up : Icon.Package;
                 return new Row(entry.Id, OperatorView.Name(entry), status,
-                    unavailable ? Warning : selectedVersion is not null ? Accent : updatesOnly ? Positive : Muted, icon);
+                    unavailable ? Warning : selectedVersion is not null ? Accent : available ? Positive : Muted, icon);
             }).ToArray(), installedId, SelectInstalled, installedScroll, offset => installedScroll = offset,
                 "installed-", 0, top, listWidth, bottom - top);
             if (compact) return;
@@ -316,7 +320,7 @@ internal sealed partial class ServerModsDialog
             if (compact)
             {
                 if (focusAfterCompose == "installed-" + installedId) focusAfterCompose = "installed-back";
-                Button(composer, "Back to mods", BackToInstalled, x, top, 130, "installed-back");
+                Button(composer, updatesOnly ? "Back to updates" : "Back to mods", BackToInstalled, x, top, 145, "installed-back");
                 top += 40;
             }
             AddModOverview(composer, selected, x, top, panelWidth, bottom);
@@ -325,7 +329,8 @@ internal sealed partial class ServerModsDialog
 
     private void AddModOverview(GuiComposer composer, InstalledModEntry item, double x, double top, double width, double bottom)
     {
-        var update = updatesOnly && OperatorView.HasUpdate(item);
+        var available = OperatorView.HasUpdate(item);
+        var update = updatesOnly && available;
         var actionTop = bottom - 31;
         var version = item.Version.Length > 0 ? $"Installed {item.Version}  ·  {item.Id}" : item.Id;
         top = AddModHeader(composer, OperatorView.Name(item), version, x, top, width, actionTop - top);
@@ -365,11 +370,20 @@ internal sealed partial class ServerModsDialog
             composer.AddInset(ElementBounds.Fixed(x, top, width, end - top), 2);
             AddText(composer, notes, Body(), x + 10, top + 7, width - 20, end - top - 14, rememberNotes: true);
         }
-        Button(composer, "All versions", () => Request("versions"), x, actionTop, 122, "versions");
-        var actionWidth = Math.Min(191, width - 130);
-        if (update)
-            Button(composer, OperatorView.ReviewLabel(item), () => Request("review", item.AvailableReleaseId),
-                x + width - actionWidth, actionTop, actionWidth, "check", Style.Primary);
+        var versionsWidth = width < 375 ? 101 : 115;
+        var commentsWidth = width < 375 ? 96 : 114;
+        Button(composer, "All versions", () => Request("versions"), x, actionTop, versionsWidth, "versions");
+        Button(composer, "Comments", () => OpenComments(item.Id, OperatorView.Name(item)),
+            x + versionsWidth + 6, actionTop, commentsWidth, "comments", icon: Icon.Comments);
+        var actionWidth = Math.Min(175, width - versionsWidth - commentsWidth - 12);
+        if (available)
+        {
+            var reviewLabel = OperatorView.ReviewLabel(item);
+            if (Body().WithWeight(Cairo.FontWeight.Bold).GetTextExtents(reviewLabel).XAdvance > GuiElement.scaled(actionWidth - 12))
+                reviewLabel = "Review";
+            Button(composer, reviewLabel, () => Request("review", item.AvailableReleaseId),
+                x + width - actionWidth, actionTop, actionWidth, "check", update ? Style.Primary : Style.Secondary, icon: Icon.Up);
+        }
         else if (unavailable && !item.DetailsPending)
             Button(composer, "Retry ModDB", () => RetryDetails(item), x + width - actionWidth, actionTop,
                 actionWidth, "check", enabled: retryId.Length == 0);

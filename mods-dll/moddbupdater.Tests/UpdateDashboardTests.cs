@@ -209,7 +209,8 @@ public sealed class UpdateDashboardTests
         Assert.Equal("Already installed.", OperatorView.Notes(item));
         Assert.Equal(100, item.AvailableReleaseId);
         Assert.Equal("Upcoming changes.", item.ReleasePreview);
-        Assert.Equal("1.0.0", OperatorView.InstalledStatus(item));
+        Assert.Equal("1.0.0", item.Version);
+        Assert.Equal("1.0.0  ·  Update 2.0.0", OperatorView.InstalledStatus(item));
         Assert.False(item.DetailsPending);
         Assert.True(OperatorView.HasUpdate(item));
 
@@ -222,6 +223,7 @@ public sealed class UpdateDashboardTests
         var pending = Row(dashboard.Snapshot(inventory, true), "probe");
         Assert.True(pending.DetailsPending);
         Assert.False(OperatorView.HasUpdate(pending));
+        Assert.Equal("1.0.0", OperatorView.InstalledStatus(pending));
         Assert.Equal("Already installed.", OperatorView.Notes(pending));
         Assert.Empty(OperatorView.SuggestedUpdates([pending], new Dictionary<string, ChangeTarget>()));
     }

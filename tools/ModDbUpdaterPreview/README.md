@@ -18,8 +18,11 @@ The tool renders the actual updater controls with a local set of sample mods. It
 | `loading` | Local versions are visible before ModDB answers. |
 | `partial` | Four replies have arrived. The selected mod shows its published date and changelog while the rest load. |
 | `finding-updates` | Individual results are visible. The bulk action waits for the remaining lookups. |
-| `installed` | The selected changelog still describes the running version after all replies arrive. |
+| `installed` | The changelog describes the running version. Eligible mods show a newer version and an action to review it. |
+| `comments-loading` | The mod stays named while the discussion loads. |
+| `comments` | A direct reply, a nested reply and a sibling appear with author, date and parent. |
+| `comments-last` | The remaining messages are reachable with the page controls. |
 | `unavailable` | A failed lookup leaves the installed version and a retry action. |
-| `updates` | The explicit Updates filter shows newer versions and the bulk action. |
+| `updates` | The Updates tab shows newer versions and the bulk action. |
 
-Each suffix has a `wide-` and a `compact-` PNG. The command fails if it sees an unexpected server action, an unsupported rendering call or the bulk action at the wrong stage. The preview tool and sample data stay outside the mod ZIP.
+Each suffix has a `wide-` and a `compact-` PNG. The command fails if it sees an unexpected server action, an unsupported rendering call, a lost selection on return from Comments or the bulk action at the wrong stage. The preview tool and sample data stay outside the mod ZIP.

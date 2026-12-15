@@ -90,6 +90,7 @@ internal sealed partial class ServerModsDialog
 
     private bool BackToSource()
     {
+        var directReview = view == View.Release && versions is null;
         view = section == Section.Browse && catalogDetail is not null ? View.Detail : View.List;
         versions = review = null;
         versionsPage = selectedRelease = 0;
@@ -99,7 +100,7 @@ internal sealed partial class ServerModsDialog
         {
             Section.Browse => catalogDetail is null && !splitCatalog ? "catalog-" + catalogId : "catalog-versions",
             Section.Plan => "plan-" + draftSelection,
-            _ => "versions"
+            _ => directReview ? "check" : "versions"
         };
         Redraw();
         return true;

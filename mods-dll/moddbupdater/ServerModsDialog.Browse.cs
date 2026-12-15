@@ -293,7 +293,7 @@ internal sealed partial class ServerModsDialog
         var actionY = bottom - 31;
         if (actionY - top >= 103 && (item.Downloads > 0 || item.Comments > 0 || item.Follows > 0))
         {
-            Caption(composer, $"{item.Downloads:N0} downloads  ·  {item.Follows:N0} follows  ·  {item.Comments:N0} comments",
+            Caption(composer, $"{item.Downloads:N0} downloads  ·  {item.Follows:N0} follows",
                 Detail(), x, top, width);
             top += 23;
         }
@@ -301,16 +301,23 @@ internal sealed partial class ServerModsDialog
         if (actionY - top > 24)
             AddText(composer, summary, Body(), x, top, width, actionY - top - 10);
 
+        var shortActions = width < 377;
+        var first = shortActions ? 96 : 115;
+        var versionsWidth = shortActions ? 101 : 113;
+        var commentsWidth = Math.Min(155, width - first - (installable ? versionsWidth + 6 : 0) - 6);
         if (catalogDetail is null)
-            Button(composer, "Full details", () => SelectCatalog(item.Id), x, actionY, 122, "catalog-details");
+            Button(composer, "Full details", () => SelectCatalog(item.Id), x, actionY, first, "catalog-details");
         else if (SafeModDbPage(item.Url) is { } url)
-            Button(composer, "Open ModDB page", () =>
+            Button(composer, "ModDB page", () =>
             {
                 capi.Gui.OpenLink(url);
                 return true;
-            }, x, actionY, 157, "catalog-url");
+            }, x, actionY, first, "catalog-url");
+        Button(composer, "Comments", () => OpenComments(item.Id, item.Name), x + first + 6, actionY, commentsWidth, "comments",
+            icon: Icon.Comments);
         if (installable)
-            Button(composer, "All versions", () => Request("versions"), x + width - 140, actionY, 140, "catalog-versions", Style.Primary);
+            Button(composer, "All versions", () => Request("versions"), x + width - versionsWidth, actionY,
+                versionsWidth, "catalog-versions", Style.Primary);
     }
 
     private static string? SafeModDbPage(string value) =>

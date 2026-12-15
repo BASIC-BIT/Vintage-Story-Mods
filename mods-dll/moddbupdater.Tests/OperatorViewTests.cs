@@ -5,6 +5,26 @@ namespace ModDbUpdater.Tests;
 public sealed class OperatorViewTests
 {
     [Fact]
+    public void LongDiscussionPostsWrapWithoutDroppingTextOrSplittingCharacters()
+    {
+        var measured = new List<string>();
+        var layout = new CommentLayout(element =>
+        {
+            measured.Add(element);
+            return element == "W" ? 2 : 1;
+        });
+        var log = new string('x', 25_000);
+        var lines = layout.Wrap(log, 21);
+        Assert.Equal(log, string.Concat(lines));
+        Assert.All(lines, line => Assert.InRange(line.Length, 1, 21));
+        Assert.Equal(["x"], measured);
+        Assert.Equal(["WW", "xy", "", "ab", "xyz"], layout.Wrap("WW xy\r\n\r\nab xyz", 4));
+        Assert.Equal(["a\u0301\U0001F338", "xy"], layout.Wrap("a\u0301\U0001F338xy", 2));
+        Assert.Equal(["W", "x"], layout.Wrap("Wx", 1));
+        Assert.Equal(measured.Count, measured.Distinct().Count());
+    }
+
+    [Fact]
     public void AFailedRefreshDoesNotCountCachedVersionsAsUpdatesOrCurrent()
     {
         InstalledModEntry[] rows = [
@@ -147,11 +167,22 @@ public sealed class OperatorViewTests
     [Fact]
     public void UncheckedAndFailedFiltersDoNotClaimThereAreNoUpdates()
     {
-        Assert.Equal("Updates only", OperatorView.UpdateFilter([new() { Status = "Unchecked" }]));
-        Assert.Equal("Updates only", OperatorView.UpdateFilter([new() { Status = "Check failed" }]));
-        Assert.Equal("Updates (0)", OperatorView.UpdateFilter([new() { Status = "Current" }]));
-        Assert.Equal("Updates (1)", OperatorView.UpdateFilter([new() { Status = "Update available" },
-            new() { Status = "Update available", Stale = true }]));
+        Assert.Equal("Updates", OperatorView.UpdatesTab([new() { Status = "Unchecked" }], true));
+        Assert.Equal("Updates", OperatorView.UpdatesTab([new() { Status = "Check failed" }], true));
+        Assert.Equal("Updates", OperatorView.UpdatesTab([new() { Status = "Current" }], true));
+        var entry = new InstalledModEntry { Version = "1.3.4", Status = "Update available", AvailableVersion = "1.4.0" };
+        Assert.False(OperatorView.HasUpdate(entry));
+        Assert.Equal("1.3.4", OperatorView.InstalledStatus(entry));
+        entry.AvailableReleaseId = 42;
+        Assert.Equal("Updates (1)", OperatorView.UpdatesTab([entry, new() { Status = "Update available", Stale = true }], true));
+        Assert.Equal("Updates", OperatorView.UpdatesTab([entry], false));
+        Assert.Equal("1.3.4  ·  Update 1.4.0", OperatorView.InstalledStatus(entry));
+        entry.DetailsPending = true;
+        Assert.Equal("1.3.4", OperatorView.InstalledStatus(entry));
+        Assert.Equal("Updates", OperatorView.UpdatesTab([entry], true));
+        entry.DetailsPending = false;
+        entry.Stale = true;
+        Assert.DoesNotContain("1.4.0", OperatorView.InstalledStatus(entry));
     }
 
     [Theory]

@@ -87,7 +87,7 @@ internal sealed partial class ServerModsDialog
             var title = selected ? Accent : style == Style.Caution ? Warning : style == Style.Tab ? Muted : White;
             var font = Body(title);
             if (primary || selected && !list) font.WithWeight(FontWeight.Bold);
-            if (icon == Icon.Help)
+            if (icon == Icon.Help || label.Length == 0 && icon != Icon.None)
             {
                 DrawIcon(ctx, icon, w * .5, h * .5, scaled(21), Accent);
                 generateTexture(canvas, ref texture);
