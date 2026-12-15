@@ -43,3 +43,27 @@ Prefer this event over `ICoreServerAPI.Event.PlayerChat` when integrating with T
 Do not mutate player chat state from this event. Treat it as an observation/relay hook for logging, Discord/webhook bridges, analytics, RP add-ons, and moderation tools.
 
 Use `PlainTextMessage` for external services unless the destination understands Vintage Story VTML.
+
+## Entity Speech
+
+`SendEntitySpeech` lets a server-side mod make a non-player entity (an NPC, a trader, a scripted creature) speak aloud through proximity chat. Listeners get the same treatment as player speech: the mode's range, wall muffling, distance obfuscation, language scrambling for listeners who do not know the language, the configured speech verbs and presentation mode, and an overhead bubble on the entity.
+
+```csharp
+var proximityApi = api.ModLoader.GetModSystem<RPProximityChatSystem>() as ITheBasicsProximityChatApi;
+var heard = proximityApi?.SendEntitySpeech(new EntitySpeechRequest
+{
+    Speaker = npcEntity,
+    SpeakerName = "Sir Aldric",       // plain text, escaped; defaults to the entity's name
+    SpeakerNameColor = "#c0a060",     // optional
+    Message = "Halt! Who goes there?", // plain text, escaped
+    Mode = ProximityChatMode.Yell,
+    Language = "common",              // name or prefix; null for no language
+}) ?? 0;
+```
+
+It returns how many players received the line. Notes:
+
+- It does not raise `ProximityChatMessageProcessed`; that event describes player messages and carries a `SendingPlayer`.
+- Sign language is refused (returns 0). An unknown language name is logged once per call and the line is sent without a language.
+- The line is written to the server chat log as `Name verb text`.
+- Mods that want a soft dependency can call it through reflection, so they still load when The BASICs is absent.

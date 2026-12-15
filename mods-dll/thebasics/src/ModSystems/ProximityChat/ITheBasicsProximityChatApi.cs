@@ -26,4 +26,14 @@ public interface ITheBasicsProximityChatApi
     /// Human-readable semantic provider status for diagnostics.
     /// </summary>
     string SemanticEmbeddingProviderStatus { get; }
+
+    /// <summary>
+    /// Speaks a line aloud from a non-player entity. Players in range receive it in the proximity
+    /// chat group with the server's range, wall muffling, distance obfuscation, language scrambling,
+    /// speech verbs and overhead bubble rules, the same as a player saying it.
+    /// Server side only. Does not raise <see cref="ProximityChatMessageProcessed"/>, which describes
+    /// player messages. Returns how many players received the line; 0 when the request is invalid,
+    /// proximity chat is unavailable, or nobody was in range.
+    /// </summary>
+    int SendEntitySpeech(EntitySpeechRequest request);
 }
