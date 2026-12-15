@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -5,7 +6,10 @@ using ProperVersion;
 
 namespace ModDbUpdater;
 
-internal sealed record Release(int Id, int FileId, string Version, string Tag, string? Changelog);
+internal sealed record Release(int Id, int FileId, string Version, string Tag, string? Changelog)
+{
+    internal string Published { get; init; } = "";
+}
 internal sealed record ListedRelease(Release Release, string? BlockReason, string[] Tags);
 
 internal sealed record ReleaseCatalog(Release[] Exact, string? Advisory, ListedRelease[] Catalog, Release[] Downgrades)
@@ -84,7 +88,13 @@ internal sealed partial class ModDb : IDisposable
             var reason = ReleaseBlockReason(retracted, installed is null ? 1 : relative, parsed, stableTarget,
                 matchingTag, tags.Length, isZip ? fileKey : 0);
             if (clientOnly && reason is null or "Older than installed") reason = "Client only";
-            var release = new Release(releaseKey, fileKey, version, game, PlainText(Text(row, "changelog")));
+            // ModDB's release timestamp is an unzoned calendar date. Never infer the server install date.
+            var published = DateTime.TryParseExact(Text(row, "created"), ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"],
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
+                ? date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "";
+            var currentVersion = installed is not null && installed.TrimStart('v') == version.TrimStart('v');
+            var release = new Release(releaseKey, fileKey, version, game,
+                PlainText(Text(row, "changelog"), currentVersion ? 6_000 : 1_800)) { Published = published };
             if (!catalog.TryAdd(releaseKey, (new ListedRelease(release, reason, tags), parsed))) continue;
             if (!clientOnly && relative < 0 && !retracted && stableTarget && matchingTag && fileKey > 0 && isZip)
                 downgrades.Add(releaseKey);
@@ -209,7 +219,7 @@ internal sealed partial class ModDb : IDisposable
     private static bool ValidHost(Uri uri, string host) =>
         uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.UserInfo.Length == 0 && uri.IdnHost == host;
 
-    private static string PlainText(string? html)
+    private static string PlainText(string? html, int limit = 1_800)
     {
         if (string.IsNullOrEmpty(html)) return "";
         var markup = html[..Math.Min(html.Length, 12000)];
@@ -219,7 +229,10 @@ internal sealed partial class ModDb : IDisposable
         text = string.Join("\n\n", text.Split('\n')
             .Select(line => Regex.Replace(line, @"\s+", " ", RegexOptions.NonBacktracking).Trim())
             .Where(line => line.Length > 0));
-        return text[..Math.Min(text.Length, 1800)];
+        if (text.Length <= limit && markup.Length == html.Length) return text;
+        var end = Math.Min(limit - 1, text.Length);
+        if (end > 0 && char.IsHighSurrogate(text[end - 1])) end--;
+        return text[..end].TrimEnd() + "…";
     }
 
     public void Dispose() => client.Dispose();

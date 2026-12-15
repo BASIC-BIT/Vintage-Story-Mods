@@ -187,6 +187,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
 
     public override void OnGuiClosed()
     {
+        lookup.Reset();
         decision = null;
         filterRevision++;
         guide = galleryOpen = false;
@@ -338,8 +339,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
     {
         var status = pending switch
         {
-            "checkall" => "Checking eligible mods on ModDB…",
-            "check" => "Checking this mod on ModDB…",
+            "checkall" or "check" => "Loading releases from ModDB…",
             "versions" => "Finding public releases…",
             "review" => "Checking this release against your server…",
             "browse" or "details" => "Loading from ModDB…",
@@ -370,6 +370,11 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
         guide = recoveryOpen = false;
         message = feedback = "";
         if (tab == Section.Trial) return OpenTrial();
+        if (tab == Section.Installed && section == Section.Installed && updatesOnly)
+        {
+            updatesOnly = false;
+            ApplyInventoryFilter(focusList: false);
+        }
         if (tab != section || view != View.List || compactDetail)
         {
             section = tab;

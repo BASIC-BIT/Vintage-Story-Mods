@@ -13,7 +13,7 @@ internal sealed partial class ServerModsDialog
 
     private bool SelectUpdates()
     {
-        if (Busy || HasTrial) return false;
+        if (Busy || HasTrial || !updatesOnly || installed.Any(row => row.DetailsPending)) return false;
         if (typedSearch != inventorySearch) ApplyInventoryFilter(focusList: false);
         var additions = OperatorView.SuggestedUpdates(VisibleInventory(), draft);
         if (additions.Length + draft.Count > OperatorView.PlanLimit)

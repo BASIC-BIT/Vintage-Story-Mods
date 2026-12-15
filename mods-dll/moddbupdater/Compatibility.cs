@@ -6,11 +6,20 @@ internal static class Compatibility
 {
     internal static UpdatePresentation Audit(Inventory inventory, InstalledModEntry[]? rows = null)
     {
-        var report = Describe(inventory, UpdatePlanner.Inspect(inventory), current: true);
-        var notes = rows?.Where(item => item.GameAdvisory.Length > 0 && !item.Stale)
+        return WithAdvisories(Describe(inventory, UpdatePlanner.Inspect(inventory), current: true), rows);
+    }
+
+    internal static UpdatePresentation WithAdvisories(UpdatePresentation original, InstalledModEntry[]? rows)
+    {
+        var notes = rows?.Where(item => item.GameAdvisory.Length > 0 && !item.Stale && !item.DetailsPending)
             .Select(item => $"{item.Name} {item.Version}  ·  {item.GameAdvisory}").ToArray() ?? [];
-        if (notes.Length == 0) return report;
-        report.AdvisoryCount = notes.Length;
+        if (notes.Length == 0) return original;
+        var report = new UpdatePresentation
+        {
+            Heading = original.Heading, Context = original.Context, Summary = original.Summary,
+            DetailsLabel = original.DetailsLabel, Details = original.Details, LookupId = original.LookupId,
+            ConflictCount = original.ConflictCount, AdvisoryCount = notes.Length
+        };
         const string label = "ModDB game version notices";
         if (report.Details.Length > 0) report.Details += $"\n\n{label}\n";
         else report.DetailsLabel = label;

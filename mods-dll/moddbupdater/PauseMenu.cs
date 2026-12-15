@@ -1,18 +1,36 @@
 using System.Reflection;
-using System.Reflection.Emit;
 using HarmonyLib;
 using Vintagestory.API.Client;
-using Vintagestory.API.Common;
 using Vintagestory.API.Config;
 
 namespace ModDbUpdater;
 
+internal readonly record struct PausePanel(double X, double Y, double Width, double Height, bool Horizontal)
+{
+    // Logical units. Never move or cover the game's own menu, even when the GUI scale changes.
+    internal static PausePanel? Place(double screenWidth, double screenHeight,
+        double left, double top, double width, double height)
+    {
+        const double gap = 16, margin = 8, sideHeight = 92;
+        if (width <= 0 || height <= 0 || screenHeight < sideHeight + 2 * margin) return null;
+        var right = left + width;
+        var sideWidth = Math.Min(220, Math.Floor(screenWidth - right - gap - margin));
+        if (sideWidth >= 154)
+            return new(right + gap, Math.Clamp(top, margin, screenHeight - sideHeight - margin), sideWidth, sideHeight, false);
+
+        const double stripHeight = 54;
+        if (screenWidth >= 320 && top >= stripHeight + margin + gap)
+        {
+            var stripWidth = Math.Min(370, screenWidth - 2 * margin);
+            return new((screenWidth - stripWidth) / 2, top - gap - stripHeight, stripWidth, stripHeight, true);
+        }
+        return null;
+    }
+}
+
 internal sealed class PauseMenu : IDisposable
 {
-    private static readonly MethodInfo AddDisconnect = AccessTools.Method(typeof(GuiComposerHelpers),
-        nameof(GuiComposerHelpers.AddButton),
-        [typeof(GuiComposer), typeof(string), typeof(ActionConsumable), typeof(ElementBounds),
-            typeof(EnumButtonStyle), typeof(string)]);
+    private const string PanelKey = "moddbupdater-pause";
     private static PauseMenu? current;
     private readonly ICoreClientAPI api;
     private readonly Func<bool> allowed;
@@ -21,78 +39,111 @@ internal sealed class PauseMenu : IDisposable
     private readonly MethodInfo? target;
     private GuiDialog? menu;
     private GuiComposer? home;
+    private PausePanel? position;
+    private bool failed;
 
     internal PauseMenu(ICoreClientAPI api, Func<bool> allowed, Func<bool> open)
     {
         this.api = api;
         this.allowed = allowed;
         this.open = open;
-        // This hook was verified against the stock 1.22.7 client. Other builds keep the shortcut.
         var version = typeof(GameVersion).GetField(nameof(GameVersion.ShortGameVersion))?.GetRawConstantValue() as string;
         if (version != "1.22.7") return;
-        var menu = AccessTools.TypeByName("Vintagestory.Client.NoObf.GuiDialogEscapeMenu");
-        if (menu is null) return;
-        target = AccessTools.DeclaredMethod(menu, "EscapeMenuHome", Type.EmptyTypes);
+        var type = AccessTools.TypeByName("Vintagestory.Client.NoObf.GuiDialogEscapeMenu");
+        if (type is null) return;
+        target = AccessTools.DeclaredMethod(type, nameof(GuiDialog.OnRenderGUI), [typeof(float)]);
         if (target is null) return;
         try
         {
-            harmony.Patch(target, transpiler: new HarmonyMethod(typeof(PauseMenu), nameof(InsertServerMods)));
+            harmony.Patch(target, prefix: new HarmonyMethod(typeof(PauseMenu), nameof(BeforeRender)));
             current = this;
         }
-        catch (Exception ex)
-        {
-            api.Logger.Warning("[ModDB Updater] Pause-menu shortcut unavailable: {0}", ex.GetBaseException().Message);
-        }
+        catch (Exception ex) { DisablePanel(ex); }
     }
 
-    private static IEnumerable<CodeInstruction> InsertServerMods(IEnumerable<CodeInstruction> input)
+    // The game uses the same dialog for Settings and confirmation. A second composer participates
+    // in the dialog's input routing, without replacing any button, callback or bounds on the first.
+    private static void BeforeRender(GuiDialog __instance)
     {
-        var instructions = input.ToList();
-        // The home menu ends with AddButton(Disconnect), EndChildElements(), Compose().
-        var endChildren = AccessTools.Method(typeof(GuiComposer), nameof(GuiComposer.EndChildElements));
-        var compose = AccessTools.Method(typeof(GuiComposer), nameof(GuiComposer.Compose), [typeof(bool)]);
-        var matches = Enumerable.Range(0, Math.Max(0, instructions.Count - 3)).Where(i =>
-            instructions[i].Calls(AddDisconnect) && instructions[i + 1].Calls(endChildren)
-            && instructions[i + 2].opcode == OpCodes.Ldc_I4_0 && instructions[i + 3].Calls(compose)).ToArray();
-        if (matches.Length == 1)
-        {
-            instructions[matches[0]].opcode = OpCodes.Call;
-            instructions[matches[0]].operand = AccessTools.Method(typeof(PauseMenu), nameof(AddMenuButtons));
-        }
-        return instructions;
+        if (current is not { failed: false } integration) return;
+        try { integration.Sync(__instance); }
+        catch (Exception ex) { integration.DisablePanel(ex); }
     }
 
-    private static GuiComposer AddMenuButtons(GuiComposer composer, string text, ActionConsumable disconnect,
-        ElementBounds disconnectBounds, EnumButtonStyle style, string key)
+    private void Sync(GuiDialog dialog)
     {
-        if (current is { } integration && ReferenceEquals(integration.api, composer.Api)
-            && !integration.api.IsSinglePlayer && disconnect.Target is GuiDialog menu)
+        if (dialog.SingleComposer is not { DialogName: "escapemenu" } stock
+            || !ReferenceEquals(stock.Api, api) || api.IsSinglePlayer || !allowed())
         {
-            integration.menu = menu;
-            integration.home = composer;
-            if (!integration.allowed()) return composer.AddButton(text, disconnect, disconnectBounds, style, key);
-            var bounds = ElementStdBounds.MenuButton(0).WithFixedWidth(disconnectBounds.fixedWidth);
-            bounds.fixedY = disconnectBounds.fixedY - 40;
-            composer.AddButton("Server Mods", () =>
-            {
-                if (!integration.allowed() || !integration.open()) return false;
-                menu.TryClose();
-                return true;
-            }, bounds, style, "moddbupdater-servermods");
+            RemovePanel();
+            return;
         }
-        return composer.AddButton(text, disconnect, disconnectBounds, style, key);
+        var bounds = stock.Bounds;
+        var scale = GuiElement.scaled(1d);
+        var layout = PausePanel.Place(api.Render.FrameWidth / scale, api.Render.FrameHeight / scale,
+            bounds.renderX / scale, bounds.renderY / scale, bounds.OuterWidth / scale, bounds.OuterHeight / scale);
+        if (layout is not { } panel)
+        {
+            RemovePanel();
+            return;
+        }
+        if (ReferenceEquals(home, stock) && position == panel && dialog.Composers[PanelKey] is not null) return;
+        RemovePanel();
+        menu = dialog;
+        home = stock;
+        position = panel;
+        dialog.Composers[PanelKey] = ComposePanel(api, panel, () =>
+        {
+            if (dialog.SingleComposer != stock || !allowed() || !open()) return false;
+            dialog.TryClose();
+            return true;
+        });
+    }
+
+    internal static GuiComposer ComposePanel(ICoreClientAPI api, PausePanel panel, Vintagestory.API.Common.ActionConsumable open)
+    {
+        var title = panel.Horizontal ? ElementBounds.Fixed(10, 17, panel.Width * .5 - 16, 22)
+            : ElementBounds.Fixed(6, 12, panel.Width - 12, 23);
+        var button = panel.Horizontal ? ElementBounds.Fixed(panel.Width * .5, 9, panel.Width * .5 - 10, 36)
+            : ElementBounds.Fixed(12, 40, panel.Width - 24, 38);
+        var root = ElementBounds.Fixed(panel.X, panel.Y, panel.Width, panel.Height);
+        var composer = api.Gui.CreateCompo(PanelKey, root);
+        return composer.AddShadedDialogBG(ElementBounds.Fixed(0, 0, panel.Width, panel.Height), withTitleBar: false)
+            .AddStaticText("ModDB Updater", CairoFont.WhiteSmallText().WithFontSize(16).WithColor([1, .84, .56, 1]),
+                EnumTextOrientation.Center, title)
+            .AddButton("Server Mods", open, button, CairoFont.ButtonText().WithFontSize(18), EnumButtonStyle.Normal, "moddbupdater-servermods")
+            .Compose(focusFirstElement: false);
+    }
+
+    private void RemovePanel()
+    {
+        if (menu?.Composers[PanelKey] is { } panel)
+        {
+            menu.Composers.Remove(PanelKey);
+            panel.Dispose();
+        }
+        menu = null;
+        home = null;
+        position = null;
+    }
+
+    private void DisablePanel(Exception error)
+    {
+        failed = true;
+        RemovePanel();
+        api.Logger.Warning("[ModDB Updater] Pause panel unavailable: {0}", error.GetBaseException().Message);
     }
 
     internal void AccessChanged()
     {
-        if (menu is { } shown && shown.IsOpened() && shown.SingleComposer == home)
-            target?.Invoke(shown, null);
+        if (!allowed()) RemovePanel();
     }
 
     public void Dispose()
     {
         if (current != this) return;
         current = null;
-        if (target is not null) harmony.Unpatch(target, HarmonyPatchType.Transpiler, harmony.Id);
+        RemovePanel();
+        if (target is not null) harmony.Unpatch(target, HarmonyPatchType.Prefix, harmony.Id);
     }
 }

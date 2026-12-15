@@ -13,6 +13,7 @@ internal sealed class UpdaterClient : IDisposable
     private readonly ServerModsDialog dialog;
     private readonly PauseMenu pauseMenu;
     private long accessPoll;
+    private long metadataPoll;
     private long nextAccessProbeAt;
     private int sequence;
     private bool awaitingOpen;
@@ -43,6 +44,11 @@ internal sealed class UpdaterClient : IDisposable
         inWorld = true;
         PollAccess(0);
         accessPoll = api.Event.RegisterGameTickListener(PollAccess, AccessPollMs);
+        metadataPoll = api.Event.RegisterGameTickListener(_ =>
+        {
+            if (inWorld && allowed && safe.IsConnected && dialog.IsOpened())
+                dialog.PollMetadata(Environment.TickCount64);
+        }, 300);
     }
 
     private void PollAccess(float _)
@@ -81,6 +87,12 @@ internal sealed class UpdaterClient : IDisposable
     private bool Send(UpdateRequest request)
     {
         if (!safe.IsConnected) return false;
+        if (request.Action == "metadata")
+        {
+            if (!allowed || !inWorld || !dialog.IsOpened()) return false;
+            safe.SendPacketSafely(request);
+            return true;
+        }
         request.Sequence = ++sequence;
         safe.SendPacketSafely(request);
         if (dialog.IsOpened()) dialog.SetBusy(request.Action);
@@ -111,6 +123,15 @@ internal sealed class UpdaterClient : IDisposable
     private void Receive(UpdateResponse packet)
     {
         if (!inWorld) return;
+        if (packet.Sequence < 0)
+        {
+            if (allowed && dialog.ExpectsMetadata(packet.Sequence))
+            {
+                if (!packet.Allowed) DenyAccess();
+                else dialog.ReceiveMetadata(packet);
+            }
+            return;
+        }
         if (packet is { Action: "access", Sequence: 0 })
         {
             if (awaitingOpen) return;
@@ -172,6 +193,8 @@ internal sealed class UpdaterClient : IDisposable
         inWorld = false;
         if (accessPoll != 0) api.Event.UnregisterGameTickListener(accessPoll);
         accessPoll = 0;
+        if (metadataPoll != 0) api.Event.UnregisterGameTickListener(metadataPoll);
+        metadataPoll = 0;
         nextAccessProbeAt = 0;
         Reset();
     }

@@ -24,7 +24,7 @@ internal sealed partial class ServerModsDialog
         top += 38;
         var steps = new (string Title, string Text)[]
         {
-            ("Choose a version", "Use Check all in Installed. Review one update or choose Update all to review them together. Browse ModDB finds new mods."),
+            ("Choose a version", "Installed shows the versions on this server. Open Updates to review one or all available updates. Browse ModDB finds new mods."),
             ("Download and verify", "Download from a release or review your selection in Changes. The server checks ZIPs and dependencies outside Mods. Only load mods you trust."),
             ("Load on next restart", "Save the recovery steps and back up the world. Confirm to put the files in place now. Restart the server through your host."),
             ("Keep changes or roll back", "Rejoin and check the mods. Open Update status to keep changes or roll back and restart. If startup fails, stop the server and follow your saved recovery steps.")
@@ -44,7 +44,7 @@ internal sealed partial class ServerModsDialog
             x, top, contentWidth, bottom - top - 46);
         var start = section != Section.Installed || view != View.List || compactDetail ? null
             : HasTrial ? "View status" : draft.Count > 0 ? "Review changes"
-            : installed.Length == 0 ? "Browse ModDB" : installed.Any(OperatorView.Unchecked) ? "Check all" : null;
+            : installed.Length == 0 ? "Browse ModDB" : null;
         var back = view == View.Release ? "Back to release" : view == View.Versions ? "Back to versions"
             : section == Section.Browse ? "Back to browser" : section == Section.Trial ? "Back to status"
             : section == Section.Plan ? "Back to changes" : "Back to mods";
@@ -56,10 +56,7 @@ internal sealed partial class ServerModsDialog
             guide = false;
             if (HasTrial) return OpenTrial();
             if (draft.Count > 0) return SwitchSection(Section.Plan);
-            if (installed.Length == 0) return SwitchSection(Section.Browse);
-            SwitchSection(Section.Installed);
-            ResetFilters();
-            return Request("checkall");
+            return SwitchSection(Section.Browse);
         }, x + contentWidth - 153, bottom - 31, 153, "guide-start", Style.Primary);
     }
 

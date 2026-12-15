@@ -46,11 +46,18 @@ internal sealed partial class UpdaterService : IDisposable
     {
         var (action, id, releaseId) = (request.Action, request.ModId, request.ReleaseId);
         var directory = Path.GetFullPath(Path.Combine(inventory.DataPath, "ModConfig", ModId));
+        if (action == "metadata")
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(36));
+            var details = await dashboard.Lookup(inventory, request.LookupIds, timeout.Token, retry: id.Length > 0);
+            return new("", InstalledMods: details);
+        }
         if (action is "installed" or "checkall" or "check")
         {
             using var check = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             check.CancelAfter(TimeSpan.FromMinutes(2));
-            var rows = action == "installed" ? dashboard.Snapshot(inventory)
+            var rows = action == "installed" ? dashboard.Snapshot(inventory, queueDetails: true)
                 : await dashboard.Refresh(inventory, check.Token, action == "check" ? id : null);
             var text = string.Join('\n', rows.Where(row => action != "check" || row.Id == id).Select(row => $"{row.Label} · {row.Status}"));
             var warning = inventory.SkippedEntries > 0
@@ -58,7 +65,7 @@ internal sealed partial class UpdaterService : IDisposable
             if (warning.Length > 0) text += $"\n{warning}";
             var trialInfo = TrialBanner(inventory, directory);
             return new UpdaterResult(text, InstalledMods: rows, TrialSummary: trialInfo.Summary,
-                Presentation: Compatibility.Audit(inventory, rows),
+                Presentation: Compatibility.Audit(inventory),
                 TrialState: trialInfo.State, GameVersion: inventory.Game, InventoryWarning: warning);
         }
         if (!mutex.Wait(0)) return new("Another mod update is in progress. Please wait for it to finish.");

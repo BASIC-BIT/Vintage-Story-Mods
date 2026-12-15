@@ -16,18 +16,83 @@ internal sealed partial class ServerModsDialog
     private UpdatePresentation? inventoryReport;
     private float installedScroll;
     private int filterRevision;
-    private int checkNotice;
+    private readonly InventoryLookup lookup = new();
+    private bool metadataChanged;
+    private string retryId = "";
+    private float notesScroll;
+    private string notesFor = "";
+    private UpdatePresentation? dependencyReport;
     private string previousSelection = "";
     private float previousScroll;
 
-    private string InventorySummary() =>
-        inventorySearch.Length > 0 || updatesOnly ? $"{VisibleInventory().Length} of {installed.Length} shown"
-            : OperatorView.Summary(installed);
+    private string InventorySummary()
+    {
+        var pendingCount = installed.Count(item => item.DetailsPending);
+        var summary = inventorySearch.Length > 0 || updatesOnly
+            ? $"{VisibleInventory().Length} of {installed.Length} shown" : $"{installed.Length} installed";
+        return pendingCount == 0 ? summary : $"{summary}  ·  Loading from ModDB ({pendingCount} left)";
+    }
+
+    internal bool ExpectsMetadata(int number) => IsOpened() && lookup.Expects(number);
+
+    internal void ReceiveMetadata(UpdateResponse packet)
+    {
+        metadataChanged |= lookup.Complete(installed, packet.Sequence, packet.InstalledMods);
+    }
+
+    internal void PollMetadata(long now)
+    {
+        metadataChanged |= lookup.Expire(installed, now);
+        if (Busy || Loading || section != Section.Installed || guide || report is not null || decision is not null
+            || view != View.List || inventoryFailed || typedSearch != inventorySearch || capi.Input.MouseButton.Left) return;
+        if (metadataChanged)
+        {
+            metadataChanged = false;
+            PreserveInventoryFocus();
+            SelectFirstVisible();
+            Redraw();
+        }
+        if (lookup.InFlight || !installed.Any(row => row.DetailsPending)) return;
+        var retry = retryId.Length > 0;
+        var ids = retry ? [retryId] : InventoryLookup.Next(installed, installedId, inventorySearch, (int)(installedScroll / 50));
+        if (ids.Length == 0) return;
+        var request = lookup.Start(ids, now);
+        request.ModId = retryId;
+        retryId = "";
+        if (!send(request)) metadataChanged = lookup.Complete(installed, request.Sequence, []);
+    }
+
+    private bool RetryDetails(InstalledModEntry item)
+    {
+        if (retryId.Length > 0 || item.DetailsPending) return false;
+        item.DetailsPending = true;
+        retryId = item.Id;
+        Redraw();
+        return true;
+    }
+
+    private void PreserveInventoryFocus()
+    {
+        if (focusAfterCompose is not null || SingleComposer?.CurrentTabIndexElement is not { HasFocus: true } current) return;
+        if (current is GuiElementTextInput input)
+        {
+            searchCaret = input.CaretPosInLine;
+            focusAfterCompose = "installed-search";
+            return;
+        }
+        string[] controls = ["updates-filter", "compatibility", "update-all", "versions", "check", "guide",
+            "section-Installed", "section-Browse", "section-Plan", "section-Trial", "clear-search", "installed-back", "notes-scroll"];
+        focusAfterCompose = controls.Concat(rowKeys).FirstOrDefault(key => SingleComposer.GetElement(key) == current);
+    }
 
     private void ClearInventory()
     {
         installed = [];
-        inventoryReport = null;
+        inventoryReport = dependencyReport = null;
+        lookup.Reset();
+        metadataChanged = false;
+        retryId = notesFor = "";
+        notesScroll = 0;
         previousSelection = installedId = typedSearch = inventorySearch = inventoryMessage = "";
         updatesOnly = inventoryFailed = false;
         installedScroll = previousScroll = 0;
@@ -44,28 +109,12 @@ internal sealed partial class ServerModsDialog
             if (section == Section.Installed) ClearVersions();
             return;
         }
-        inventoryReport = packet.Presentation;
+        lookup.Reset();
+        metadataChanged = false;
+        retryId = "";
+        dependencyReport = packet.Presentation;
         installed = packet.InstalledMods.DistinctBy(item => item.Id).ToArray();
-        if (packet.Action is "checkall" or "check")
-        {
-            ClearVersions();
-            if (installed.Length > 0 && installed.All(item => item.Status is "Pinned" or "Blocked" && item.CheckedAt == ""))
-                feedback = "No eligible ZIPs to check.";
-            else if (installed.Any(item => item.ReusedCheck))
-            {
-                const string recent = "Showing checks from the last 30 seconds.";
-                feedback = recent;
-                var notice = ++checkNotice;
-                capi.Event.RegisterCallback(_ =>
-                {
-                    if (notice != checkNotice || feedback != recent) return;
-                    feedback = "";
-                    Redraw();
-                }, 4000);
-            }
-        }
         SelectFirstVisible();
-        if (packet.Action == "check") focusAfterCompose = "check";
     }
 
     private InstalledModEntry[] VisibleInventory() => OperatorView.Filter(installed, inventorySearch, updatesOnly);
@@ -182,10 +231,12 @@ internal sealed partial class ServerModsDialog
         if (!detailOnly)
         {
             var updateCount = rows.Count(row => OperatorView.HasUpdate(row) && row.AvailableReleaseId > 0);
-            var batch = !HasTrial && updateCount > 0;
+            var loading = installed.Any(item => item.DetailsPending);
+            var batch = updatesOnly && !HasTrial && updateCount > 0 && !loading;
+            inventoryReport = dependencyReport is null ? null : Compatibility.WithAdvisories(dependencyReport, installed);
             var audit = inventoryReport is not null;
-            var wrap = width - listWidth < 235 + (batch ? 138 : 0) + (audit ? 129 : 0);
-            var space = compact ? width - 202 : listWidth;
+            var wrap = width - listWidth < 140 + (updatesOnly ? 138 : 0) + (audit ? 129 : 0);
+            var space = compact ? width - 123 : listWidth;
             var canClear = inventorySearch.Length > 0 && space >= 160;
             var searchWidth = space - (canClear ? 61 : 0);
             composer.AddTextInput(ElementBounds.Fixed(0, top, searchWidth, 31), OnInventoryText, CairoFont.TextInput(), "installed-search");
@@ -203,15 +254,12 @@ internal sealed partial class ServerModsDialog
                     focusAfterCompose = "installed-search";
                     return true;
                 }, space - 56, top, 56, "clear-search");
-            var filterWidth = compact ? 99 : 120;
-            var checkWidth = compact ? 89 : 101;
-            var filterLabel = compact ? "Updates" : updatesOnly ? "Updates only" : OperatorView.UpdateFilter(rows);
-            var align = width - checkWidth - filterWidth - 7;
+            var filterWidth = compact ? 116 : 125;
+            var filterLabel = OperatorView.UpdateFilter(installed);
+            var align = width - filterWidth;
             Button(composer, filterLabel, ToggleUpdates, align, top, filterWidth, "updates-filter",
-                updatesOnly ? Style.SelectedTab : Style.Secondary);
-            Button(composer, "Check all", () => Request("checkall"), width - checkWidth, top, checkWidth, "check-all",
-                installed.Any(OperatorView.Unchecked) ? Style.Primary : Style.Secondary);
-            if (wrap && (batch || audit))
+                updatesOnly ? Style.SelectedTab : Style.Secondary, icon: updatesOnly ? Icon.Check : Icon.None);
+            if (wrap && (updatesOnly || audit))
             {
                 top += 38;
                 align = width + 7;
@@ -227,7 +275,7 @@ internal sealed partial class ServerModsDialog
                 var issues = report.ConflictCount;
                 Button(composer, issues > 0 ? $"Conflicts ({issues})"
                     : report.AdvisoryCount > 0 ? $"Notices ({report.AdvisoryCount})" : "Compatibility",
-                    () => OpenReport(report), wrap ? 0 : align - 129, top, 122, "compatibility",
+                    () => OpenReport(report), wrap ? 0 : listWidth + 16, top, 122, "compatibility",
                     issues > 0 || report.AdvisoryCount > 0 ? Style.Caution : Style.Secondary);
             }
             top += 43;
@@ -235,8 +283,9 @@ internal sealed partial class ServerModsDialog
         if (selected is null)
         {
             var search = inventorySearch.Trim().Length > 0;
-            AddEmpty(composer, search ? "No matching mods" : "No confirmed updates",
-                search ? "" : OperatorView.EmptyUpdates(installed),
+            var finding = updatesOnly && installed.Any(row => row.DetailsPending);
+            AddEmpty(composer, finding ? "Looking for updates…" : search ? "No matching mods" : "No confirmed updates",
+                finding ? InventorySummary() : search ? "" : OperatorView.EmptyUpdates(installed),
                 "Clear filters", ResetFilters, top, width, bottom);
             return;
         }
@@ -246,14 +295,13 @@ internal sealed partial class ServerModsDialog
             AddRows(composer, rows.Select(entry =>
             {
                 var selectedVersion = draft.GetValueOrDefault(entry.Id);
-                var status = selectedVersion is null ? OperatorView.RowStatus(entry) : OperatorView.SelectedVersion(selectedVersion);
-                if (selectedVersion is not null && OperatorView.NeedsAttention(entry))
-                    status += "  ·  " + OperatorView.RowStatus(entry);
+                var status = updatesOnly ? $"{entry.Version} → {entry.AvailableVersion}" : OperatorView.InstalledStatus(entry);
+                if (selectedVersion is not null) status = $"{entry.Version}  ·  {OperatorView.SelectedVersion(selectedVersion)}";
+                var unavailable = entry.Stale || entry.Status == "Check failed";
+                var icon = entry.DetailsPending ? Icon.Clock : selectedVersion is not null ? Icon.Check
+                    : unavailable ? Icon.Caution : updatesOnly ? Icon.Up : Icon.Package;
                 return new Row(entry.Id, OperatorView.Name(entry), status,
-                    OperatorView.NeedsAttention(entry) ? Warning : selectedVersion is not null ? Accent
-                    : OperatorView.HasUpdate(entry) ? Positive : Muted,
-                    OperatorView.NeedsAttention(entry) ? Icon.Caution : selectedVersion is not null ? Icon.Check
-                    : OperatorView.HasUpdate(entry) ? Icon.Up : Icon.None);
+                    unavailable ? Warning : selectedVersion is not null ? Accent : updatesOnly ? Positive : Muted, icon);
             }).ToArray(), installedId, SelectInstalled, installedScroll, offset => installedScroll = offset,
                 "installed-", 0, top, listWidth, bottom - top);
             if (compact) return;
@@ -277,52 +325,53 @@ internal sealed partial class ServerModsDialog
 
     private void AddModOverview(GuiComposer composer, InstalledModEntry item, double x, double top, double width, double bottom)
     {
-        var available = OperatorView.HasUpdate(item);
-        var uncheckedMod = OperatorView.Unchecked(item);
+        var update = updatesOnly && OperatorView.HasUpdate(item);
         var actionTop = bottom - 31;
-        var room = actionTop - top;
         var version = item.Version.Length > 0 ? $"Installed {item.Version}  ·  {item.Id}" : item.Id;
-        top = AddModHeader(composer, OperatorView.Name(item), version, x, top, width, room);
-        var end = actionTop - 12;
-        var canReview = item.Status != "Pinned" && (item.Status != "Blocked" || item.CheckedAt.Length > 0);
-        var status = uncheckedMod ? "Not checked" : available ? $"{item.AvailableVersion} available" : OperatorView.RowStatus(item);
-        if (item.Status == "Blocked" && item.AvailableVersion.Length > 0 && !item.Stale)
-            status = $"{item.AvailableVersion} unavailable";
-        var statusColor = available ? Positive : OperatorView.NeedsAttention(item) ? Warning : White;
-        Caption(composer, "ModDB", Detail(), x, top + 2, 83);
-        Caption(composer, status, Body(statusColor), x + 89, top, width - 89);
-        top += 24;
-        if (end - top >= 45 && DateTimeOffset.TryParseExact(item.CheckedAt, "O", CultureInfo.InvariantCulture,
-                DateTimeStyles.None, out var stamp))
+        top = AddModHeader(composer, OperatorView.Name(item), version, x, top, width, actionTop - top);
+        var end = actionTop - 10;
+        var unavailable = item.Stale || item.Status == "Check failed";
+        var published = DateOnly.TryParseExact(item.Published, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var date) ? date.ToString("MMM d, yyyy", CultureInfo.InvariantCulture) : "";
+        if (end - top >= 65 && (update || published.Length > 0 || item.DetailsPending))
         {
-            Caption(composer, item.Stale ? "Last result" : "Last check", Detail(), x, top + 2, 83);
-            Caption(composer, $"{stamp.ToLocalTime():g}", Body(), x + 89, top, width - 89);
-            top += 24;
+            Caption(composer, update ? "Available" : "Released", Detail(), x, top + 2, 84);
+            Caption(composer, update ? item.AvailableVersion : published.Length > 0 ? published : "…",
+                Body(update ? Positive : White), x + 89, top, width - 89);
+            top += 26;
         }
-        if (end - top >= 20 && (OperatorView.NeedsAttention(item) || item.Status == "Pinned"))
-            top = AddText(composer, item.CheckDetail, Body(), x, top, width, Math.Min(80, end - top));
-        if (end - top >= 25 && item.GameAdvisory.Length > 0)
-            top = AddText(composer, item.GameAdvisory, Detail(Warning), x, top, width, Math.Min(52, end - top));
-        top += 9;
-        if (end - top >= 45 && draft.TryGetValue(item.Id, out var change))
+        if (!update && item.Stale && item.InstalledNotes.Length > 0 && end - top >= 72)
         {
-            Caption(composer, "Selected version", Detail(Positive), x, top, width);
-            Caption(composer, change.Label, Body(), x, top + 21, width);
+            Caption(composer, "ModDB unavailable · saved release notes", Detail(Warning), x, top, width);
+            top += 22;
         }
-        else if (end - top >= 88 && available && item.ReleasePreview.Length > 0)
+
+        var label = update ? $"What’s new in {item.AvailableVersion}" : $"Changelog for {item.Version}";
+        var notes = update ? item.ReleasePreview.Length > 0 ? item.ReleasePreview : "No changelog for this release."
+            : OperatorView.Notes(item);
+        var identity = $"{item.Id}@{(update ? item.AvailableVersion : item.Version)}";
+        if (identity != notesFor)
         {
-            Caption(composer, $"What’s new in {item.AvailableVersion}", Body(Accent), x, top, width);
+            notesFor = identity;
+            notesScroll = 0;
+        }
+        if (end - top >= 62)
+        {
+            Caption(composer, label, Body(Accent), x, top, width);
             top += 25;
+        }
+        if (end - top >= 30)
+        {
             composer.AddInset(ElementBounds.Fixed(x, top, width, end - top), 2);
-            AddText(composer, item.ReleasePreview, Body(), x + 10, top + 8, width - 20, end - top - 16);
+            AddText(composer, notes, Body(), x + 10, top + 7, width - 20, end - top - 14, rememberNotes: true);
         }
         Button(composer, "All versions", () => Request("versions"), x, actionTop, 122, "versions");
-        if (canReview && (compactDetail || installed.Length > 1 || !uncheckedMod))
-        {
-            var actionWidth = Math.Min(191, width - 130);
-            Button(composer, OperatorView.ReviewLabel(item),
-                () => available ? Request("review", item.AvailableReleaseId) : Request("check"),
-                x + width - actionWidth, actionTop, actionWidth, "check", available || compactDetail && uncheckedMod ? Style.Primary : Style.Secondary);
-        }
+        var actionWidth = Math.Min(191, width - 130);
+        if (update)
+            Button(composer, OperatorView.ReviewLabel(item), () => Request("review", item.AvailableReleaseId),
+                x + width - actionWidth, actionTop, actionWidth, "check", Style.Primary);
+        else if (unavailable && !item.DetailsPending)
+            Button(composer, "Retry ModDB", () => RetryDetails(item), x + width - actionWidth, actionTop,
+                actionWidth, "check", enabled: retryId.Length == 0);
     }
 }

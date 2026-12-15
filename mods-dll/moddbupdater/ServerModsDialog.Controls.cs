@@ -29,6 +29,8 @@ internal sealed partial class ServerModsDialog
     {
         private LoadedTexture texture = new(client);
         private bool pressed;
+        internal ElementBounds? Viewport { get; init; }
+        private bool needsTexture;
         private bool hovered;
         public GuiElementHoverText? Hint { get; set; }
 
@@ -38,6 +40,14 @@ internal sealed partial class ServerModsDialog
         public override void ComposeElements(Context context, ImageSurface surface)
         {
             Bounds.CalcWorldBounds();
+            // Large inventories keep all keyboard targets but only draw visible row textures.
+            needsTexture = true;
+            if (Viewport is null) DrawTexture();
+        }
+
+        private void DrawTexture()
+        {
+            needsTexture = false;
             var w = (int)Bounds.OuterWidth;
             var h = (int)Bounds.OuterHeight;
             using var canvas = new ImageSurface(Format.Argb32, w, h);
@@ -108,6 +118,9 @@ internal sealed partial class ServerModsDialog
 
         public override void RenderInteractiveElements(float deltaTime)
         {
+            if (Viewport is { } clip && (Bounds.renderY + Bounds.OuterHeight <= clip.renderY ||
+                Bounds.renderY >= clip.renderY + clip.OuterHeight)) return;
+            if (needsTexture) DrawTexture();
             api.Render.Render2DTexturePremultipliedAlpha(texture.TextureId, Bounds);
             if (thumbnail?.Invoke() is { TextureId: > 0 } art)
                 RenderImage(api, art, Bounds.renderX + scaled(8), Bounds.renderY, scaled(38), Bounds.OuterHeight - scaled(1));
@@ -187,7 +200,8 @@ internal sealed partial class ServerModsDialog
         composer.AddStaticText(FitLabel(font, label, width - 4), font, orientation, ElementBounds.Fixed(x, top, width, 22));
     }
 
-    private double AddText(GuiComposer composer, string text, CairoFont font, double x, double top, double width, double maxHeight)
+    private double AddText(GuiComposer composer, string text, CairoFont font, double x, double top, double width,
+        double maxHeight, bool rememberNotes = false)
     {
         if (string.IsNullOrWhiteSpace(text) || maxHeight <= 0) return top;
         var draw = new TextDrawUtil();
@@ -211,10 +225,21 @@ internal sealed partial class ServerModsDialog
         var clip = ElementBounds.Fixed(x, top, textWidth + 3, viewport);
         var bounds = ElementBounds.Fixed(0, 0, textWidth, measured);
         var content = new GuiElementRichtext(capi, [new RichTextComponent(capi, wrapped, font)], bounds);
-        var scrollbar = new PanelScrollbar(capi, offset => Scroll(bounds, offset),
-            ElementBounds.Fixed(x + width - 14, top, 13, viewport), clip);
-        composer.BeginClip(clip).AddInteractiveElement(content).EndClip().AddInteractiveElement(scrollbar);
-        afterCompose.Add(() => scrollbar.SetHeights((float)viewport, (float)measured));
+        var scrollbar = new PanelScrollbar(capi, offset =>
+        {
+            if (rememberNotes) notesScroll = offset;
+            Scroll(bounds, offset);
+        }, ElementBounds.Fixed(x + width - 14, top, 13, viewport), clip);
+        composer.BeginClip(clip).AddInteractiveElement(content).EndClip()
+            .AddInteractiveElement(scrollbar, rememberNotes ? "notes-scroll" : null);
+        afterCompose.Add(() =>
+        {
+            var saved = notesScroll;
+            scrollbar.SetHeights((float)viewport, (float)measured);
+            if (!rememberNotes) return;
+            scrollbar.CurrentYPosition = Math.Clamp(saved, 0, (float)(measured - viewport));
+            scrollbar.TriggerChanged();
+        });
         return top + viewport;
     }
 
@@ -239,7 +264,7 @@ internal sealed partial class ServerModsDialog
                 entry.Label, entry.Status, entry.Id == selected ? Style.SelectedRow : Style.Row,
                 entry.Color, () => !Busy && select(entry.Id), entry.Thumbnail == "" ? Icon.Package : entry.Symbol,
                 entry.Thumbnail is { Length: > 0 } url ? () => Thumbnail(url) : null)
-            { Enabled = !Busy };
+            { Enabled = !Busy, Viewport = clip };
             composer.AddInteractiveElement(button, keyPrefix + entry.Id);
             y += rowHeight;
         }

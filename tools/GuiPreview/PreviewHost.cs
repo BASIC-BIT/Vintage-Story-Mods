@@ -27,6 +27,8 @@ public sealed class PreviewHost : IDisposable
     private readonly List<GuiDialog> loaded = [], opened = [];
     private readonly Dictionary<string, object> settingsValues = new() { ["guiScale"] = 1f, ["dialogTransparency"] = 0.8f, ["showBlockInteractionHelp"] = true, ["language"] = "en" };
     private int mouseX = -1, mouseY = -1;
+    private readonly Queue<Action> pendingTasks = new();
+    private readonly MouseButtonState mouseButtons = new();
     private long elapsed;
     private bool disposed;
     private readonly float oldScale;
@@ -68,6 +70,12 @@ public sealed class PreviewHost : IDisposable
             services["Gui"] = Proxy<IGuiAPI>("Gui", Gui);
             services["Render"] = Proxy<IRenderAPI>("Render", Render);
             services["Input"] = Proxy<IInputAPI>("Input", Input);
+            services["Event"] = Proxy<IClientEventAPI>("Event", (m, a) =>
+            {
+                if (m.Name != "EnqueueMainThreadTask") return Unknown(m);
+                pendingTasks.Enqueue((Action)a[0]!);
+                return null;
+            });
             services["Assets"] = Proxy<IAssetManager>("Assets", Assets);
             services["Logger"] = Proxy<ILogger>("Logger", Log);
             services["Settings"] = Proxy<ISettings>("Settings", Settings);
@@ -104,7 +112,7 @@ public sealed class PreviewHost : IDisposable
         if (m.Name is "Debug" or "VerboseDebug" or "Notification" or "Warning" or "Event" or "Audit") { RecordedEffects.Add("log:" + m.Name + ":" + string.Join(" ", a.Select(v => v?.ToString()))); return null; }
         return Unknown(m);
     }
-    private object? Input(MethodInfo m, object?[] a) => m.Name switch { "get_MouseX" => mouseX, "get_MouseY" => mouseY, "get_KeyboardKeyStateRaw" or "get_KeyboardKeyState" => new bool[512], "GetHotKeyByCode" => null, "get_MouseGrabbed" => false, _ => Unknown(m) };
+    private object? Input(MethodInfo m, object?[] a) => m.Name switch { "get_MouseButton" => mouseButtons, "get_MouseX" => mouseX, "get_MouseY" => mouseY, "get_KeyboardKeyStateRaw" or "get_KeyboardKeyState" => new bool[512], "GetHotKeyByCode" => null, "get_MouseGrabbed" => false, _ => Unknown(m) };
     private object? Settings(MethodInfo m, object?[] a) => m.Name switch
     {
         "get_Bool" => Setting<bool>(),
@@ -225,6 +233,13 @@ public sealed class PreviewHost : IDisposable
         }
         scissor.Push(b!);
     }
+    public void FlushMainThreadTasks()
+    {
+        // Run the same queued frame boundary as the client, without synthesizing future timer ticks.
+        var count = pendingTasks.Count;
+        for (var i = 0; i < count; i++) pendingTasks.Dequeue()();
+    }
+
     public void SetMouse(int x, int y) { mouseX = x; mouseY = y; }
     public void SetClock(long milliseconds) => elapsed = milliseconds;
     public void RenderGuiDialog(GuiDialog dialog, float deltaTime = 1f / 60) { Canvas.Clear(30, 30, 30, 255); dialog.OnRenderGUI(deltaTime); dialog.OnFinalizeFrame(deltaTime); }

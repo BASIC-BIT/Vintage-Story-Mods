@@ -7,19 +7,57 @@ namespace ModDbUpdater;
 
 internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
 {
-    private const int MaxConcurrentChecks = 4;
+    private const int MaxConcurrentChecks = InventoryLookup.BatchSize;
+    private static readonly TimeSpan AutomaticRefresh = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan CheckCooldown = TimeSpan.FromSeconds(30);
     private readonly TimeProvider timeProvider = clock ?? TimeProvider.System;
     private readonly SemaphoreSlim refresh = new(1);
     private readonly ConcurrentDictionary<CheckKey, CheckResult> cache = new();
     private long completedRefresh;
 
-    internal InstalledModEntry[] Snapshot(Inventory inventory) =>
-        Rows(inventory).Select(row => Entry(inventory, row)).ToArray();
-
-    internal async Task<InstalledModEntry[]> Refresh(Inventory inventory, CancellationToken cancel, string? onlyId = null)
+    internal InstalledModEntry[] Snapshot(Inventory inventory, bool queueDetails = false)
     {
         var rows = Rows(inventory);
+        var entries = rows.Select(row => Entry(inventory, row)).ToArray();
+        if (!queueDetails) return entries;
+
+        // Keep the first reply small even when the cache contains a changelog for every mod.
+        // A deferred cache hit can be served without another ModDB request.
+        var remaining = 16_000;
+        var now = timeProvider.GetUtcNow();
+        for (var i = 0; i < entries.Length; i++)
+        {
+            var item = entries[i];
+            item.DetailsPending = rows[i].Status is null && (OperatorView.Unchecked(item)
+                || !cache.TryGetValue(rows[i].Key, out var prior) || Due(prior, now, automatic: true));
+            if (item.InstalledNotes.Length > remaining)
+            {
+                item.InstalledNotes = "";
+                item.DetailsPending = true;
+            }
+            remaining -= item.InstalledNotes.Length;
+        }
+        return entries;
+    }
+
+    private static bool Due(CheckResult cached, DateTimeOffset now, bool automatic) =>
+        now - cached.LastAttempt >= (automatic && !cached.Stale && cached.Status != "Check failed"
+            ? AutomaticRefresh : CheckCooldown);
+
+    internal async Task<InstalledModEntry[]> Lookup(Inventory inventory, string[] ids, CancellationToken cancel, bool retry = false)
+    {
+        if (!InventoryLookup.ValidBatch(ids)) throw new ArgumentException("Invalid metadata batch.", nameof(ids));
+        var result = await Refresh(inventory, cancel, onlyId: retry && ids.Length == 1 ? ids[0] : null,
+            batch: ids.ToHashSet(StringComparer.Ordinal));
+        cancel.ThrowIfCancellationRequested();
+        return result;
+    }
+
+    internal async Task<InstalledModEntry[]> Refresh(Inventory inventory, CancellationToken cancel, string? onlyId = null,
+        HashSet<string>? batch = null)
+    {
+        var all = Rows(inventory);
+        var rows = batch is null ? all : all.Where(row => batch.Contains(row.Key.Id)).ToArray();
         var requestedAfter = Volatile.Read(ref completedRefresh);
         try
         {
@@ -33,7 +71,7 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
         var revision = completedRefresh + 1;
         try
         {
-            var activeKeys = rows.Select(row => row.Key).ToHashSet();
+            var activeKeys = all.Select(row => row.Key).ToHashSet();
             foreach (var key in cache.Keys)
                 if (!activeKeys.Contains(key)) cache.TryRemove(key, out _);
 
@@ -42,7 +80,7 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
             // for the same row still share a completed attempt.
             var uncheckedRows = rows.Where(row => row.Status is null && (onlyId is null || row.Key.Id == onlyId)
                 && (!cache.TryGetValue(row.Key, out var cached) || (cached.Revision <= requestedAfter
-                    && (now - cached.LastAttempt >= CheckCooldown
+                    && (Due(cached, now, automatic: batch is not null)
                         || onlyId is not null && (cached.Stale || cached.Status == "Check failed")))));
             await Parallel.ForEachAsync(uncheckedRows, new ParallelOptions
             {
@@ -67,21 +105,23 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
     private async ValueTask Check(CheckKey key, long revision, CancellationToken cancel)
     {
         var time = timeProvider.GetUtcNow();
+        Release? local = null;
         try
         {
             var releases = await modDb.Releases(key.Id, key.Version, key.Game, cancel);
             var advisory = GameAdvisory(releases.Catalog, key.Version, key.Game);
+            local = InstalledRelease(releases.Catalog, key.Version);
             if (releases.Exact.FirstOrDefault() is { } selected)
             {
                 try
                 {
                     await modDb.Resolve(key.Id, selected, cancel);
                     cache[key] = new("Update available", selected.Version, "", time, time, false, revision,
-                        selected.Id, Preview(selected.Changelog), advisory);
+                        selected.Id, Preview(selected.Changelog), advisory, local);
                 }
                 catch (InvalidOperationException error)
                 {
-                    cache[key] = new("Blocked", selected.Version, error.Message, time, time, false, revision, Advisory: advisory);
+                    cache[key] = new("Blocked", selected.Version, error.Message, time, time, false, revision, Advisory: advisory, Installed: local);
                 }
 
                 return;
@@ -98,17 +138,26 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
                 SemVer.TryParse(entry.Release.Version.TrimStart('v'), out var version)
                 && version.CompareTo(installed) > 0);
             cache[key] = blocked is null
-                ? new("Current", "", "No newer release listed on ModDB.", time, time, false, revision, Advisory: advisory)
-                : new("Blocked", blocked.Release.Version, blocked.BlockReason ?? "No eligible ZIP.", time, time, false, revision, Advisory: advisory);
+                ? new("Current", "", "No newer release listed on ModDB.", time, time, false, revision, Advisory: advisory, Installed: local)
+                : new("Blocked", blocked.Release.Version, blocked.BlockReason ?? "No eligible ZIP.", time, time, false, revision, Advisory: advisory, Installed: local);
         }
         catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or JsonException
             || error is OperationCanceledException)
         {
-            const string detail = "The ModDB check failed.";
+            // A failed download-link lookup must not discard an already matched installed release.
+            var detail = local is null ? "The ModDB check failed." : "Couldn’t verify the newer release on ModDB.";
             cache[key] = cache.TryGetValue(key, out var previous) && previous.Status != "Check failed"
-                ? previous with { Stale = true, Revision = revision, LastAttempt = time }
-                : new("Check failed", "", detail, time, time, false, revision);
+                ? previous with { Stale = true, Revision = revision, LastAttempt = time, Installed = local ?? previous.Installed }
+                : new("Check failed", "", detail, time, time, false, revision, Installed: local);
         }
+    }
+
+    internal static Release? InstalledRelease(ListedRelease[] catalog, string version)
+    {
+        // SemVer precedence ignores build metadata. Two builds can have different notes.
+        var matches = catalog.Where(item => item.Release.Version.TrimStart('v') == version.TrimStart('v'))
+            .Select(item => item.Release).Take(2).ToArray();
+        return matches is [var match] ? match : null;
     }
 
     internal static string GameAdvisory(ListedRelease[] catalog, string version, string game)
@@ -177,6 +226,9 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
             Id = row.Mod.Id,
             Name = row.Mod.Name,
             Version = row.Mod.Version,
+            InstalledReleaseId = result?.Installed?.Id ?? 0,
+            Published = result?.Installed?.Published ?? "",
+            InstalledNotes = result?.Installed?.Changelog ?? "",
             AvailableReleaseId = result?.ReleaseId ?? 0,
             ReleasePreview = result is { Stale: false } ? result.Preview : "",
             Label = $"{row.Mod.Name} [{row.Mod.Id}] {row.Mod.Version}"
@@ -194,5 +246,5 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
     private sealed record Row(CheckKey Key, Installed Mod, string? Status, string Detail);
     private readonly record struct CheckKey(string Id, string Version, string Game, string Path);
     private sealed record CheckResult(string Status, string Version, string Detail,
-        DateTimeOffset CheckedAt, DateTimeOffset LastAttempt, bool Stale, long Revision, int ReleaseId = 0, string Preview = "", string Advisory = "");
+        DateTimeOffset CheckedAt, DateTimeOffset LastAttempt, bool Stale, long Revision, int ReleaseId = 0, string Preview = "", string Advisory = "", Release? Installed = null);
 }

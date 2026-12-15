@@ -176,6 +176,114 @@ public sealed class UpdateDashboardTests
         Assert.Equal(8, handler.Requests.Count);
     }
 
+    [Fact]
+    public async Task InstalledReleaseUsesItsOwnDateAndChangelogEvenWhenThereIsAnUpdate()
+    {
+        using var handler = new Handler((request, _) => Task.FromResult(request.RequestUri!.AbsolutePath switch
+        {
+            "/api/mod/probe" => Json("""
+                {"mod":{"releases":[
+                  {"modidstr":"probe","modversion":"2.0.0","releaseid":100,"fileid":200,"filename":"probe.zip",
+                   "created":"2026-12-08 22:39:07","tags":["1.22.7"],"changelog":"Upcoming changes."},
+                  {"modidstr":"probe","modversion":"1.0.0","releaseid":99,"fileid":199,"filename":"old.zip",
+                   "created":"2026-11-27 23:59:59","tags":["1.22.7"],"changelog":"<p>Already installed.</p>"}
+                ]}}
+                """),
+            "/api/v2/mods/install-information" => Json("""
+                {"data":{"probe":{"fileName":"probe.zip","fileUrl":"/download/200/probe.zip"}}}
+                """),
+            _ => throw new InvalidOperationException("Out of scope")
+        }));
+        using var source = new ModDb(handler);
+        var clock = new TestClock();
+        var dashboard = new UpdateDashboard(source, clock);
+        var inventory = InventoryFor(["pinned"], [Mod("probe"), Mod("pinned"), Mod("unseen")]);
+        var initial = dashboard.Snapshot(inventory, queueDetails: true);
+        Assert.True(Row(initial, "probe").DetailsPending);
+        Assert.False(Row(initial, "pinned").DetailsPending);
+        Assert.Empty(handler.Requests);
+        var cancel = TestContext.Current.CancellationToken;
+        var item = Assert.Single(await dashboard.Lookup(inventory, ["probe"], cancel));
+        Assert.Equal(99, item.InstalledReleaseId);
+        Assert.Equal("2026-11-27", item.Published);
+        Assert.Equal("Already installed.", OperatorView.Notes(item));
+        Assert.Equal(100, item.AvailableReleaseId);
+        Assert.Equal("Upcoming changes.", item.ReleasePreview);
+        Assert.Equal("1.0.0", OperatorView.InstalledStatus(item));
+        Assert.False(item.DetailsPending);
+        Assert.True(OperatorView.HasUpdate(item));
+
+        clock.UtcNow += TimeSpan.FromMinutes(2);
+        Assert.False(Row(dashboard.Snapshot(inventory, true), "probe").DetailsPending);
+        Assert.Empty(await dashboard.Lookup(inventory, ["notinstalled"], cancel));
+        await dashboard.Lookup(inventory, ["probe"], cancel);
+        Assert.Equal(2, handler.Requests.Count);
+        clock.UtcNow += TimeSpan.FromMinutes(4);
+        var pending = Row(dashboard.Snapshot(inventory, true), "probe");
+        Assert.True(pending.DetailsPending);
+        Assert.False(OperatorView.HasUpdate(pending));
+        Assert.Equal("Already installed.", OperatorView.Notes(pending));
+        Assert.Empty(OperatorView.SuggestedUpdates([pending], new Dictionary<string, ChangeTarget>()));
+    }
+
+    [Fact]
+    public async Task UnparseableDatesAndAmbiguousBuildsNeverBorrowNewerReleaseInformation()
+    {
+        using var handler = new Handler((_, _) => Task.FromResult(Json("""
+            {"mod":{"releases":[
+              {"modidstr":"probe","modversion":"1.0.0","releaseid":1,"created":"yesterday","changelog":"A"},
+              {"modidstr":"probe","modversion":"1.0.0+local","releaseid":2,"created":"2026-02-31","changelog":"B"}
+            ]}}
+            """)));
+        using var source = new ModDb(handler);
+        var list = await source.Releases("probe", "1.0.0", "1.22.7", TestContext.Current.CancellationToken);
+        Assert.All(list.Catalog, item => Assert.Empty(item.Release.Published));
+        Assert.Equal("A", UpdateDashboard.InstalledRelease(list.Catalog, "v1.0.0")?.Changelog);
+        Assert.Null(UpdateDashboard.InstalledRelease(list.Catalog, "1.0.0+other"));
+        Assert.Null(UpdateDashboard.InstalledRelease([..list.Catalog, ..list.Catalog], "1.0.0"));
+    }
+
+    [Fact]
+    public async Task RetryCanRecoverOneFailedLookupWithoutRefetchingTheInventory()
+    {
+        var offline = true;
+        using var handler = new Handler((_, _) => Task.FromResult(offline
+            ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) : Catalog("probe", "1.0.0", "1.22.7")));
+        using var source = new ModDb(handler);
+        var dashboard = new UpdateDashboard(source, new TestClock());
+        var inventory = InventoryFor([], [Mod("probe"), Mod("other")]);
+        var cancel = TestContext.Current.CancellationToken;
+        var first = Assert.Single(await dashboard.Lookup(inventory, ["probe"], cancel));
+        Assert.Equal("Check failed", first.Status);
+        Assert.False(first.DetailsPending);
+        offline = false;
+        var second = Assert.Single(await dashboard.Lookup(inventory, ["probe"], cancel, retry: true));
+        Assert.Equal("Current", second.Status);
+        Assert.Equal("Release notes\n\nA fix", second.InstalledNotes);
+        Assert.True(Row(dashboard.Snapshot(inventory, true), "other").DetailsPending);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task FailedCandidateLookupStillShowsTheFullInstalledChangelog()
+    {
+        var notes = new string('a', 2_300);
+        using var handler = new Handler((request, _) => Task.FromResult(
+            request.RequestUri!.AbsolutePath == "/api/mod/probe" ? Json($$"""
+            {"mod":{"releases":[
+              {"modidstr":"probe","modversion":"2.0.0","releaseid":2,"fileid":10,"filename":"new.zip","tags":["1.22.7"]},
+              {"modidstr":"probe","modversion":"1.0.0","releaseid":1,"fileid":9,"created":"2025-11-10","changelog":"{{notes}}"}
+            ]} }
+            """) : new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)));
+        using var source = new ModDb(handler);
+        var result = Assert.Single(await new UpdateDashboard(source).Lookup(InventoryFor([], [Mod("probe")]),
+            ["probe"], TestContext.Current.CancellationToken));
+        Assert.Equal("2025-11-10", result.Published);
+        Assert.Equal(notes, result.InstalledNotes);
+        Assert.False(OperatorView.HasUpdate(result));
+        Assert.Equal("Check failed", result.Status);
+    }
+
     private static InstalledModEntry Row(InstalledModEntry[] rows, string id) => Assert.Single(rows, row => row.Id == id);
 
     private static Inventory InventoryFor(string[] pins, Installed[] mods) =>

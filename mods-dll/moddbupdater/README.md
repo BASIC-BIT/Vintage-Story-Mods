@@ -6,11 +6,11 @@ Manage mods on a dedicated Vintage Story server from the pause menu. This previe
 
 Install the preview ZIP on the server and on each operator’s client. Ordinary players can join without the preview. The server checks the existing `controlserver` privilege for access and again before changing files.
 
-Join the server and choose **Server Mods** from the pause menu or press **Ctrl+Shift+U**. You can rebind the shortcut in Controls. Open **?** at the top right for the update walkthrough, including restart and recovery steps. **Back** returns to the same view. If you have a pending update when you rejoin, **Server Mods** opens on **Update status**. Smaller windows shorten the tab to **Status**.
+Press Esc and choose **Server Mods** in the separate **ModDB Updater** panel beside or above the game menu. **Ctrl+Shift+U** also opens it, including when the window is too small for the panel. You can rebind the shortcut in Controls. Open **?** at the top right for the update walkthrough, including restart and recovery steps. **Back** returns to the same view. If you have a pending update when you rejoin, **Server Mods** opens on **Update status**. Smaller windows shorten the tab to **Status**.
 
 ## Update a mod
 
-1. In **Installed**, choose **Check all**. Use **Updates** to show mods with an available update, then select a mod. **Review** opens the suggested update. **All versions** lets you compare releases. The server reuses recent results for 30 seconds. If a check fails, the old result is marked stale. **Retry check** refreshes that mod immediately.
+1. **Installed** shows what the server is running. Select a mod to read the release date and changelog for that version. Choose **Updates** to see newer compatible releases, then **Review** for a specific update. **All versions** lets you compare other releases.
 2. Read the notes and choose **Download and verify**. The server checks the ZIP and dependencies outside the active Mods folder. **Keep playing** closes the window while the download continues. Reopen **Server Mods** to see the result.
 3. In **Update status**, use **Copy steps** to save the recovery paths somewhere you can reach if startup fails. Keep a backup of your world, configs and mod data. Only load mods from authors you trust.
 4. Choose **Load on next restart** and confirm. For a single update downloaded from a release page, this puts the new ZIP alongside the original immediately. Any restart can now load the new version. Restart through your host when you’re ready.
@@ -27,7 +27,9 @@ Join the server and choose **Server Mods** from the pause menu or press **Ctrl+S
 
 ## Find mods and versions
 
-- **Installed** shows the server inventory. Type a name or mod ID to narrow it. The updates filter shows confirmed updates only. To exclude a mod from update checks and changes, add its ID to `PinnedMods` in `ModConfig/moddbupdater.json`, for example `{"PinnedMods":["examplemod"]}`.
+- **Installed** lists server mods immediately. Type a name or mod ID to narrow the list. In the background, the server looks up eligible mod IDs on ModDB in groups of up to four, prioritizing your selection and visible rows. Successful results are reused for five minutes. The date is the author's release date. Private or ambiguous releases may have no date or notes.
+- If a lookup fails, **Retry ModDB** reloads that mod. You can still read saved notes. **Updates** excludes stale or unverified results. Press it again to return to the full list.
+- To exclude a mod from automatic ModDB lookups and changes, add its ID to `PinnedMods` in `ModConfig/moddbupdater.json`, for example `{"PinnedMods":["examplemod"]}`.
 - **Browse ModDB** searches titles, IDs, author names, tags, summaries and descriptions. The default sort puts exact IDs and titles first. Search results show the mod logo when available. If the catalog omits the image, the server checks the listings on that page for a card image or screenshot. Select **Images** to page through a gallery. Browsing loads artwork directly on the operator's client. The server fetches the catalog and release metadata.
 - **Filters** lets you choose the mod side, category or file type, contributor, game versions, tags and sort direction. The default game filter uses the server's exact patch. You can widen it to the patch family, all versions or up to eight specific patches. A listing can match any selected tag. A broader search never relaxes the download checks. Client-only mods, external tools and listings without a server mod ID remain readable.
 - **All versions** keeps older releases, prereleases and releases for other game patches visible when ModDB returns them. The server can load only a stable ZIP tagged for this exact game patch. For a downgrade, choose **Download and verify** and confirm the older version. An older release may not read data saved by the newer version. Downgrades use the whole-folder swap described below, even for one mod.
@@ -36,7 +38,7 @@ Use **Ctrl+F** to focus a visible search field. Use **Up** and **Down** to move 
 
 ## Check compatibility
 
-Open **Compatibility** in Installed to inspect declared dependencies across the enabled server inventory. **Check all** also compares public release tags for the installed versions it can match. A ModDB notice means the author did not list this game patch. A conflict means a declared requirement is unmet. A missing tag alone cannot tell you whether a running mod works.
+Open **Compatibility** in Installed to inspect declared dependencies across the enabled server inventory. As release details arrive, the updater also compares public game version tags for matched releases. A ModDB notice means the author did not list this game patch. A conflict means a declared requirement is unmet. A missing tag alone cannot tell you whether a running mod works.
 
 **Download and verify** checks the manifests in the actual ZIPs. It follows direct and indirect dependencies and checks unchanged mods that depend on a version you are replacing. Unrelated existing problems stay in the inventory report. If several mods need one library, the report shows the highest minimum version and lists the individual requirements. Use **Find** to look up the library. Select any additional versions yourself and verify the group again.
 
@@ -44,7 +46,7 @@ The updater cannot detect undeclared incompatibilities, broken code, or changes 
 
 ## Change several mods together
 
-1. After **Check all**, choose **Update all** to review every available update together. **Update shown** limits new selections to matching search results. The updater keeps versions you picked yourself and skips stale, pinned and blocked suggestions. You can also use **Select version** on each release. Pick one version per mod, up to 64 mods. You can mix updates, new installs and downgrades. Selection leaves the server files alone.
+1. Open **Installed** and choose **Updates**. Once all lookups have finished, choose **Update all** to review all confirmed updates together. **Update shown** limits new selections to matching search results. The updater keeps versions you picked yourself and skips stale, pinned and blocked suggestions. You can also use **Select version** on each release. Pick one version per mod, up to 64 mods. You can mix updates, new installs and downgrades. Selection leaves the server files alone.
 2. Choose **Review changes** or open **Changes**. **View version** opens the release again. To switch versions, open **All versions** and choose another. **Deselect** removes a choice from the list, and **Undo** brings it back until your next edit. You can close the window and return to this list until you leave the server.
 3. Choose **Download and verify**. The server checks the ZIPs together. If verification fails, you can adjust your selections and verify again. After verification, **Update status** shows the downloads. A restart still uses the existing files.
 4. Choose **Load on next restart** and confirm when you’re ready to swap the entire Mods folder. The updater keeps the original folder for rollback. If someone edits Mods before this step, discard the download and verify the changes again.

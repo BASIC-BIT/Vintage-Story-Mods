@@ -30,6 +30,7 @@ public sealed class UpdateRequest
     [ProtoMember(16)] public string[] GameVersions { get; set; } = [];
     [ProtoMember(17)] public int[] TagIds { get; set; } = [];
     [ProtoMember(18)] public string Cursor { get; set; } = "";
+    [ProtoMember(19)] public string[] LookupIds { get; set; } = [];
 }
 
 [ProtoContract]
@@ -48,6 +49,10 @@ public sealed class InstalledModEntry
     [ProtoMember(11)] public string ReleasePreview { get; set; } = "";
     [ProtoMember(12)] public bool ReusedCheck { get; set; }
     [ProtoMember(13)] public string GameAdvisory { get; set; } = "";
+    [ProtoMember(14)] public bool DetailsPending { get; set; }
+    [ProtoMember(15)] public int InstalledReleaseId { get; set; }
+    [ProtoMember(16)] public string Published { get; set; } = "";
+    [ProtoMember(17)] public string InstalledNotes { get; set; } = "";
 }
 
 [ProtoContract]
@@ -143,7 +148,7 @@ public sealed class UpdaterSystem : ModSystem
     private const string Channel = "moddbupdater";
     private const string Permission = "controlserver";
     private static readonly string[] Actions = [
-        "installed", "checkall", "check", "browse", "details", "versions", "review", "download", "install",
+        "installed", "metadata", "checkall", "check", "browse", "details", "versions", "review", "download", "install",
         "plan", "status", "arm", "recheck",
         "cancel", "discard", "accept", "rollback", "resume", "close-recovery"
     ];
@@ -151,6 +156,7 @@ public sealed class UpdaterSystem : ModSystem
     private ICoreServerAPI? server;
     private IServerNetworkChannel? serverChannel;
     private UpdaterService? service;
+    private Inventory? installedSnapshot;
     private UpdaterClient? client;
     private bool worldTicked;
     private bool disposed;
@@ -301,6 +307,8 @@ public sealed class UpdaterSystem : ModSystem
         if (!Actions.Contains(request.Action) || request.ModId is null || request.TrialId is null) return false;
         return request.Action switch
         {
+            "metadata" => InventoryLookup.ValidBatch(request.LookupIds)
+                && (request.ModId.Length == 0 || request.LookupIds.Length == 1 && request.ModId == request.LookupIds[0]),
             "versions" or "details" or "check" => ModDb.ValidId(request.ModId) && request.ReleaseId == 0,
             "browse" => ModDb.ValidSearch(request),
             "plan" => request.Targets is { Length: > 0 and <= OperatorView.PlanLimit }
@@ -338,7 +346,10 @@ public sealed class UpdaterSystem : ModSystem
         Inventory inventory;
         try
         {
-            inventory = Snapshot(api);
+            // The active mods are fixed for this server boot. Reuse the last authorized inventory
+            // for read-only release metadata, never for a version choice or a filesystem operation.
+            inventory = request.Action == "metadata" && installedSnapshot is { } snapshot ? snapshot : Snapshot(api);
+            if (request.Action == "installed") installedSnapshot = inventory;
         }
         catch (Exception ex)
         {

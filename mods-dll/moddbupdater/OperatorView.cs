@@ -4,7 +4,7 @@ namespace ModDbUpdater;
 internal static class OperatorView
 {
     internal const int PlanLimit = 64;
-    internal static bool HasUpdate(InstalledModEntry row) => row.Status == "Update available" && !row.Stale;
+    internal static bool HasUpdate(InstalledModEntry row) => row.Status == "Update available" && !row.Stale && !row.DetailsPending;
     internal static bool NeedsAttention(InstalledModEntry row) =>
         row.Stale || row.Status is "Blocked" or "Duplicate" or "Check failed";
     internal static bool Unchecked(InstalledModEntry row) => row.Status is "" or "Unchecked";
@@ -51,6 +51,7 @@ internal static class OperatorView
 
     internal static string EmptyUpdates(InstalledModEntry[] items)
     {
+        if (items.Any(item => item.DetailsPending)) return "Looking for updates on ModDB…";
         if (items.Any(Unchecked)) return "Some mods haven’t been checked yet.";
         if (items.Any(NeedsAttention)) return "Some checks failed or were blocked.";
         return items.Any(row => row.Status == "Pinned")
@@ -60,6 +61,7 @@ internal static class OperatorView
     internal static string UpdateFilter(InstalledModEntry[] items)
     {
         var count = items.Count(HasUpdate);
+        if (count == 0 && items.Any(row => row.DetailsPending)) return "Updates";
         return count == 0 && items.Any(row => Unchecked(row) || NeedsAttention(row))
             ? "Updates only" : $"Updates ({count})";
     }
@@ -70,10 +72,30 @@ internal static class OperatorView
 
     internal static string RowStatus(InstalledModEntry item)
     {
-        if (item.Stale) return "Check failed · old result";
+        if (item.DetailsPending) return "Loading from ModDB…";
+        if (item.Stale) return "ModDB unavailable · saved result";
         if (HasUpdate(item)) return $"Update to {item.AvailableVersion}";
         if (Unchecked(item)) return item.Version.Length > 0 ? $"Installed {item.Version}" : "Not checked";
         return item.Status == "Current" ? "Up to date" : item.Status;
+    }
+
+    internal static string InstalledStatus(InstalledModEntry item)
+    {
+        var version = item.Version.Length == 0 ? "Installed" : item.Version;
+        if (item.DetailsPending) return version;
+        if (item.Stale || item.Status == "Check failed") return version + "  ·  ModDB error";
+        if (item.Status == "Pinned") return version + "  ·  Pinned";
+        return version;
+    }
+
+    internal static string Notes(InstalledModEntry item)
+    {
+        if (item.InstalledNotes.Length > 0) return item.InstalledNotes;
+        if (item.DetailsPending) return "Loading release notes from ModDB…";
+        if (item.Stale || item.Status == "Check failed") return "Couldn’t load release notes from ModDB.";
+        if (item.CheckedAt.Length == 0 && item.CheckDetail.Length > 0) return item.CheckDetail;
+        return item.InstalledReleaseId == 0 ? "No unique ModDB release matches this installed version."
+            : "The author didn’t publish a changelog for this release.";
     }
 
     internal static string ReviewLabel(InstalledModEntry item) =>
