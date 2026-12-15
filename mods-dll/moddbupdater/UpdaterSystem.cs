@@ -31,6 +31,7 @@ public sealed class UpdateRequest
     [ProtoMember(17)] public int[] TagIds { get; set; } = [];
     [ProtoMember(18)] public string Cursor { get; set; } = "";
     [ProtoMember(19)] public string[] LookupIds { get; set; } = [];
+    [ProtoMember(20)] public bool HasCatalogFilters { get; set; }
 }
 
 [ProtoContract]

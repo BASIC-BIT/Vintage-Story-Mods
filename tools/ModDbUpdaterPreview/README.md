@@ -24,5 +24,10 @@ The tool renders the actual updater controls with a local set of sample mods. It
 | `comments-last` | The remaining messages are reachable with the page controls. |
 | `unavailable` | A failed lookup leaves the installed version and a retry action. |
 | `updates` | The Updates tab shows newer versions and the bulk action. |
+| `browse-loading` | Browse waits for its first page. |
+| `browse` | Twelve rows are available and the total is still unknown. |
+| `browse-next-loading` | The original results remain visible as the next page loads. |
+| `browse-last` | The short last page has a known total and a way back. |
+| `browse-link` | An unverified card offers only a link to the ModDB page. |
 
-Each suffix has a `wide-` and a `compact-` PNG. The command fails if it sees an unexpected server action, an unsupported rendering call, a lost selection on return from Comments or the bulk action at the wrong stage. The preview tool and sample data stay outside the mod ZIP.
+Each suffix has a `wide-` and a `compact-` PNG. The command fails if it sees an unexpected server action, an unsupported rendering call, a lost selection on return from Comments, a wrong page bookmark, an install action on an unverified listing or the bulk action at the wrong stage. The preview tool and sample data stay outside the mod ZIP.

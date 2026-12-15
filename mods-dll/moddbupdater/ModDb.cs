@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using ProperVersion;
@@ -191,10 +193,32 @@ internal sealed partial class ModDb : IDisposable
         return await JsonDocument.ParseAsync(memory, cancellationToken: cancel);
     }
 
-    private static async Task CopyBounded(HttpResponseMessage response, Stream output, long limit, CancellationToken cancel)
+    // Only the public website serves compressed pages. Keep the ZIP transfer byte-for-byte
+    // and enforce the page limit on the decoded HTML as well as the declared response.
+    private async Task<(string Html, string Cursor)> ReadPage(Uri uri, int limit, CancellationToken cancel)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        timeout.CancelAfter(TimeSpan.FromSeconds(15));
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.AcceptEncoding.ParseAdd("gzip");
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        response.EnsureSuccessStatusCode();
+        var cursor = response.Headers.TryGetValues("X-Fetch-Cursor", out var values) ? values.FirstOrDefault() ?? "" : "";
+        var encoding = response.Content.Headers.ContentEncoding;
+        if (encoding.Count > 0 && (encoding.Count != 1 || !encoding.Contains("gzip", StringComparer.OrdinalIgnoreCase)))
+            throw new IOException("Unsupported ModDB page encoding.");
+        using var memory = new MemoryStream();
+        await CopyBounded(response, memory, limit, timeout.Token, gzip: encoding.Count > 0);
+        return (Encoding.UTF8.GetString(memory.GetBuffer(), 0, (int)memory.Length), cursor);
+    }
+
+    private static async Task CopyBounded(HttpResponseMessage response, Stream output, long limit,
+        CancellationToken cancel, bool gzip = false)
     {
         if (response.Content.Headers.ContentLength > limit) throw new IOException("ModDB response exceeds the size limit.");
-        await using var stream = await response.Content.ReadAsStreamAsync(cancel);
+        await using var raw = await response.Content.ReadAsStreamAsync(cancel);
+        await using var decoded = gzip ? new GZipStream(raw, CompressionMode.Decompress, leaveOpen: true) : null;
+        var stream = decoded ?? raw;
         var buffer = new byte[65536];
         long total = 0;
         int count;

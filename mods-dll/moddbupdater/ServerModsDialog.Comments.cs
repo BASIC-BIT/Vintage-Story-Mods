@@ -10,6 +10,7 @@ internal sealed partial class ServerModsDialog
     private string commentId = "";
     private string commentTitle = "";
     private bool ShowingComments => commentId.Length > 0;
+    private readonly DiscussionCache discussions = new();
     private Discussion? discussion;
     private CancellationTokenSource? commentLoad;
     private Range[] commentPages = [];
@@ -23,10 +24,26 @@ internal sealed partial class ServerModsDialog
         filterRevision++;
         commentId = id;
         commentTitle = title;
+        if (discussions.Get(id) is { } cached)
+        {
+            ShowDiscussion(cached);
+            Redraw();
+            return true;
+        }
         focusAfterCompose = "comments-back";
         return LoadComments();
     }
 
+    private void ShowDiscussion(Discussion value)
+    {
+        discussion = value;
+        commentPages = value.Pages();
+        commentPage = 0;
+        commentScroll = 0;
+        if (!guide) focusAfterCompose = "comments-scroll";
+    }
+
+    // The explicit Refresh button always reaches ModDB, even when the cache is fresh.
     private bool LoadComments()
     {
         if (!ShowingComments || commentLoad is not null) return false;
@@ -67,11 +84,8 @@ internal sealed partial class ServerModsDialog
             commentFailure = loaded is null;
             if (loaded is not null)
             {
-                discussion = loaded;
-                commentPages = loaded.Pages();
-                commentPage = 0;
-                commentScroll = 0;
-                if (!guide) focusAfterCompose = "comments-scroll";
+                discussions.Store(id, loaded);
+                ShowDiscussion(loaded);
             }
             else if (!guide) focusAfterCompose = "comments-refresh";
             Redraw();

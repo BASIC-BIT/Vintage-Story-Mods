@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Net;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -87,15 +86,9 @@ internal sealed partial class ModDb
         string html;
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-            timeout.CancelAfter(TimeSpan.FromSeconds(15));
-            using var response = await client.GetAsync(page, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-            response.EnsureSuccessStatusCode();
-            using var memory = new MemoryStream();
-            await CopyBounded(response, memory, MetadataLimit, timeout.Token);
-            html = Encoding.UTF8.GetString(memory.GetBuffer(), 0, (int)memory.Length);
+            (html, _) = await ReadPage(page, MetadataLimit, cancel);
         }
-        catch (Exception ex) when (!cancel.IsCancellationRequested && ex is HttpRequestException or IOException or OperationCanceledException)
+        catch (Exception ex) when (!cancel.IsCancellationRequested && ex is HttpRequestException or IOException or InvalidDataException or OperationCanceledException)
         {
             return new(comments.Values.ToArray(), page.AbsoluteUri, true);
         }

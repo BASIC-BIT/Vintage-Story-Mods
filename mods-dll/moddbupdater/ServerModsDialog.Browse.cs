@@ -84,8 +84,9 @@ internal sealed partial class ServerModsDialog
         appliedQuery = requestedQuery;
         requestedQuery = null;
         catalogLoaded = true;
-        catalog = packet.Catalog.DistinctBy(item => item.Id).ToArray();
-        ClearPageImages();
+        var next = packet.Catalog.DistinctBy(item => item.Id).Take(ModDb.CatalogPageSize).ToArray();
+        ChangePageImages(next);
+        catalog = next;
         catalogHasMore = packet.CatalogHasMore;
         catalogPage = packet.CatalogPage;
         catalogTotal = packet.CatalogTotal;
@@ -104,7 +105,6 @@ internal sealed partial class ServerModsDialog
             AddFilters(composer, top, width, bottom);
             return;
         }
-        PrimeThumbnails();
         if (galleryOpen && catalogDetail is { } gallery)
         {
             AddGallery(composer, gallery, top, width, bottom);
@@ -158,14 +158,24 @@ internal sealed partial class ServerModsDialog
 
         if (catalog.Length == 0)
         {
-            if (Busy) return;
-            AddEmpty(composer, catalogLoaded ? "No matches" : "Find a mod", AppliedFilters(),
-                catalogLoaded ? "Clear filters" : "Search ModDB", () => catalogLoaded ? ResetCatalog() : SearchCatalog(1), top, width, bottom);
+            if (Busy)
+            {
+                var loading = requestedQuery?.SearchText.Length > 0 ? "Searching ModDB…" : "Loading mods…";
+                Caption(composer, loading, Title(), 0, (top + bottom) / 2 - 12, width, EnumTextOrientation.Center);
+                return;
+            }
+            var anotherPage = catalogLoaded && (catalogHasMore || catalogPage > 1);
+            if (anotherPage)
+                AddPager(composer, bottom - 31, width, $"Page {catalogPage}", catalogPage > 1, catalogHasMore, MoveCatalogPage);
+            var title = !catalogLoaded ? "Find a mod" : anotherPage ? "No matches on this page" : "No matches";
+            AddEmpty(composer, title, AppliedFilters(),
+                catalogLoaded ? "Clear filters" : "Search ModDB", () => catalogLoaded ? ResetCatalog() : SearchCatalog(1), top, width, anotherPage ? bottom - 38 : bottom);
             return;
         }
         var w = splitCatalog ? Math.Floor(width * .43) : width;
         var term = appliedQuery?.SearchText is { Length: > 0 } query ? $" for “{query}”" : "";
-        var count = catalogTotal < 0 ? $"Page {catalogPage}" : catalogTruncated ? $"First {catalogTotal} results" : catalogTotal == 1 ? "1 result" : $"{catalogTotal} results";
+        var count = catalogTotal < 0 ? $"{catalog.Length} on this page"
+            : catalogTruncated ? $"First {catalogTotal} results" : catalogTotal == 1 ? "1 result" : $"{catalogTotal} results";
         var active = AppliedFilters();
         Caption(composer, count + term + (active.Length > 0 ? $"  ·  {active}" : ""), Detail(), 0, top, w);
         var listTop = top + 23;
@@ -175,7 +185,7 @@ internal sealed partial class ServerModsDialog
             var selectedVersion = draft.GetValueOrDefault(item.Id);
             var side = CatalogSide(item);
             var detail = string.Join("  ·  ", new[] { selectedVersion is not null ? OperatorView.SelectedVersion(selectedVersion) : installedHere ? "Installed" : "",
-                side, item.Author.Length > 0 ? item.Author : item.Id }.Where(value => value.Length > 0));
+                side, item.Author.Length > 0 ? item.Author : item.Category == "link" ? "" : item.Id }.Where(value => value.Length > 0));
             return new Row(item.Id, item.Name, detail, selectedVersion is not null || installedHere ? Positive :
                 side == "Client only" ? Warning : Muted, Thumbnail: item.Thumbnail);
         }).ToArray();
@@ -216,6 +226,7 @@ internal sealed partial class ServerModsDialog
         GameVersions = filters.Versions,
         Cursor = pageCursors.GetValueOrDefault(page, ""),
         AllGameVersions = allGameVersions,
+        HasCatalogFilters = catalogTags.Length > 0 && catalogVersions.Length > 0,
         Page = page
     };
 
@@ -272,6 +283,7 @@ internal sealed partial class ServerModsDialog
     {
         "e" => "External tool",
         "o" => "Other",
+        "link" => "ModDB page only",
         _ => OperatorView.Side(item.Side)
     };
 
@@ -305,16 +317,17 @@ internal sealed partial class ServerModsDialog
         var first = shortActions ? 96 : 115;
         var versionsWidth = shortActions ? 101 : 113;
         var commentsWidth = Math.Min(155, width - first - (installable ? versionsWidth + 6 : 0) - 6);
-        if (catalogDetail is null)
+        if (catalogDetail is null && item.Category != "link")
             Button(composer, "Full details", () => SelectCatalog(item.Id), x, actionY, first, "catalog-details");
         else if (SafeModDbPage(item.Url) is { } url)
-            Button(composer, "ModDB page", () =>
+            Button(composer, shortActions ? "ModDB" : "ModDB page", () =>
             {
                 capi.Gui.OpenLink(url);
                 return true;
             }, x, actionY, first, "catalog-url");
-        Button(composer, "Comments", () => OpenComments(item.Id, item.Name), x + first + 6, actionY, commentsWidth, "comments",
-            icon: Icon.Comments);
+        if (item.Category != "link")
+            Button(composer, "Comments", () => OpenComments(item.Id, item.Name), x + first + 6, actionY, commentsWidth, "comments",
+                icon: Icon.Comments);
         if (installable)
             Button(composer, "All versions", () => Request("versions"), x + width - versionsWidth, actionY,
                 versionsWidth, "catalog-versions", Style.Primary);

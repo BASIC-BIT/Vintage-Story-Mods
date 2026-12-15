@@ -42,18 +42,19 @@ internal sealed partial class ServerModsDialog
             (float)w, (float)h, 51);
     }
 
-    private void PrimeThumbnails()
+    // Choice checks its viewport before calling Thumbnail. Off-screen rows start no HTTP
+    // work. A selected listing in the wide layout can also request its own preview.
+    private Artwork? GetThumbnail(string url)
     {
-        foreach (var item in catalog.Take(ModDb.CatalogPageSize))
-        {
-            if (thumbnails.ContainsKey(item.Thumbnail) || ModDb.ImageUri(item.Thumbnail) is not { } uri) continue;
-            var art = new Artwork();
-            thumbnails.Add(item.Thumbnail, art);
-            _ = FetchArtwork(uri, art, 160);
-        }
+        if (thumbnails.TryGetValue(url, out var cached)) return cached;
+        if (ModDb.ImageUri(url) is not { } uri) return null;
+        var art = new Artwork();
+        thumbnails.Add(url, art);
+        _ = FetchArtwork(uri, art, 160);
+        return art;
     }
 
-    private LoadedTexture? Thumbnail(string url) => thumbnails.GetValueOrDefault(url)?.Texture;
+    private LoadedTexture? Thumbnail(string url) => GetThumbnail(url)?.Texture;
 
     private static Uri[] Images(CatalogEntry item)
     {
@@ -107,7 +108,7 @@ internal sealed partial class ServerModsDialog
         var space = bottom - top;
         if (catalogDetail is null)
         {
-            if (space < 113 || !thumbnails.TryGetValue(item.Thumbnail, out var logo) || logo.Failed) return top;
+            if (space < 113 || GetThumbnail(item.Thumbnail) is not { Failed: false } logo) return top;
             var h = Math.Min(96, space * .45);
             ImageArea(composer, logo, x, top, width, h);
             return top + h + 9;
@@ -231,6 +232,20 @@ internal sealed partial class ServerModsDialog
         ClearCatalogPreview();
         ClearPageImages();
         base.Dispose();
+    }
+
+    // Keep at most one previous page of finished 160 px thumbnails for Back. Cancel
+    // unfinished off-screen work and let failed images retry when they reappear.
+    private void ChangePageImages(CatalogEntry[] next)
+    {
+        var visible = next.Take(ModDb.CatalogPageSize).Select(item => item.Thumbnail).ToHashSet(StringComparer.Ordinal);
+        var previous = catalog.Take(ModDb.CatalogPageSize).Select(item => item.Thumbnail).ToHashSet(StringComparer.Ordinal);
+        foreach (var (url, image) in thumbnails.ToArray())
+        {
+            if (visible.Contains(url) && !image.Failed || previous.Contains(url) && image.Texture is not null) continue;
+            thumbnails.Remove(url);
+            image.Dispose();
+        }
     }
 
     private void ClearPageImages()

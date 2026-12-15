@@ -185,7 +185,13 @@ public sealed class ModDbTests
         using var client = new ModDb(handler);
         var cancel = TestContext.Current.CancellationToken;
 
-        var result = await client.Search(new() { SearchText = "probe & more", TagIds = [42, 42], Sort = "Follows", Page = 2 }, "1.22.7", cancel);
+        var query = new UpdateRequest { SearchText = "probe & more", TagIds = [42, 42], Sort = "Follows" };
+        var first = await client.Search(query, "1.22.7", cancel);
+        Assert.True(first.HasMore);
+        Assert.Equal(12, first.Mods.Length);
+        query.Cursor = first.NextCursor;
+        query.Page = 2;
+        var result = await client.Search(query, "1.22.7", cancel);
 
         Assert.Equal(1, result.Page);
         Assert.Equal(14, result.Total);
@@ -194,8 +200,9 @@ public sealed class ModDbTests
         Assert.Equal("Literal <name>", result.Mods[0].Summary);
         Assert.False(result.HasMore);
         Assert.False(result.Truncated);
-        Assert.Contains(handler.Requests, uri => uri.Query == "?limit=16385&orderby=asset.created&orderdirection=desc&gv=1.22.7");
-        Assert.Contains(handler.Requests, uri => uri.Query == "?limit=16385&gv=1.22.7&text=probe%20%26%20more");
+        Assert.Equal(["?limit=13&orderby=follows&orderdirection=desc&gv=1.22.7&tagids%5B%5D=42&text=probe%20%26%20more",
+            "?limit=25&orderby=follows&orderdirection=desc&gv=1.22.7&tagids%5B%5D=42&text=probe%20%26%20more"],
+            handler.Requests.Where(uri => uri.AbsolutePath == "/api/mods").Select(uri => uri.Query));
         Assert.DoesNotContain(handler.Requests, uri => uri.Query.Contains("gameversion="));
     }
 
@@ -209,11 +216,17 @@ public sealed class ModDbTests
             name = i == 13 ? "Sample" : $"Related result {i}",
             modidstrs = new[] { i == 14 ? "sample" : $"related{i}" }
         });
-        using var handler = new Handler(_ => Json(JsonSerializer.Serialize(new { statuscode = "200", mods = rows })));
+        using var handler = new Handler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/mods")
+                return Json(JsonSerializer.Serialize(new { statuscode = "200", mods = rows }));
+            var next = request.RequestUri.Query.Contains("cursor%5B%5D=");
+            return Cards(next ? [113, 114] : Enumerable.Range(101, 12), next ? 0 : 12);
+        });
         using var client = new ModDb(handler);
         var cancel = TestContext.Current.CancellationToken;
         var first = await client.Search(new() { SearchText = "  SAMPLE  ", AllGameVersions = true }, "", cancel);
-        var second = await client.Search(new() { SearchText = "sample", AllGameVersions = true, Page = 2 }, "", cancel);
+        var second = await client.Search(new() { SearchText = "sample", AllGameVersions = true, Page = 2, Cursor = first.NextCursor }, "", cancel);
         var downloads = await client.Search(new() { SearchText = "sample", AllGameVersions = true, Sort = "Downloads" }, "", cancel);
 
         Assert.Equal(["sample", "related13", "related1"], first.Mods.Take(3).Select(mod => mod.Id));
@@ -223,29 +236,229 @@ public sealed class ModDbTests
     }
 
     [Fact]
-    public async Task CatalogPagesBeyond240ReuseOneSnapshotWithoutGameLookup()
+    public async Task CatalogPagesBeyond240FetchOnlyRequestedPagesWithoutGameLookup()
     {
         var rows = Enumerable.Range(1, 241).Select(i => new
         {
-            modid = i,
-            assetid = i,
-            name = $"Probe {i}",
-            modidstrs = new[] { $"probe{i}" }
+            modid = i, assetid = i, name = $"Probe {i}", modidstrs = new[] { $"probe{i}" }
+        }).ToArray();
+        using var handler = new Handler(request =>
+        {
+            var uri = request.RequestUri!;
+            var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
+            if (uri.AbsolutePath == "/list/mod")
+            {
+                Assert.Equal("12", query["limit"]);
+                var start = int.Parse(query.GetValues("cursor[]")?[1] ?? "0");
+                return Cards(rows.Skip(start).Take(12).Select(item => item.assetid), start < 240 ? start + 12 : 0);
+            }
+            Assert.Equal("/api/mods", uri.AbsolutePath);
+            var limit = int.Parse(query["limit"]!);
+            Assert.InRange(limit, 1, 24);
+            var matches = rows.Where(item => query["text"] is not { } text || item.name == text).Take(limit);
+            return Json(JsonSerializer.Serialize(new { statuscode = "200", mods = matches }));
         });
-        using var handler = new Handler(_ => Json(JsonSerializer.Serialize(new { statuscode = "200", mods = rows })));
         using var client = new ModDb(handler);
+        var query = new UpdateRequest { AllGameVersions = true, Sort = "Newest" };
+        var cancel = TestContext.Current.CancellationToken;
+        var seen = new List<string>();
+        for (var page = 1; page <= 21; page++)
+        {
+            query.Page = page;
+            var result = await client.Search(query, "", cancel);
+            Assert.Equal(page - 1, result.Page);
+            Assert.Equal(page < 21 ? -1 : 241, result.Total);
+            Assert.Equal(page < 21, result.HasMore);
+            Assert.False(result.Truncated);
+            Assert.Equal(page, handler.Requests.Count(uri => uri.AbsolutePath == "/list/mod"));
+            seen.AddRange(result.Mods.Select(mod => mod.Id));
+            var count = handler.Requests.Count;
+            Assert.Same(result, await client.Search(query, "", cancel));
+            Assert.Equal(count, handler.Requests.Count);
+            query.Cursor = result.NextCursor;
+        }
+        Assert.Equal(Enumerable.Range(1, 241).Select(i => $"probe{i}"), seen);
+    }
 
-        var query = new UpdateRequest { AllGameVersions = true, Sort = "Newest", Page = 20 };
-        var result = await client.Search(query, "", TestContext.Current.CancellationToken);
-        Assert.Equal(241, result.Total);
-        Assert.Equal("probe240", result.Mods[^1].Id);
-        Assert.True(result.HasMore);
-        Assert.False(result.Truncated);
-        query.Page++;
-        var last = await client.Search(query, "", TestContext.Current.CancellationToken);
-        Assert.Equal("probe241", Assert.Single(last.Mods).Id);
+    [Fact]
+    public async Task ContinuationsAreBoundToOneQueryAndCannotSkipAhead()
+    {
+        using var handler = new Handler(request => request.RequestUri!.AbsolutePath == "/list/mod"
+            ? Cards([11], 1) : Json("""{"statuscode":200,"mods":[{"modid":1,"assetid":11,"name":"First"}]}"""));
+        using var client = new ModDb(handler);
+        var query = new UpdateRequest { AllGameVersions = true };
+        Task<ModDbCatalogPage> Search() => client.Search(query, "", TestContext.Current.CancellationToken);
+        var first = await Search();
+        Assert.Equal(-1, first.Total);
+        var count = handler.Requests.Count;
+        query.Page = 2;
+        await Assert.ThrowsAsync<InvalidOperationException>(Search);
+        query.Cursor = "&cursor[]=x&cursor[]=1&cursor[]=0";
+        await Assert.ThrowsAsync<InvalidOperationException>(Search);
+        query.Cursor = first.NextCursor;
+        query.Side = "server";
+        await Assert.ThrowsAsync<InvalidOperationException>(Search);
+        query.Side = "";
+        query.Page = 300;
+        await Assert.ThrowsAsync<InvalidOperationException>(Search);
+        query.Page = 1;
+        await Assert.ThrowsAsync<InvalidOperationException>(Search);
+        query.Cursor = "";
+        Assert.Same(first, await Search());
+        Assert.Equal(count, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task MovingListingsDoNotRepeatAndAnEmptyLastPageClosesThePager()
+    {
+        var pages = 0;
+        using var handler = new Handler(request => request.RequestUri!.AbsolutePath == "/list/mod"
+            ? ++pages switch { 1 => Cards([11, 12], 2), 2 => Cards([12, 13], 3), _ => Cards([]) }
+            : Json("""
+                {"statuscode":200,"mods":[{"modid":1,"assetid":11,"name":"First"},
+                 {"modid":2,"assetid":12,"name":"Middle"},{"modid":3,"assetid":13,"name":"Last"}]}
+                """));
+        using var client = new ModDb(handler);
+        var query = new UpdateRequest { AllGameVersions = true };
+        Task<ModDbCatalogPage> Search() => client.Search(query, "", TestContext.Current.CancellationToken);
+        var first = await Search();
+        query.Cursor = first.NextCursor;
+        query.Page = 2;
+        var middle = await Search();
+        Assert.Equal(3, Assert.Single(middle.Mods).ModId);
+        query.Cursor = middle.NextCursor;
+        query.Page = 3;
+        var last = await Search();
+        Assert.Equal(middle.Page, last.Page);
+        Assert.Equal(middle.Mods, last.Mods);
         Assert.False(last.HasMore);
-        Assert.Equal("?limit=16385&orderby=asset.created&orderdirection=desc", Assert.Single(handler.Requests).Query);
+        Assert.Empty(last.NextCursor);
+        query.Cursor = first.NextCursor;
+        query.Page = 2;
+        Assert.Same(last, await Search());
+        Assert.Equal(3, pages);
+    }
+
+    [Fact]
+    public async Task CatalogPrefersAnOfficialEmbedOverAFullWebsiteImage()
+    {
+        using var handler = new Handler(request => request.RequestUri!.AbsolutePath == "/list/mod" ? Json("""
+            <div class="mod published"><a href="/example"><img src="https://moddbcdn.vintagestory.at/full.gif" alt="Mod Thumbnail" loading="lazy"></a><h4>Example</h4></div>
+            """) : Json("""
+            {"statuscode":200,"mods":[{"modid":1,"assetid":11,"name":"Example","urlalias":"example",
+              "logo":"https://moddbcdn.vintagestory.at/preview.gif"}]}
+            """));
+        using var client = new ModDb(handler);
+        var page = await client.Search(new() { AllGameVersions = true }, "", TestContext.Current.CancellationToken);
+        Assert.Equal("https://moddbcdn.vintagestory.at/preview.gif", Assert.Single(page.Mods).LogoUrl);
+        Assert.Equal(2, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task ThrottledTitleLookupKeepsVerifiedCardsAndStopsRequestingMoreTitles()
+    {
+        using var handler = new Handler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/list/mod" => Cards(Enumerable.Range(11, 12)),
+            "/api/mods" when request.RequestUri.Query.Contains("text=") => new HttpResponseMessage(HttpStatusCode.TooManyRequests),
+            _ => Json("""{"statuscode":200,"mods":[{"modid":1,"assetid":11,"modidstrs":["verified"],"name":"One"}]}""")
+        });
+        using var client = new ModDb(handler);
+        var page = await client.Search(new() { AllGameVersions = true }, "", TestContext.Current.CancellationToken);
+        Assert.Equal("verified", page.Mods[0].Id);
+        Assert.Equal(11, page.Mods.Count(item => item.Category == "link"));
+        Assert.InRange(handler.Requests.Count, 3, 5);
+    }
+
+    [Fact]
+    public async Task LegacyCardsResolveShortenedTitlesAndDoNotTrustAnUnrelatedApiIdOrImage()
+    {
+        using var handler = new Handler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/list/mod" => Json("""
+                <div class="mod published legacy"><a href="/matches"><img src="https://moddbcdn.vintagestory.at/card.png" alt="Mod Thumbnail" loading="lazy"></a><h4>One &amp; Two...</h4></div>
+                <div class="mod published"><a href="/missing"><img src="https://elsewhere.example/other.png" alt="Mod Thumbnail" loading="lazy"></a><h4>Unlisted</h4></div>
+                """),
+            "/api/mods" when request.RequestUri.Query.Contains("text=One%20%26%20Two") => Json("""
+                {"statuscode":200,"mods":[{"modid":2,"assetid":23,"modidstrs":["verified"],
+                   "name":"One & Two and More","urlalias":"matches"}]}
+                """),
+            "/api/mods" => Json("""
+                {"statuscode":200,"mods":[{"modid":1,"assetid":11,"modidstrs":["wrong"],"name":"Unlisted","urlalias":"elsewhere"}]}
+                """),
+            _ => throw new InvalidOperationException("Unexpected lookup.")
+        });
+        using var client = new ModDb(handler);
+        var cancel = TestContext.Current.CancellationToken;
+        var result = await client.Search(new() { AllGameVersions = true }, "", cancel);
+        var shown = await client.WithArtwork(result.Mods, cancel);
+        Assert.Equal("verified", shown[0].Id);
+        Assert.Equal("https://moddbcdn.vintagestory.at/card.png", shown[0].LogoUrl);
+        Assert.Equal("link", shown[1].Category);
+        Assert.False(ModDb.ValidId(shown[1].Id));
+        Assert.Null(shown[1].LogoUrl);
+        Assert.Equal("https://mods.vintagestory.at/missing", shown[1].PublicUrl);
+        Assert.Equal(4, handler.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData("1.22.7", "both", "alias", 1)]
+    [InlineData("1.22.6", "both", "alias", 0)]
+    [InlineData("1.22.7", "client", "alias", 0)]
+    [InlineData("1.22.7", "both", "another", 0)]
+    public async Task ExactIdFallbackRequiresMatchingReleaseAndFilters(string game, string side, string alias, int count)
+    {
+        using var handler = new Handler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/list/mod" => Cards([]),
+            "/api/gameversions" => Json("""{"statuscode":200,"gameversions":[{"name":"1.22.7"}]}"""),
+            "/api/mods" => Json("""{"statuscode":200,"mods":[]}"""),
+            "/api/mod/alias" => Json(JsonSerializer.Serialize(new { mod = new { modid = 1, assetid = 11, name = "Alias Mod",
+                side, releases = new[] { new { modidstr = alias, tags = new[] { game } } } } })),
+            "/api/authors" => Json("""{"statuscode":200,"authors":[]}"""),
+            "/api/tags" => Json("""{"statuscode":200,"tags":[]}"""),
+            _ => throw new InvalidOperationException("Unexpected lookup.")
+        });
+        using var client = new ModDb(handler);
+        var result = await client.Search(new() { SearchText = "Alias", Side = "both" }, "1.22.7",
+            TestContext.Current.CancellationToken);
+        Assert.Equal(count, result.Total);
+        if (count > 0) Assert.Equal("alias", Assert.Single(result.Mods).Id);
+        else Assert.Empty(result.Mods);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PublicPagesAcceptGzipAndBoundTheDecodedSize(bool oversized)
+    {
+        using var handler = new Handler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/mods")
+            {
+                Assert.Empty(request.Headers.AcceptEncoding);
+                return Json("""{"statuscode":200,"mods":[{"modid":1,"assetid":11,"name":"Example"}]}""");
+            }
+            Assert.Equal("gzip", Assert.Single(request.Headers.AcceptEncoding).Value);
+            using var data = new MemoryStream();
+            using (var gzip = new System.IO.Compression.GZipStream(data, System.IO.Compression.CompressionMode.Compress, true))
+            {
+                gzip.Write(Encoding.UTF8.GetBytes("""<div class="mod published"><a href="/show/mod/11"></a></div>"""));
+                if (oversized) gzip.Write(new byte[512 * 1024]);
+            }
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(data.ToArray()) };
+            response.Content.Headers.ContentEncoding.Add("gzip");
+            return response;
+        });
+        using var client = new ModDb(handler);
+        Task<ModDbCatalogPage> Search() => client.Search(new() { AllGameVersions = true }, "",
+            TestContext.Current.CancellationToken);
+        if (oversized)
+        {
+            await Assert.ThrowsAsync<IOException>(Search);
+            Assert.Single(handler.Requests);
+        }
+        else Assert.Equal("Example", Assert.Single((await Search()).Mods).Name);
     }
 
     [Fact]
@@ -308,6 +521,7 @@ public sealed class ModDbTests
         });
         var handler = new Handler(request => request.RequestUri!.AbsolutePath switch
         {
+            "/list/mod" => Cards(Enumerable.Range(21, 12), 12),
             "/api/mods" => Json(JsonSerializer.Serialize(new { statuscode = 200, mods = rows })),
             "/api/mod/2" => Json("""
                 {"mod":{"modid":2,"logofiledb":"https://moddbcdn.vintagestory.at/card.png",
@@ -315,7 +529,7 @@ public sealed class ModDbTests
                 """),
             "/api/mod/6" => Json("""
                 {"mod":{"modid":6,"logofile":"https://other.example/missing.jpg",
-                  "screenshots":[{"mainfile":"https://other.example/shot.jpg"},{"mainfile":"https://moddbcdn.vintagestory.at/game.png"}]}}
+                  "screenshots":[{"mainfile":"https://other.example/shot.jpg"},{"mainfile":"https://moddbcdn.vintagestory.at/game.png","thumbnailfilename":"https://moddbcdn.vintagestory.at/small.png"}]}}
                 """),
             "/api/mod/7" => Json("""{"mod":{"modid":7,"screenshots":[]}}"""),
             "/api/mod/9" => Json("""{"mod":{"modid":90,"logofiledb":"https://moddbcdn.vintagestory.at/wrong.png"}}"""),
@@ -330,15 +544,15 @@ public sealed class ModDbTests
         Assert.Equal(12, enriched.Length);
         Assert.Equal("https://moddbcdn.vintagestory.at/index.jpg", enriched[0].LogoUrl);
         Assert.Equal("https://moddbcdn.vintagestory.at/card.png", enriched[1].LogoUrl);
-        Assert.Equal("https://moddbcdn.vintagestory.at/game.png", enriched[5].LogoUrl);
+        Assert.Equal("https://moddbcdn.vintagestory.at/small.png", enriched[5].LogoUrl);
         Assert.Null(enriched[6].LogoUrl);
         Assert.Null(enriched[8].LogoUrl);
         Assert.Null(enriched[11].LogoUrl);
         Assert.Null(page.Mods[1].LogoUrl);
-        Assert.Equal(6, handler.Requests.Count);
+        Assert.Equal(7, handler.Requests.Count);
         var repeated = await client.WithArtwork(page.Mods, cancel);
         Assert.Equal(enriched, repeated);
-        Assert.Equal(8, handler.Requests.Count);
+        Assert.Equal(9, handler.Requests.Count);
         using var stopped = new CancellationTokenSource();
         stopped.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.WithArtwork(page.Mods, stopped.Token));
@@ -351,7 +565,20 @@ public sealed class ModDbTests
         {
             "/api/tags" => Json("""{"statuscode":200,"tags":[{"tagid":7,"name":"Map"},{"tagid":9,"name":"Utility"}]}"""),
             "/api/gameversions" => Json("""{"statuscode":"200","gameversions":[{"name":"1.22.6"},{"name":"1.22.7"}]}"""),
+            "/list/mod" when request.RequestUri.Query.Contains("userid=123") => Cards([12, 11]),
+            "/list/mod" when request.RequestUri.Query.Contains("text=") => Cards([]),
+            "/list/mod" => request.RequestUri.Query.Contains("c=e") ? Cards([13]) : Cards([11]),
+            "/api/authors" => Json("""{"statuscode":200,"authors":[{"userid":123,"name":"Rain"}]}"""),
+            "/api/mod/rightid" => Json("""
+                {"mod":{"modid":1,"assetid":11,"name":"Zebra","author":"Rain","tags":["Map"],"side":"server",
+                  "releases":[{"modidstr":"oldid"},{"modidstr":"rightid","tags":["1.22.6"]}]}}
+                """),
+            "/api/mod/map" or "/api/mod/rain" => new HttpResponseMessage(HttpStatusCode.NotFound),
             _ when request.RequestUri.Query.Contains("text=") => Json("""{"statuscode":200,"mods":[]}"""),
+            _ when request.RequestUri.Query.Contains("tagids%5B%5D=7") => Json("""
+                {"statuscode":200,"mods":[
+                  {"modid":1,"assetid":11,"modidstrs":["oldid","rightid"],"name":"Zebra","author":"Rain","tags":["Map"],"side":"server"}]}
+                """),
             _ => Json("""
                 {"statuscode":200,"mods":[
                   {"modid":1,"assetid":11,"modidstrs":["oldid","rightid"],"name":"Zebra","author":"Rain","tags":["Map"],"side":"server","downloads":15},
@@ -591,6 +818,15 @@ public sealed class ModDbTests
         Assert.Empty(result.Comments);
         Assert.False(result.Incomplete);
         Assert.Single(handler.Requests);
+    }
+
+    private static HttpResponseMessage Cards(IEnumerable<int> assets, int more = 0)
+    {
+        var html = string.Concat(assets.Select(id =>
+            $"<div class=\"mod published{(id % 2 == 0 ? " legacy" : "")}\"><a href=\"/show/mod/{id}\"></a><h4>Probe {id}</h4></div>"));
+        var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(html) };
+        if (more > 0) response.Headers.Add("X-Fetch-Cursor", $"&cursor[]=2026-01-01&cursor[]={more}&cursor[]=0");
+        return response;
     }
 
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK)

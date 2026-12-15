@@ -15,6 +15,7 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     using var host = new PreviewHost(game, "mods-dll/thebasics/assets", width, height, scale);
     var api = host.Api;
     var queue = new Queue<UpdateRequest>();
+    var searches = new Queue<UpdateRequest>();
     var commentRequest = new TaskCompletionSource<Discussion>();
     var fixture = new Discussion([
         new(101, "Hazel", "Oct 14, 2026", "Does the orchard journal keep its entries when I update an existing world?"),
@@ -27,6 +28,11 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     ], "");
     using var dialog = new ServerModsDialog(api, request =>
     {
+        if (request.Action == "browse")
+        {
+            searches.Enqueue(request);
+            return true;
+        }
         if (request.Action != "metadata") throw new InvalidOperationException("Unexpected preview action " + request.Action);
         queue.Enqueue(request);
         return true;
@@ -136,6 +142,48 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     Click("comments-back");
     if (compact) Click("installed-back");
     if (dialog.SingleComposer.GetElement("update-all") is null) throw new InvalidOperationException("Lost Updates view.");
+    Click("section-Browse");
+    if (searches.Dequeue() is not { Page: 1, Cursor: "", HasCatalogFilters: false })
+        throw new InvalidOperationException("Browse must start at the first page.");
+    dialog.SetBusy("browse");
+    Frame("browse-loading");
+    var titles = new[] { "Hearth and Home", "Potter’s Tools", "Mossy Stones", "Rope Bridges", "Village Lamps",
+        "Winter Clothing", "Travel Journal", "Forest Paths", "Charcoal Baskets", "Market Days", "Knotted Nets", "Millstones" };
+    var page = new UpdateResponse
+    {
+        Action = "browse", Allowed = true, CatalogPage = 1, CatalogTotal = -1, CatalogHasMore = true,
+        CatalogTags = [new() { Id = 1, Name = "Building" }], GameVersions = ["1.22.7"], NextCursor = "second",
+        Catalog = titles.Select((title, i) => new CatalogEntry
+        {
+            Id = i == 3 ? "example3" : "building" + i, Name = title, Author = i % 2 == 0 ? "Hazel" : "Moss",
+            Side = i == 2 ? "client" : "both", Category = "m", Downloads = 742, Follows = 14,
+            Summary = "Handcrafted furnishings and storage for a cozy home.", Tags = ["Building", "Decorative"]
+        }).ToArray()
+    };
+    dialog.Receive(page);
+    Frame("browse");
+    Click("page-next");
+    if (searches.Dequeue() is not { Page: 2, Cursor: "second", HasCatalogFilters: true })
+        throw new InvalidOperationException("Next must reuse the filter lists and include the last bookmark.");
+    dialog.SetBusy("browse");
+    Frame("browse-next-loading");
+    dialog.Receive(new UpdateResponse
+    {
+        Action = "browse", Allowed = true, CatalogPage = 2, CatalogTotal = 14,
+        Catalog = [new() { Id = "~example", Category = "link", Name = "Old Field Guide",
+            Url = "https://mods.vintagestory.at/example", Summary = "ModDB couldn’t confirm this listing. Open the ModDB page to see details." },
+            new() { Id = "woodbowls", Name = "Wooden Bowls", Author = "Alder", Side = "both", Category = "m" }]
+    });
+    Frame("browse-last");
+    if (compact) Click("catalog-~example");
+    if (dialog.SingleComposer.GetElement("catalog-versions") is not null ||
+        dialog.SingleComposer.GetElement("catalog-url") is null) throw new InvalidOperationException("Unverified card actions.");
+    Frame("browse-link");
+    if (compact) Click("back-to-catalog");
+    Click("page-prev");
+    if (searches.Dequeue() is not { Page: 1, Cursor: "", HasCatalogFilters: true } || searches.Count > 0)
+        throw new InvalidOperationException("Previous must return to the original page.");
+    dialog.Receive(page);
     if (host.UnsupportedCalls.Count > 0) throw new InvalidOperationException(string.Join(", ", host.UnsupportedCalls));
     dialog.TryClose();
 }

@@ -8,7 +8,11 @@ internal enum CatalogSort { RecentlyUpdated, Newest, Downloads, Follows, Trendin
 internal sealed record ModDbTag(int Id, string Name);
 internal sealed record ModDbEntry(string Id, int ModId, string Name, string Author, string Summary, string Side,
     string[] Tags, string? LogoUrl, string PublicUrl, int Downloads, int Follows, int Comments, int Trending,
-    string LastReleased, string Category, string[] Aliases);
+    string LastReleased, string Category, string[] Aliases)
+{
+    // A website-only card can be viewed while its API listing is unavailable.
+    internal string ListingKey => ModId > 0 ? ModId.ToString(CultureInfo.InvariantCulture) : PublicUrl;
+}
 internal sealed record ModDbCatalogPage(ModDbEntry[] Mods, int Page, int Total, bool HasMore, bool Truncated,
     string NextCursor = "");
 internal sealed record ModDbDetail(string Name, string Author, string Description, string Side, string[] Tags,
@@ -22,14 +26,28 @@ internal sealed partial class ModDb
     internal const int CatalogTagLimit = 8;
     internal const int CatalogVersionLimit = 8;
 
-    // Browsing runs under the updater service's request lock. The caches contain public metadata
-    // only. Review and download always fetch a fresh release and never authorize from an index.
-    private sealed record Index(string Key, DateTimeOffset Expiry, ModDbEntry[] Entries, bool Truncated);
-    private readonly List<Index> indexes = [];
+    // The service serializes browse requests. A continuation belongs to one specific set of
+    // filters and results. Only the server ever forwards a cursor to the website.
+    private sealed class SearchRun(string key)
+    {
+        public readonly string Key = key;
+        public readonly List<ModDbCatalogPage> Pages = [];
+        public readonly HashSet<string> Seen = [];
+        public readonly Queue<ModDbEntry> Pending = [];
+        public DateTimeOffset Expiry;
+        public string Cursor = "";
+        public int ApiLimit;
+        public AlternateSearch? Alternate;
+        public bool More = true;
+        public bool Truncated;
+    }
+
+    private readonly List<SearchRun> searches = [];
+    private readonly Dictionary<string, (DateTimeOffset Expiry, ModDbEntry Entry)> metadata =
+        new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, (DateTimeOffset Expiry, string? Url)> extraArtwork = [];
     private (DateTimeOffset Expiry, ModDbTag[] Values) tagsCache;
     private (DateTimeOffset Expiry, string[] Values) versionsCache;
-    private (string Key, DateTimeOffset Expiry, HashSet<int> Ids) textMatches;
 
     internal static bool ValidSearch(UpdateRequest query) =>
         query.SearchText is { Length: <= CatalogQueryLimit } && !query.SearchText.Any(char.IsControl)
@@ -59,54 +77,89 @@ internal sealed partial class ModDb
                 && !versions.All(name => names.Contains(name, StringComparer.OrdinalIgnoreCase)))
                 throw new InvalidOperationException("ModDB has no tag for this game version. Choose another version or browse all.");
         }
-        var filter = VersionQuery(versions);
-        var index = await CatalogIndex(filter, cancel);
-        var tagIds = query.TagIds.Append(query.TagId).Where(id => id > 0).Distinct().ToArray();
+        var tagIds = query.TagIds.Append(query.TagId).Where(id => id > 0).Distinct().Order().ToArray();
         if (tagIds.Length > CatalogTagLimit) throw new ArgumentException("Too many ModDB tags.");
+        var key = JsonSerializer.Serialize(new
+        {
+            Term = text.ToLowerInvariant(), sort, versions, tagIds, query.Ascending, query.Side, query.Category,
+            Contributor = query.Contributor.Trim()
+        });
+        var now = DateTimeOffset.UtcNow;
+        foreach (var path in metadata.Where(item => item.Value.Expiry <= now).Select(item => item.Key).ToArray())
+            metadata.Remove(path);
+        searches.RemoveAll(run => run.Expiry <= now);
+        var run = searches.Find(item => item.Key == key) ?? new SearchRun(key);
+        if (page > run.Pages.Count || (page == 0 ? query.Cursor.Length != 0 :
+            !run.Pages[page - 1].HasMore || query.Cursor != run.Pages[page - 1].NextCursor))
+            throw new InvalidOperationException("These results have expired. Search again to start at the first page.");
+        if (page < run.Pages.Count) return run.Pages[page];
+
+        var tags = tagIds.Length == 0 ? [] : (await Tags(cancel)).Where(tag => tagIds.Contains(tag.Id))
+            .Select(tag => tag.Name).ToArray();
+        if (tags.Length != tagIds.Length) throw new InvalidOperationException("A selected ModDB tag is no longer available.");
+        if (run.More && run.Pending.Count < CatalogPageSize)
+        {
+            var batch = sort == CatalogSort.Follows
+                ? await FollowsPage(query, run, versions, tagIds, tags, cancel)
+                : await ListingPage(query, run, versions, tagIds, tags, sort, cancel);
+            cancel.ThrowIfCancellationRequested();
+            foreach (var item in batch.Entries)
+                if (run.Seen.Add(item.ListingKey)) run.Pending.Enqueue(item);
+            run.Cursor = batch.Next;
+            run.ApiLimit = batch.ApiLimit;
+            run.Alternate = batch.Alternate;
+            run.More = batch.More;
+            run.Truncated = batch.Truncated;
+        }
+        var rows = run.Pending.Take(CatalogPageSize).ToArray();
+        foreach (var _ in rows) run.Pending.Dequeue();
+        var more = run.More || run.Pending.Count > 0;
+        // ModDB may return a continuation for an exactly full last page, or the only
+        // matches on that page may have been promoted to the first page already.
+        if (!more && rows.Length == 0 && page > 0)
+        {
+            var last = run.Pages[^1];
+            return run.Pages[^1] = last with { HasMore = false, Total = KnownTotal(last.Page), NextCursor = "" };
+        }
+
+        // A sparse filtered page cannot be numbered by dividing the match count by 12.
+        int KnownTotal(int number) => run.More || number > 0 && run.Seen.Count <= number * CatalogPageSize
+            ? -1 : run.Seen.Count;
+        var result = new ModDbCatalogPage(rows, page, KnownTotal(page), more, run.Truncated,
+            more ? Guid.NewGuid().ToString("N") : "");
+        run.Pages.Add(result);
+        run.Expiry = DateTimeOffset.UtcNow.AddMinutes(3);
+        searches.Remove(run);
+        while (searches.Count > 0 && (searches.Count >= 8 || searches.Sum(s => s.Seen.Count) + run.Seen.Count > 4096))
+            searches.RemoveAt(0);
+        searches.Add(run);
+        return result;
+    }
+
+    private sealed record Batch(ModDbEntry[] Entries, bool More, string Next = "", int ApiLimit = 0,
+        bool Truncated = false, AlternateSearch? Alternate = null);
+
+    private static bool MatchesFilters(ModDbEntry item, UpdateRequest query, string[] tags) =>
+        (query.Side.Length == 0 || query.Side == item.Side)
+        && (query.Category.Length == 0 || query.Category == item.Category)
+        && (tags.Length == 0 || item.Tags.Intersect(tags, StringComparer.OrdinalIgnoreCase).Any());
+
+    private static string ApiFilters(string[] versions, int[] tags, string text) =>
+        VersionQuery(versions) + (tags.Length == 1 ? $"&tagids%5B%5D={tags[0]}" : "")
+        + (text.Length > 0 ? "&text=" + Uri.EscapeDataString(text) : "");
+
+    // The website has no follows sort and v1 has no offset. Only request a longer prefix
+    // when the operator moves past the cached matches. Never let a page number set the limit.
+    private async Task<Batch> FollowsPage(UpdateRequest query, SearchRun run, string[] versions,
+        int[] tagIds, string[] tags, CancellationToken cancel)
+    {
         if (query.Category is "c" or "d" or "v" or "s" || query.Contributor.Trim().Length > 0)
-            return await ListingPage(query, versions, tagIds, sort, index.Entries, cancel);
-
-        IEnumerable<ModDbEntry> rows = index.Entries;
-        if (query.Side.Length > 0) rows = rows.Where(item => item.Side == query.Side);
-        if (query.Category.Length > 0) rows = rows.Where(item => item.Category == query.Category);
-        if (tagIds.Length > 0)
-        {
-            var tags = (await Tags(cancel)).Where(tag => tagIds.Contains(tag.Id)).Select(tag => tag.Name)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (tags.Count != tagIds.Length) throw new InvalidOperationException("A selected ModDB tag is no longer available.");
-            rows = rows.Where(item => item.Tags.Any(tags.Contains));
-        }
-        if (text.Length > 0)
-        {
-            var matches = await DescriptionMatches(filter, text, cancel);
-            bool Contains(string value) => value.Contains(text, StringComparison.OrdinalIgnoreCase);
-            rows = rows.Where(item => matches.Contains(item.ModId) || Contains(item.Name) || Contains(item.Summary)
-                || item.Aliases.Any(Contains) || Contains(item.Author) || item.Tags.Any(Contains))
-                .Select(item => item.Aliases.FirstOrDefault(alias => alias.Equals(text, StringComparison.OrdinalIgnoreCase)) is { } id
-                    ? item with { Id = id } : item);
-        }
-
-        var ascending = query.Ascending;
-        IEnumerable<ModDbEntry> Order<TKey>(Func<ModDbEntry, TKey> key, IComparer<TKey>? comparer = null) =>
-            ascending ? rows.OrderBy(key, comparer) : rows.OrderByDescending(key, comparer);
-        IEnumerable<ModDbEntry> ordered = sort switch
-        {
-            CatalogSort.Name => Order(item => item.Name, StringComparer.OrdinalIgnoreCase),
-            CatalogSort.Downloads => Order(item => item.Downloads),
-            CatalogSort.Follows => Order(item => item.Follows),
-            CatalogSort.Comments => Order(item => item.Comments),
-            CatalogSort.Trending => Order(item => item.Trending),
-            CatalogSort.Newest => ascending ? rows.Reverse() : rows,
-            _ => Order(item => item.LastReleased, StringComparer.Ordinal)
-        };
-        if (sort == CatalogSort.RecentlyUpdated && text.Length > 0 && !ascending)
-            ordered = ordered.OrderByDescending(item => item.Id.Equals(text, StringComparison.OrdinalIgnoreCase))
-                .ThenByDescending(item => item.Name.Equals(text, StringComparison.OrdinalIgnoreCase))
-                .ThenByDescending(item => item.Name.Contains(text, StringComparison.OrdinalIgnoreCase));
-
-        var results = ordered.ToArray();
-        var slice = results.Skip(page * CatalogPageSize).Take(CatalogPageSize).ToArray();
-        return new(slice, page, results.Length, (page + 1) * CatalogPageSize < results.Length, index.Truncated);
+            throw new InvalidOperationException("Choose a different sort for contributor or file type searches.");
+        var limit = run.ApiLimit == 0 ? CatalogPageSize + 1 : Math.Min(CatalogResultLimit + 1, 2 * run.ApiLimit - 1);
+        var filter = ApiFilters(versions, tagIds, query.SearchText.Trim());
+        var (entries, full) = await ReadCatalogRows(limit, CatalogSort.Follows, query.Ascending, filter, cancel);
+        var rows = entries.Take(full ? limit - 1 : limit).Where(entry => MatchesFilters(entry, query, tags)).ToArray();
+        return new(rows, full && limit <= CatalogResultLimit, ApiLimit: limit, Truncated: full && limit > CatalogResultLimit);
     }
 
     internal static string GameFamily(string version)
@@ -125,51 +178,45 @@ internal sealed partial class ModDb
         _ => string.Concat(versions.Select(name => "&gameversions%5B%5D=" + Uri.EscapeDataString(name)))
     };
 
-    private async Task<Index> CatalogIndex(string filter, CancellationToken cancel)
+    private async Task<(ModDbEntry[] Entries, bool Full)> ReadCatalogRows(int limit, CatalogSort sort,
+        bool ascending, string filter, CancellationToken cancel)
     {
-        indexes.RemoveAll(index => index.Expiry <= DateTimeOffset.UtcNow);
-        if (indexes.FirstOrDefault(index => index.Key == filter) is { } cached) return cached;
-        // v1 ignores offset. Index one bounded response and slice it locally, one row per listing.
-        var url = $"api/mods?limit={CatalogResultLimit + 1}&orderby=asset.created&orderdirection=desc{filter}";
-        using var doc = await GetJson(new Uri(Site, url), cancel);
-        var rows = CatalogRows(doc, "mods");
-        var entries = new List<ModDbEntry>();
-        var seen = new HashSet<int>();
-        foreach (var row in rows.EnumerateArray().Take(CatalogResultLimit))
+        var order = sort switch
         {
-            var modId = Integer(row, "modid");
-            var assetId = Integer(row, "assetid");
-            var name = Literal(Text(row, "name"), 140);
-            if (modId <= 0 || assetId <= 0 || name.Length == 0 || !seen.Add(modId)) continue;
-            var category = Text(row, "type") switch { "externaltool" => "e", "other" => "o", _ => "m" };
-            var aliases = category == "m" && Property(row, "modidstrs", JsonValueKind.Array, out var ids)
-                ? ids.EnumerateArray().Where(entry => entry.ValueKind == JsonValueKind.String)
-                    .Select(entry => entry.GetString()!).Where(ValidId).Distinct().Take(32).ToArray() : [];
-            // Listings without a server mod ID (tools, resources) can be viewed, never installed.
-            var key = aliases.FirstOrDefault() ?? $"@{assetId}";
-            entries.Add(new(key, modId, name, Literal(Text(row, "author"), 100),
-                Literal(Text(row, "summary"), 240), Literal(Text(row, "side"), 24), ReadTags(row),
-                MediaUrl(Text(row, "logo")), PublicUrl(row, assetId), Math.Max(0, Integer(row, "downloads")),
-                Integer(row, "follows"), Integer(row, "comments"), Integer(row, "trendingpoints"),
-                Literal(Text(row, "lastreleased"), 32), category, aliases));
-        }
-
-        var result = new Index(filter, DateTimeOffset.UtcNow.AddMinutes(3), entries.ToArray(),
-            rows.GetArrayLength() > CatalogResultLimit);
-        if (indexes.Count >= 3) indexes.RemoveAt(0);
-        indexes.Add(result);
-        return result;
+            CatalogSort.Downloads => "downloads",
+            CatalogSort.Comments => "comments",
+            CatalogSort.Trending => "trendingpoints",
+            CatalogSort.Follows => "follows",
+            CatalogSort.Newest => "asset.created",
+            _ => "lastreleased"
+        };
+        var direction = ascending ? "asc" : "desc";
+        var path = $"api/mods?limit={limit}&orderby={order}&orderdirection={direction}{filter}";
+        using var doc = await GetJson(new Uri(Site, path), cancel, limit <= 64 ? 512 * 1024 : MetadataLimit);
+        var rows = CatalogRows(doc, "mods");
+        var entries = rows.EnumerateArray().Take(limit).Select(row => ReadEntry(row))
+            .OfType<ModDbEntry>().DistinctBy(entry => entry.ModId).ToArray();
+        return (entries, rows.GetArrayLength() >= limit);
     }
 
-    private async Task<HashSet<int>> DescriptionMatches(string filter, string text, CancellationToken cancel)
+    private static ModDbEntry? ReadEntry(JsonElement row, string? exactId = null)
     {
-        var key = filter + "&text=" + Uri.EscapeDataString(text);
-        if (textMatches.Key == key && textMatches.Expiry > DateTimeOffset.UtcNow) return textMatches.Ids;
-        using var doc = await GetJson(new Uri(Site, $"api/mods?limit={CatalogResultLimit + 1}{key}"), cancel);
-        var matches = CatalogRows(doc, "mods").EnumerateArray().Take(CatalogResultLimit)
-            .Select(row => Integer(row, "modid")).ToHashSet();
-        textMatches = (key, DateTimeOffset.UtcNow.AddMinutes(3), matches);
-        return matches;
+        var modId = Integer(row, "modid");
+        var assetId = Integer(row, "assetid");
+        var name = Literal(Text(row, "name"), 140);
+        if (modId <= 0 || assetId <= 0 || name.Length == 0) return null;
+        var category = Text(row, "type") switch { "externaltool" => "e", "other" => "o", _ => "m" };
+        string[] aliases = category != "m" ? [] : exactId is not null ? [exactId]
+            : Property(row, "modidstrs", JsonValueKind.Array, out var ids)
+            ? ids.EnumerateArray().Where(entry => entry.ValueKind == JsonValueKind.String)
+                .Select(entry => entry.GetString()!).Where(ValidId).Distinct().Take(32).ToArray() : [];
+        var key = aliases.FirstOrDefault() ?? $"@{assetId}";
+        var summary = exactId is null ? Text(row, "summary") : PlainText(Text(row, "text"));
+        return new(key, modId, name, Literal(Text(row, "author"), 100),
+            Literal(summary, 240), Literal(Text(row, "side"), 24), ReadTags(row),
+            MediaUrl(Text(row, "logo")) ?? CardLogo(row), PublicUrl(row, assetId), Math.Max(0, Integer(row, "downloads")),
+            Integer(row, "follows"), Integer(row, "comments"), Integer(row, "trendingpoints"),
+            Literal(Text(row, "lastreleased"), 32), category, aliases);
     }
 
     internal async Task<ModDbTag[]> Tags(CancellationToken cancel)
@@ -202,10 +249,10 @@ internal sealed partial class ModDb
     private static string? CardLogo(JsonElement row) =>
         MediaUrl(Text(row, "logofiledb")) ?? MediaUrl(Text(row, "logofile"));
 
-    private static IEnumerable<string> Screenshots(JsonElement row) =>
+    private static IEnumerable<string> Screenshots(JsonElement row, bool thumbnail = false) =>
         Property(row, "screenshots", JsonValueKind.Array, out var gallery)
-            ? gallery.EnumerateArray().Select(image => MediaUrl(Text(image, "mainfile"))
-                ?? MediaUrl(Text(image, "thumbnailfilename"))).OfType<string>()
+            ? gallery.EnumerateArray().Select(image => MediaUrl(Text(image, thumbnail ? "thumbnailfilename" : "mainfile"))
+                ?? MediaUrl(Text(image, thumbnail ? "mainfile" : "thumbnailfilename"))).OfType<string>()
             : [];
 
     // /api/mods omits the card logo and screenshots. Fill only missing art on the visible page.
@@ -214,7 +261,7 @@ internal sealed partial class ModDb
     {
         var now = DateTimeOffset.UtcNow;
         if (extraArtwork.Count > 256) extraArtwork.Clear();
-        var missing = page.Take(CatalogPageSize).Where(item => item.LogoUrl is null).Select(item => item.ModId)
+        var missing = page.Take(CatalogPageSize).Where(item => item.ModId > 0 && item.LogoUrl is null).Select(item => item.ModId)
             .Distinct().Where(id => !extraArtwork.TryGetValue(id, out var found) || found.Expiry <= now);
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         budget.CancelAfter(TimeSpan.FromSeconds(2));
@@ -236,7 +283,7 @@ internal sealed partial class ModDb
                 using var doc = await GetJson(uri, budget.Token, 1024 * 1024);
                 if (doc is not null && Property(doc.RootElement, "mod", JsonValueKind.Object, out var row)
                     && Integer(row, "modid") == id)
-                    return (id, CardLogo(row) ?? Screenshots(row).FirstOrDefault());
+                    return (id, CardLogo(row) ?? Screenshots(row, thumbnail: true).FirstOrDefault());
             }
             catch (Exception error) when (error is HttpRequestException or IOException or JsonException or OperationCanceledException)
             {

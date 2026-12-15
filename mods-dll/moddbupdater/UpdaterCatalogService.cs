@@ -30,22 +30,26 @@ internal sealed partial class UpdaterService
         var page = await modDb.Search(request, inventory.Game, cancel);
         // Tag lookup is ancillary. Search remains useful when that endpoint is unavailable.
         CatalogTag[] tags = [];
-        try
-        {
-            tags = (await modDb.Tags(cancel)).Select(tag => new CatalogTag { Id = tag.Id, Name = tag.Name }).ToArray();
-        }
-        catch (Exception error) when (error is HttpRequestException or IOException)
-        {
-        }
-
         string[] versions = [];
-        try
+        if (!request.HasCatalogFilters)
         {
-            versions = await modDb.GameVersions(cancel);
-        }
-        catch (Exception error) when (error is HttpRequestException or IOException or System.Text.Json.JsonException)
-        {
-            // Browsing all versions does not require a game tag.
+            try
+            {
+                tags = (await modDb.Tags(cancel)).Select(tag => new CatalogTag { Id = tag.Id, Name = tag.Name }).ToArray();
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or System.Text.Json.JsonException)
+            {
+                // The current page still works without a tag picker.
+            }
+
+            try
+            {
+                versions = await modDb.GameVersions(cancel);
+            }
+            catch (Exception error) when (error is HttpRequestException or IOException or System.Text.Json.JsonException)
+            {
+                // Browsing all versions does not require a game tag.
+            }
         }
 
         var entries = (await modDb.WithArtwork(page.Mods, cancel)).Select(item => new CatalogEntry

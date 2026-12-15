@@ -49,6 +49,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
     {
         report = null;
         CloseComments();
+        discussions.Clear();
         ClearInventory();
         ClearVersions();
         ClearCatalog();
@@ -358,7 +359,10 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             "checkall" or "check" => "Loading releases from ModDB…",
             "versions" => "Finding public releases…",
             "review" => "Checking this release against your server…",
-            "browse" or "details" => "Loading from ModDB…",
+            "browse" when catalog.Length == 0 => "",
+            "browse" when requestedQuery is { } query && query.Page != catalogPage => $"Loading page {query.Page}…",
+            "browse" => "Searching ModDB…",
+            "details" => "Loading mod details…",
             "status" => "Reading update status…",
             "arm" => "Checking the files for the next restart…",
             "rollback" => "Restoring the previous files…",
