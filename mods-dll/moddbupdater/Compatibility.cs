@@ -45,6 +45,7 @@ internal static class Compatibility
             : $"{validation.Candidates.Length} releases checked  ·  {server}";
         var missing = inventory.SkippedEntries == 0 ? "" : $"  ·  Missing metadata for {inventory.SkippedEntries}";
         var summary = count == 0 ? "All declared version requirements are met."
+            : inventory.Local ? current ? "These requirements are unmet in this profile." : "No local mods changed."
             : current ? "These requirements are unmet on the running server." : "No server mods changed.";
         var heading = count == 0 ? (inventory.SkippedEntries > 0 ? "Partial compatibility check" : "Dependencies satisfied")
             : count == 1 ? "1 compatibility conflict" : $"{count} compatibility conflicts";
@@ -68,7 +69,7 @@ internal static class Compatibility
                 UpdatePlanIssueKind.Duplicate => "Multiple copies installed",
                 UpdatePlanIssueKind.Disabled => "Disabled",
                 UpdatePlanIssueKind.Pinned => "Pinned and unavailable",
-                UpdatePlanIssueKind.UnavailableDependency => "Not running on the server",
+                UpdatePlanIssueKind.UnavailableDependency => inventory.Local ? "Not active in this profile" : "Not running on the server",
                 UpdatePlanIssueKind.MissingDependency => "Missing",
                 _ when id == "game" => $"Running {inventory.Game}",
                 _ => selected ? $"Selected {version}" : $"Installed {version}"

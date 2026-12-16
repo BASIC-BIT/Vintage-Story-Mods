@@ -173,7 +173,7 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
             }
             catch (Exception recovery) when (recovery is IOException or UnauthorizedAccessException)
             {
-                throw new IOException($"Update interrupted. Keep the server stopped and check {JournalPath}. {recovery.Message}",
+                throw new IOException($"Update interrupted. Before restarting, check {JournalPath}. {recovery.Message}",
                     new AggregateException(failure, recovery));
             }
             throw new IOException($"The original ZIPs are in place. {failure.Message}", failure);

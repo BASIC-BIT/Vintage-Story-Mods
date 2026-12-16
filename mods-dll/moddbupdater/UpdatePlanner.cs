@@ -63,7 +63,8 @@ internal static class UpdatePlanner
                 manifest.Dependencies.OrderBy(dependency => dependency.Key, StringComparer.Ordinal).ToArray(), Ready: false));
         }
 
-        var unchanged = inventory.Mods.Where(mod => !replacements.ContainsKey(mod.Id) && !IsDisabled(inventory, mod))
+        var unchanged = inventory.Mods.Where(mod => !replacements.ContainsKey(mod.Id) && !IsDisabled(inventory, mod)
+                && (!inventory.Local || mod.Ready && inventory.CanLoad(mod.Side)))
             .ToArray();
         var final = unchanged.Concat(replacements.Values)
             .OrderBy(mod => mod.Id, StringComparer.Ordinal)
@@ -74,10 +75,11 @@ internal static class UpdatePlanner
         return new(selected, final, issues.ToArray());
     }
 
-    // Inspect everything in the server snapshot. Only the affected graph blocks a new change.
+    // Inspect the active snapshot. Only the affected graph blocks a new change.
     internal static UpdatePlanValidation Inspect(Inventory inventory)
     {
-        var active = inventory.Mods.Where(mod => mod.Side != "client" && !IsDisabled(inventory, mod))
+        var active = inventory.Mods.Where(mod => inventory.CanLoad(mod.Side) && !IsDisabled(inventory, mod)
+                && (!inventory.Local || mod.Ready))
             .OrderBy(mod => mod.Id, StringComparer.Ordinal).ToArray();
         return new([], active, DependencyIssues(inventory, active, new(StringComparer.Ordinal), audit: true));
     }
@@ -123,7 +125,7 @@ internal static class UpdatePlanner
             else if (dependency == "game")
             {
                 if (!UpdaterService.Satisfies(inventory.Game, requirement))
-                    issues.Add(Failure(UpdatePlanIssueKind.IncompatibleDependency, $"The server is running game {inventory.Game}."));
+                    issues.Add(Failure(UpdatePlanIssueKind.IncompatibleDependency, $"This {inventory.Machine} runs Vintage Story {inventory.Game}."));
             }
             else if (providers.Length > 1)
                 issues.Add(Failure(UpdatePlanIssueKind.Duplicate, $"Multiple installed copies use the ID {dependency}."));
@@ -138,9 +140,9 @@ internal static class UpdatePlanner
             }
             else if (!UpdaterService.Satisfies(provider.Version, requirement))
                 issues.Add(Failure(UpdatePlanIssueKind.IncompatibleDependency, replacements.ContainsKey(dependency)
-                    ? $"You selected {dependency} {provider.Version}." : $"The server has {dependency} {provider.Version} installed."));
-            else if (provider.Side == "client" || (!provider.Ready && !replacements.ContainsKey(dependency)))
-                issues.Add(Failure(UpdatePlanIssueKind.UnavailableDependency, $"{dependency} is not running on the server."));
+                    ? $"You selected {dependency} {provider.Version}." : $"The {inventory.Machine} has {dependency} {provider.Version} installed."));
+            else if (!inventory.CanLoad(provider.Side) || (!provider.Ready && !replacements.ContainsKey(dependency)))
+                issues.Add(Failure(UpdatePlanIssueKind.UnavailableDependency, $"{dependency} is not running on the {inventory.Machine}."));
             else
                 return provider;
             return null;
@@ -151,15 +153,21 @@ internal static class UpdatePlanner
     {
         var id = candidate.ModId;
         var manifest = candidate.Manifest;
+        if (!inventory.CanLoad(manifest.Side) && manifest.Side is "client" or "server")
+            return new(UpdatePlanIssueKind.InvalidCandidate, id, inventory.Local
+                ? $"{id} is a server-only mod. My Mods can’t install it."
+                : $"{id} is a client-only mod. Server Mods can’t install it.");
         if (!ModDb.ValidId(id) || candidate.ReleaseId <= 0 || candidate.Sha256.Length != 64
             || !candidate.Sha256.All(Uri.IsHexDigit) || !ModDb.Stable(candidate.Version, out _)
             || manifest.Id != id || manifest.Version != candidate.Version
-            || manifest.Side is not ("server" or "universal")
+            || !inventory.CanLoad(manifest.Side)
             || (original is not null && original.Side != manifest.Side))
             return new(UpdatePlanIssueKind.InvalidCandidate, id, $"The verified ZIP for {id} does not match an eligible exact release.");
 
         if (id is "game" or "creative" or "survival" or UpdaterService.ModId)
             return new(UpdatePlanIssueKind.InvalidCandidate, id, $"{id} cannot be changed by this updater.");
+        if (inventory.OtherSources.Contains(id) || inventory.Local && original is { Ready: false })
+            return new(UpdatePlanIssueKind.InvalidCandidate, id, $"{id} is not active from this profile’s Mods folder.");
         if (inventory.Pins.Contains(id))
             return new(UpdatePlanIssueKind.Pinned, id, $"{id} is pinned.");
         if (HasDisabledSelection(inventory, id))

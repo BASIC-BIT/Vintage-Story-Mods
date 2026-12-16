@@ -4,7 +4,7 @@ using Vintagestory.API.Common;
 namespace ModDbUpdater;
 
 internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.Func<UpdateRequest, bool> send,
-    System.Func<string, CancellationToken, Task<Discussion>>? readDiscussion = null) : GuiDialog(clientApi)
+    System.Func<string, CancellationToken, Task<Discussion>>? readDiscussion = null, bool local = false) : GuiDialog(clientApi)
 {
     private enum Section { Installed, Browse, Plan, Trial }
     private enum View { List, Detail, Versions, Release }
@@ -232,15 +232,15 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
         var width = Math.Clamp(viewport.Width / viewport.Scale - 62, 320, 790);
         var height = Math.Clamp(viewport.Height / viewport.Scale - 64, 332, 540);
         var body = ElementBounds.Fixed(0, 0, width, height).WithFixedPadding(GuiStyle.ElementToDialogPadding);
-        var composer = capi.Gui.CreateCompo("moddbupdater-dialog", ElementStdBounds.AutosizedMainDialog)
-            .AddShadedDialogBG(body, alpha: .93f).AddDialogTitleBar("Server Mods", () => TryClose())
+        var composer = capi.Gui.CreateCompo(local ? "moddbupdater-profile" : "moddbupdater-dialog", ElementStdBounds.AutosizedMainDialog)
+            .AddShadedDialogBG(body, alpha: .93f).AddDialogTitleBar(local ? "My Mods" : "Server Mods", () => TryClose())
             .BeginChildElements(body);
 
         var bottom = height - 30;
         if (Loading)
         {
             if (Busy)
-                Caption(composer, "Reading server mods…", Title(), 0, bottom / 2, width, EnumTextOrientation.Center);
+                Caption(composer, local ? "Reading your Mods folder…" : "Reading server mods…", Title(), 0, bottom / 2, width, EnumTextOrientation.Center);
             else
                 AddEmpty(composer, "The server didn’t reply", message.Length > 0 ? message : "Refresh the list or reconnect to the server.",
                     "Refresh", () => Request(OpenAction), 69, width, bottom);
@@ -358,7 +358,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
         {
             "checkall" or "check" => "Loading releases from ModDB…",
             "versions" => "Finding public releases…",
-            "review" => "Checking this release against your server…",
+            "review" => local ? "Checking this release against your mods…" : "Checking this release against your server…",
             "browse" when catalog.Length == 0 => "",
             "browse" when requestedQuery is { } query && query.Page != catalogPage => $"Loading page {query.Page}…",
             "browse" => "Searching ModDB…",
@@ -366,7 +366,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             "status" => "Reading update status…",
             "arm" => "Checking the files for the next restart…",
             "rollback" => "Restoring the previous files…",
-            _ when Busy => "Waiting for the server…",
+            _ when Busy => local ? "Reading mod details…" : "Waiting for the server…",
             _ when feedback.Length > 0 => feedback,
             _ when decision is not null || guide || report is not null || recoveryOpen && section == Section.Trial => "",
             _ when ShowingComments => "",
@@ -441,7 +441,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
     {
         if (Busy) return false;
         if (send(request)) return true;
-        message = "Couldn’t reach the server. Reconnect to continue.";
+        message = local ? "Couldn’t open your mods. Rejoin a world to continue." : "Couldn’t reach the server. Reconnect to continue.";
         Redraw();
         return false;
     }

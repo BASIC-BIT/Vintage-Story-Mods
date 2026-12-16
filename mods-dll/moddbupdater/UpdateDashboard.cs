@@ -108,7 +108,7 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
         Release? local = null;
         try
         {
-            var releases = await modDb.Releases(key.Id, key.Version, key.Game, cancel);
+            var releases = await modDb.Releases(key.Id, key.Version, key.Game, cancel, key.Target);
             var advisory = GameAdvisory(releases.Catalog, key.Version, key.Game);
             local = InstalledRelease(releases.Catalog, key.Version);
             if (releases.Exact.FirstOrDefault() is { } selected)
@@ -195,7 +195,7 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
         var counts = inventory.Mods.CountBy(mod => mod.Id).ToDictionary(pair => pair.Key, pair => pair.Value);
         var pins = inventory.Pins.ToHashSet(StringComparer.Ordinal);
         var disabled = inventory.Disabled.Select(key => key.Split('@', 2)[0]).ToHashSet(StringComparer.Ordinal);
-        var roots = inventory.Roots.ToHashSet(StringComparer.Ordinal);
+        var roots = inventory.Roots.ToHashSet(Paths.Comparer);
         var stableGame = ModDb.Stable(inventory.Game, out _);
         return inventory.Mods.Where(mod => mod.Id is not ("game" or "survival" or "creative" or UpdaterService.ModId))
             .OrderBy(mod => mod.Name, StringComparer.OrdinalIgnoreCase)
@@ -203,18 +203,21 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
             {
                 var (status, detail) = mod switch
                 {
-                    _ when pins.Contains(mod.Id) => ("Pinned", "Pinned in the server updater config."),
+                    _ when !inventory.CanLoad(mod.Side) => ("Blocked", inventory.Local ? "Server only." : "Client only."),
+                    _ when pins.Contains(mod.Id) => ("Pinned", "Pinned in the updater config."),
                     _ when counts[mod.Id] > 1 => ("Blocked", "Multiple installed sources have this mod ID."),
-                    _ when disabled.Contains(mod.Id) => ("Blocked", "The server has a disabled entry for this mod."),
+                    _ when disabled.Contains(mod.Id) => ("Blocked", "This mod has a disabled version."),
+                    _ when inventory.Local && (!mod.Ready || inventory.OtherSources.Contains(mod.Id)) =>
+                        ("Blocked", "This ZIP isn’t active in this world."),
                     _ when !mod.Path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
                         || !roots.Contains(Path.GetDirectoryName(mod.Path) ?? "") =>
-                        ("Blocked", "Only ZIPs in the server's resolved mod folders are eligible."),
+                        ("Blocked", "Only ZIPs in the active Mods folder are eligible."),
                     _ when !ModDb.ValidId(mod.Id) => ("Blocked", "The installed mod ID cannot be checked on ModDB."),
                     _ when !ModDb.Stable(mod.Version, out _) || !stableGame =>
                         ("Blocked", "The installed mod and game must both have stable version numbers."),
                     _ => ((string?)null, "")
                 };
-                return new Row(new(mod.Id, mod.Version, inventory.Game, mod.Path), mod, status, detail);
+                return new Row(new(mod.Id, mod.Version, inventory.Game, mod.Path, inventory.Target), mod, status, detail);
             }).ToArray();
     }
 
@@ -244,7 +247,7 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
     }
 
     private sealed record Row(CheckKey Key, Installed Mod, string? Status, string Detail);
-    private readonly record struct CheckKey(string Id, string Version, string Game, string Path);
+    private readonly record struct CheckKey(string Id, string Version, string Game, string Path, ModTarget Target);
     private sealed record CheckResult(string Status, string Version, string Detail,
         DateTimeOffset CheckedAt, DateTimeOffset LastAttempt, bool Stale, long Revision, int ReleaseId = 0, string Preview = "", string Advisory = "", Release? Installed = null);
 }

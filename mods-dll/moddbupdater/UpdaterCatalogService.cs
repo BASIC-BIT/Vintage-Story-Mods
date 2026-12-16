@@ -96,6 +96,8 @@ internal sealed partial class UpdaterService
 
     private static void CheckPermittedMod(Inventory inventory, string id)
     {
+        if (inventory.OtherSources.Contains(id))
+            throw new InvalidOperationException("This mod is supplied by a server or another folder. My Mods leaves it alone.");
         if (id is "game" or "creative" or "survival" or ModId || inventory.Pins.Contains(id)
             || inventory.Disabled.Any(key => key == id || key.StartsWith(id + "@", StringComparison.Ordinal)))
             throw new InvalidOperationException("Built-in, pinned, updater, and version-disabled IDs are ineligible.");
@@ -108,7 +110,7 @@ internal sealed partial class UpdaterService
             throw new InvalidOperationException("This mod already has an installed source.");
         var root = Path.Combine(inventory.DataPath, "Mods");
         if (!inventory.Roots.Contains(root, Paths.Comparer) || !Directory.Exists(root))
-            throw new InvalidOperationException("The server does not have an existing data Mods directory in its search paths.");
+            throw new InvalidOperationException("The data Mods folder is missing from the active search paths.");
         Paths.RequireUnlinked(root);
         ScanForDuplicates(inventory, id, null, armedCandidate);
         return root;

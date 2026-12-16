@@ -347,7 +347,7 @@ internal static partial class Paths
         if (OperatingSystem.IsWindows())
         {
             const uint writeThrough = 8;
-            if (!MoveFileEx(from, to, writeThrough))
+            if (!MoveFileEx(WindowsPath(from), WindowsPath(to), writeThrough))
                 throw MoveError(from, to);
         }
         else if (OperatingSystem.IsLinux())
@@ -363,8 +363,16 @@ internal static partial class Paths
                 throw new IOException("This host cannot move ZIPs without overwriting existing files.", error);
             }
         }
-        else throw new PlatformNotSupportedException("Moving verified ZIPs requires a Windows or Linux server.");
+        else throw new PlatformNotSupportedException("Moving verified ZIPs requires Windows or Linux.");
         SyncMove(from, to);
+    }
+
+    // Native MoveFileExW needs an extended path for long profile and recovery directories.
+    private static string WindowsPath(string path)
+    {
+        var full = Path.GetFullPath(path);
+        if (full.Length < 260 || full.StartsWith(@"\\?\", StringComparison.Ordinal)) return full;
+        return full.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
     }
 
     private static IOException MoveError(string from, string to)

@@ -14,15 +14,31 @@ internal sealed partial class ServerModsDialog
         return true;
     }
 
+    private bool BrowseBasic()
+    {
+        if (Busy) return false;
+        ClearCatalog();
+        filters.Contributor = "BASIC";
+        catalogSort = "Downloads";
+        allGameVersions = true;
+        return SwitchSection(Section.Browse);
+    }
+
     private void AddGuide(GuiComposer composer, double top, double width, double bottom)
     {
         var contentWidth = Math.Min(width, 660);
         var x = (width - contentWidth) / 2;
         var roomy = bottom - top >= 405 && contentWidth >= 580;
         top += roomy ? 6 : 0;
-        Caption(composer, "Install or update server mods", Title(), x, top, contentWidth);
+        Caption(composer, local ? "Manage mods on this computer" : "Install or update server mods", Title(), x, top, contentWidth);
         top += 38;
-        var steps = new (string Title, string Text)[]
+        var steps = local ? new (string Title, string Text)[]
+        {
+            ("Choose a version", "My Mods manages your profile’s Mods folder. Server downloads stay separate. Some mods also need a matching server."),
+            ("Download and verify", "Choose mods you trust. Review Changes to check ZIPs and dependencies together before replacing any files."),
+            ("Restart Vintage Story", "Save the recovery steps and back up your worlds. Confirm to move the ZIPs now, then quit the game and reopen it."),
+            ("Keep changes or roll back", "Enter a world and check your mods. Use Status to keep or roll back. If startup fails, follow the saved recovery steps.")
+        } : new (string Title, string Text)[]
         {
             ("Choose a version", "Review a release from Installed. Updates lists every available update. Browse ModDB finds new mods."),
             ("Download and verify", "Download from a release or review your selection in Changes. The server checks ZIPs and dependencies outside Mods. Only load mods you trust."),
@@ -49,8 +65,13 @@ internal sealed partial class ServerModsDialog
             : section == Section.Browse ? "Back to browser" : section == Section.Trial ? "Back to status"
             : section == Section.Plan ? "Back to changes" : "Back to mods";
         Button(composer, back, ToggleGuide, x, bottom - 31, 153, "guide-back",
-            start is null ? Style.Primary : Style.Secondary);
-        if (start is null) return;
+            start is null || contentWidth < 480 ? Style.Primary : Style.Secondary);
+        // The author shortcut uses the same visible, removable contributor filter as any other search.
+        // On the smallest layout the selected tab already provides the optional start action.
+        var includeStart = start is not null && contentWidth >= 480;
+        Button(composer, "Mods by BASIC", BrowseBasic, x + (includeStart ? (contentWidth - 150) / 2 : contentWidth - 150),
+            bottom - 31, 150, "guide-basic", Style.Secondary);
+        if (!includeStart || start is null) return;
         Button(composer, start, () =>
         {
             guide = false;
@@ -89,11 +110,11 @@ internal sealed partial class ServerModsDialog
         top = AddText(composer, "Downloading and verifying…",
             Title(), x, top, w, 57) + 5;
         top = AddText(composer, target, Body(Positive), x, top, w, 46) + 12;
-        var text = multiple ? "The server is checking the ZIPs and their dependencies together."
-            : "The server is checking this ZIP and its dependencies.";
+        var text = multiple ? "Checking the ZIPs and their dependencies together."
+            : "Checking the ZIP and its dependencies.";
         top = AddText(composer, text,
             Body(), x, top, w, bottom - top - 47);
-        // Downloads continue on the server. This is the only control besides Close available in this state.
+        // Downloads continue in the background. This is the only control besides Close available in this state.
         composer.AddInteractiveElement(new Choice(capi, ElementBounds.Fixed(x, Math.Min(top + 16, bottom - 31), 172, 31),
             "Keep playing", "", Style.Secondary, null, () => TryClose()), "background");
     }

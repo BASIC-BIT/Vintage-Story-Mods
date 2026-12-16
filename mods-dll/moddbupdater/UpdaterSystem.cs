@@ -191,9 +191,22 @@ public sealed class UpdaterSystem : ModSystem
 
     public override void StartClientSide(ICoreClientAPI api)
     {
-        var channel = api.Network.RegisterChannel(Channel)
-            .RegisterMessageType<UpdateRequest>().RegisterMessageType<UpdateResponse>();
+        var channel = ServerOffersUpdater(api) ? api.Network.RegisterChannel(Channel)
+            .RegisterMessageType<UpdateRequest>().RegisterMessageType<UpdateResponse>() : null;
         client = new UpdaterClient(api, channel);
+    }
+
+    // The handshake lists universal mods, including those optional on the client. Avoid a
+    // spurious unknown-channel warning on servers without this mod. If a later game changes
+    // that internal list, the normal channel negotiation and privilege check still apply.
+    private static bool ServerOffersUpdater(ICoreClientAPI api)
+    {
+        if (api.IsSinglePlayer) return false;
+        if (api.World is not Vintagestory.Client.NoObf.ClientMain game) return true;
+        var mods = typeof(Vintagestory.Client.NoObf.ClientMain)
+            .GetField("ServerMods", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)?.GetValue(game);
+        return mods is not IEnumerable<Vintagestory.Client.NoObf.ModId> announced
+            || announced.Any(mod => mod.Id == UpdaterService.ModId);
     }
 
     private void HandleClient(IServerPlayer player, UpdateRequest request)
@@ -218,37 +231,39 @@ public sealed class UpdaterSystem : ModSystem
         Run(request, Allowed, result =>
         {
             if (!Allowed()) return;
-            serverChannel?.SendPacket(new UpdateResponse
-            {
-                Allowed = true,
-                Text = result.Text,
-                Actions = result.Actions ?? [],
-                ReleaseId = result.ReleaseId,
-                TrialId = result.TrialId == default ? "" : result.TrialId.ToString("N"),
-                Action = request.Action,
-                Sequence = request.Sequence,
-                InstalledMods = result.InstalledMods ?? [],
-                Presentation = result.Presentation,
-                Releases = result.Releases ?? [],
-                TrialSummary = result.TrialSummary,
-                RecoveryInstructions = result.RecoveryInstructions,
-                Catalog = result.Catalog ?? [],
-                CatalogTags = result.CatalogTags ?? [],
-                CatalogDetail = result.CatalogDetail,
-                CatalogPage = result.CatalogPage,
-                CatalogTotal = result.CatalogTotal,
-                CatalogHasMore = result.CatalogHasMore,
-                CatalogTruncated = result.CatalogTruncated,
-                ReviewedTarget = result.ReviewedTarget,
-                TrialState = result.TrialState,
-                GameVersion = result.GameVersion,
-                InventoryWarning = result.InventoryWarning,
-                IsPlan = result.IsPlan,
-                GameVersions = result.GameVersions ?? [],
-                NextCursor = result.NextCursor
-            }, player);
+            serverChannel?.SendPacket(Response(request, result), player);
         });
     }
+
+    internal static UpdateResponse Response(UpdateRequest request, UpdaterResult result) => new()
+    {
+        Allowed = true,
+        Text = result.Text,
+        Actions = result.Actions ?? [],
+        ReleaseId = result.ReleaseId,
+        TrialId = result.TrialId == default ? "" : result.TrialId.ToString("N"),
+        Action = request.Action,
+        Sequence = request.Sequence,
+        InstalledMods = result.InstalledMods ?? [],
+        Presentation = result.Presentation,
+        Releases = result.Releases ?? [],
+        TrialSummary = result.TrialSummary,
+        RecoveryInstructions = result.RecoveryInstructions,
+        Catalog = result.Catalog ?? [],
+        CatalogTags = result.CatalogTags ?? [],
+        CatalogDetail = result.CatalogDetail,
+        CatalogPage = result.CatalogPage,
+        CatalogTotal = result.CatalogTotal,
+        CatalogHasMore = result.CatalogHasMore,
+        CatalogTruncated = result.CatalogTruncated,
+        ReviewedTarget = result.ReviewedTarget,
+        TrialState = result.TrialState,
+        GameVersion = result.GameVersion,
+        InventoryWarning = result.InventoryWarning,
+        IsPlan = result.IsPlan,
+        GameVersions = result.GameVersions ?? [],
+        NextCursor = result.NextCursor
+    };
 
     private TextCommandResult OnCommand(TextCommandCallingArgs args)
     {
@@ -303,7 +318,7 @@ public sealed class UpdaterSystem : ModSystem
         return ValidRequest(request) ? request : null;
     }
 
-    private static bool ValidRequest(UpdateRequest request)
+    internal static bool ValidRequest(UpdateRequest request)
     {
         if (!Actions.Contains(request.Action) || request.ModId is null || request.TrialId is null) return false;
         return request.Action switch
@@ -390,19 +405,8 @@ public sealed class UpdaterSystem : ModSystem
     {
         if (api.ModLoader is not ModLoader loader || api.World is not ServerMain world)
             throw new InvalidOperationException("The server mod loader does not expose its active search paths.");
-        var loaded = loader.Mods.ToArray();
-        var enabled = loaded.Where(mod => mod?.Info is { ModID.Length: > 0, Version.Length: > 0 })
-            .Select(mod => new Installed(mod.Info.ModID, mod.Info.Name ?? mod.Info.ModID,
-            mod.Info.Version, mod.Info.Side.ToString().ToLowerInvariant(),
-            string.IsNullOrWhiteSpace(mod.SourcePath) ? "" : Path.GetFullPath(mod.SourcePath),
-            mod.Info.Dependencies?.Where(dependency => dependency is { ModID.Length: > 0 })
-                .Select(dependency => new KeyValuePair<string, string>(dependency.ModID, dependency.Version ?? "")).ToArray() ?? [],
-            mod is ModContainer { Error: null }
-                && mod.Systems.All(system => !system.ShouldLoad(api) || loader.Systems.Contains(system))))
-            .ToArray();
+        var (enabled, skipped, version) = ReadLoaded(api, loader);
         var options = api.LoadModConfig<UpdaterOptions>("moddbupdater.json") ?? new();
-        var version = (string?)typeof(GameVersion).GetField(nameof(GameVersion.ShortGameVersion))?.GetRawConstantValue()
-            ?? throw new InvalidOperationException("Unable to read the running game patch.");
         var disabledField = typeof(StartServerArgs).GetField("DisabledMods", BindingFlags.Instance | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("The server does not expose its effective disabled mod list.");
         var disabled = disabledField.GetValue(world.Config.WorldConfig) switch
@@ -415,7 +419,25 @@ public sealed class UpdaterSystem : ModSystem
             .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).ToArray();
         return new Inventory(enabled, roots,
             disabled, options.PinnedMods ?? [],
-            Path.GetFullPath(GamePaths.DataPath), version, worldTicked, loaded.Length - enabled.Length);
+            Path.GetFullPath(GamePaths.DataPath), version, worldTicked, skipped);
+    }
+
+    // Capture game state only on the game thread. I/O and HTTP run on a worker.
+    internal static (Installed[] Enabled, int Skipped, string Version) ReadLoaded(ICoreAPI api, ModLoader loader)
+    {
+        var loaded = loader.Mods.ToArray();
+        var enabled = loaded.Where(mod => mod?.Info is { ModID.Length: > 0, Version.Length: > 0 })
+            .Select(mod => new Installed(mod.Info.ModID, mod.Info.Name ?? mod.Info.ModID,
+            mod.Info.Version, mod.Info.Side.ToString().ToLowerInvariant(),
+            string.IsNullOrWhiteSpace(mod.SourcePath) ? "" : Path.GetFullPath(mod.SourcePath),
+            mod.Info.Dependencies?.Where(dependency => dependency is { ModID.Length: > 0 })
+                .Select(dependency => new KeyValuePair<string, string>(dependency.ModID, dependency.Version ?? "")).ToArray() ?? [],
+            mod is ModContainer { Error: null }
+                && mod.Systems.All(system => !system.ShouldLoad(api) || loader.Systems.Contains(system))))
+            .ToArray();
+        var version = (string?)typeof(GameVersion).GetField(nameof(GameVersion.ShortGameVersion))?.GetRawConstantValue()
+            ?? throw new InvalidOperationException("Unable to read the running game patch.");
+        return (enabled, loaded.Length - enabled.Length, version);
     }
 
     public override void Dispose()

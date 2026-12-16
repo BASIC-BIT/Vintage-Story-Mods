@@ -10,6 +10,7 @@ var output = Path.GetFullPath(args.FirstOrDefault() ?? ".tmp/moddbupdater-previe
 var size = args.Length > 1 ? int.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture) : 500;
 if (size is < 8 or > 2000) throw new ArgumentOutOfRangeException(nameof(size), "Use 8 to 2000 rows.");
 Directory.CreateDirectory(output);
+foreach (var local in new[] { false, true })
 foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("compact", 810, 900, 1.5d) })
 {
     using var host = new PreviewHost(game, "mods-dll/thebasics/assets", width, height, scale);
@@ -36,11 +37,11 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
         if (request.Action != "metadata") throw new InvalidOperationException("Unexpected preview action " + request.Action);
         queue.Enqueue(request);
         return true;
-    }, (_, _) => commentRequest.Task);
+    }, (_, _) => commentRequest.Task, local);
     var compact = mode == "compact";
     void Save(string name)
     {
-        var path = Path.Combine(output, mode + "-" + name + ".png");
+        var path = Path.Combine(output, (local ? "local-" : "") + mode + "-" + name + ".png");
         host.Canvas.SavePng(path);
         Console.WriteLine(path);
     }
@@ -77,8 +78,11 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     {
         var b = menu.Bounds;
         var layout = PausePanel.Place(width / scale, height / scale, b.renderX / scale, b.renderY / scale,
-            b.OuterWidth / scale, b.OuterHeight / scale) ?? throw new InvalidOperationException("Pause panel unavailable.");
-        using var panel = PauseMenu.ComposePanel(api, layout, () => true);
+            b.OuterWidth / scale, b.OuterHeight / scale, both: !local) ?? throw new InvalidOperationException("Pause panel unavailable.");
+        using var panel = PauseMenu.ComposePanel(api, layout, local ? null : () => true, () => true);
+        if (panel.GetElement("moddbupdater-localmods") is null ||
+            (panel.GetElement("moddbupdater-servermods") is not null) == local)
+            throw new InvalidOperationException("Wrong controls for this permission.");
         host.Canvas.Clear(41, 48, 40, 255);
         menu.Render(.016f);
         panel.Render(.016f);
@@ -184,6 +188,40 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     if (searches.Dequeue() is not { Page: 1, Cursor: "", HasCatalogFilters: true } || searches.Count > 0)
         throw new InvalidOperationException("Previous must return to the original page.");
     dialog.Receive(page);
+    Click("guide");
+    Frame("guide");
+    Click("guide-basic");
+    if (searches.Dequeue() is not { Page: 1, Cursor: "", Contributor: "BASIC", SearchText: "",
+            Sort: "Downloads", AllGameVersions: true, Ascending: false } || searches.Count > 0)
+        throw new InvalidOperationException("Mods by BASIC must open an ordinary author search on its first page.");
+    dialog.Receive(new UpdateResponse
+    {
+        Action = "browse", Allowed = true, CatalogPage = 1, CatalogTotal = 1,
+        Catalog = [new() { Id = "thebasics", Name = "The BASICs", Author = "BASIC", Category = "m",
+            Side = "both", Summary = "Proximity chat, roleplay tools and server utilities." }]
+    });
+    Frame("basic");
+    Click("catalog-reset");
+    if (searches.Dequeue() is not { Page: 1, Cursor: "", Contributor: "", AllGameVersions: false })
+        throw new InvalidOperationException("Reset must remove the author and restore the running game version.");
+    dialog.Receive(page);
+    if (local)
+    {
+        dialog.Receive(new UpdateResponse
+        {
+            Action = "status", Allowed = true, TrialState = "Verified", TrialId = Guid.NewGuid().ToString("N"),
+            Actions = ["arm", "recheck", "discard"], TrialSummary = "Orchard Almanac 1.2.0 → 1.3.0",
+            Presentation = new UpdatePresentation { Heading = "Download verified", Context = "Orchard Almanac 1.2.0 → 1.3.0",
+                Summary = "ZIP and dependency checks passed. The download is outside Mods." },
+            RecoveryInstructions = "1. Exit Vintage Story completely.\n\n2. Restore the previous ZIP from the recovery folder."
+        });
+        Frame("verified");
+        Click("recovery-guide");
+        Frame("recovery");
+        Click("close-recovery-guide");
+        Click("arm");
+        Frame("confirm");
+    }
     if (host.UnsupportedCalls.Count > 0) throw new InvalidOperationException(string.Join(", ", host.UnsupportedCalls));
     dialog.TryClose();
 }

@@ -42,7 +42,7 @@ internal sealed partial class ServerModsDialog
             Button(composer, "Back to status", ToggleRecovery, 0, top, 130, "close-recovery-guide");
             Button(composer, "Copy steps", () => CopyRecovery(recovery), width - 133, top, 133, "copy-recovery", Style.Primary);
             top += 48;
-            Caption(composer, "If the server won’t start", Title(), 0, top, width);
+            Caption(composer, local ? "If Vintage Story won’t start" : "If the server won’t start", Title(), 0, top, width);
             top += 36;
             AddText(composer, recovery, Body(), 0, top, width, bottom - top);
             return;
@@ -57,7 +57,7 @@ internal sealed partial class ServerModsDialog
         top += 43;
         var presentation = trial.Presentation ?? new UpdatePresentation
         {
-            Heading = trial.TrialId.Length == 0 ? "Update status unavailable" : "Server files",
+            Heading = trial.TrialId.Length == 0 ? "Update status unavailable" : local ? "Your mod files" : "Server files",
             Summary = trial.Text
         };
         if (presentation.DetailsLabel == "Host recovery")
@@ -90,7 +90,7 @@ internal sealed partial class ServerModsDialog
         {
             var y = actionY - extras - recoveryHeight;
             var right = width - 140;
-            Button(composer, "Host recovery", ToggleRecovery, right - 151, y, 144, "recovery-guide");
+            Button(composer, local ? "Recovery steps" : "Host recovery", ToggleRecovery, right - 151, y, 144, "recovery-guide");
             Button(composer, "Copy steps", () => CopyRecovery(recovery), right, y, 140, "copy-recovery");
         }
 
@@ -127,7 +127,7 @@ internal sealed partial class ServerModsDialog
         }
         catch (Exception)
         {
-            message = "Couldn’t copy. Open Host recovery to read the steps.";
+            message = "Couldn’t copy. Open the recovery steps to read them.";
         }
         focusAfterCompose = "copy-recovery";
         Redraw();
@@ -142,15 +142,17 @@ internal sealed partial class ServerModsDialog
         var selection = OperatorView.TrialSelection(trial, action);
         var (title, body) = action switch
         {
+            "arm" when local => ("Change this profile’s mods?",
+                "This moves the selected ZIPs into your Mods folder now. Exit Vintage Story and enter a world again to check them. Rolling back won’t restore your saved worlds."),
             "arm" => ("Load these changes on the next restart?",
                 (trial.IsPlan ? "Only the selected ZIPs will change. Previous versions stay available for rollback."
                     : "This puts the verified ZIP in Mods now.")
                 + " Any restart can load the new files. Rolling back mod files won’t restore saved world data."),
             "accept" => ("Keep these changes?", "The new files will stay active. You can roll back until you verify another download."),
-            "rollback" => ("Restore the previous files?", OperatorView.RestoreNotice(trial.IsPlan, beforeRestart: false)),
+            "rollback" => ("Restore the previous files?", OperatorView.RestoreNotice(trial.IsPlan, beforeRestart: false, local: local)),
             "discard" => ("Discard verified files?", "Your installed mods stay as they are."),
-            "cancel" => ("Undo changes before restart?", OperatorView.RestoreNotice(trial.IsPlan, beforeRestart: true)),
-            "close-recovery" => ("Close recovery?", "The updater will check the restored files. Check the server log to confirm the mod started."),
+            "cancel" => ("Undo changes before restart?", OperatorView.RestoreNotice(trial.IsPlan, beforeRestart: true, local: local)),
+            "close-recovery" => ("Close recovery?", "The updater will check the restored files. Check the startup log to confirm the mod started."),
             _ => ("Resume recovery?", "The updater will check the recorded files and finish the interrupted operation.")
         };
         return Ask(new Decision(title, body, selection, TrialLabels[action],

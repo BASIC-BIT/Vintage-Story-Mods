@@ -221,8 +221,11 @@ internal sealed partial class ServerModsDialog
     {
         if (inventoryFailed || installed.Length == 0)
         {
-            AddEmpty(composer, inventoryFailed ? "Couldn’t read the server mods" : "No installed server mods",
-                inventoryMessage,
+            var title = local ? inventoryFailed ? "Couldn’t read your Mods folder" : "No other mods in this profile"
+                : inventoryFailed ? "Couldn’t read the server mods" : "No installed server mods";
+            AddEmpty(composer, title,
+                local && !inventoryFailed && inventoryMessage.Length == 0
+                    ? "Mods you install here belong to this profile. Server downloads stay separate." : inventoryMessage,
                 inventoryFailed ? "Retry" : "Browse ModDB",
                 () => inventoryFailed ? Request("installed") : SwitchSection(Section.Browse), top, width, bottom);
             return;

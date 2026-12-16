@@ -1,4 +1,4 @@
-# Preview Server Mods without a server
+# Preview My Mods and Server Mods offline
 
 From the repository root, set `VINTAGE_STORY` to a full Vintage Story 1.22.7 installation and use the .NET 10 SDK. On Windows, for example,
 
@@ -14,7 +14,7 @@ The tool renders the actual updater controls with a local set of sample mods. It
 | Image suffix | What to inspect |
 | --- | --- |
 | `pause` | The updater has its own panel beside or above the game menu. |
-| `opening` | The server has yet to return the installed list. |
+| `opening` | The installed list hasn’t arrived yet. |
 | `loading` | Local versions are visible before ModDB answers. |
 | `partial` | Four replies have arrived. The selected mod shows its published date and changelog while the rest load. |
 | `finding-updates` | Individual results are visible. The bulk action waits for the remaining lookups. |
@@ -29,5 +29,8 @@ The tool renders the actual updater controls with a local set of sample mods. It
 | `browse-next-loading` | The original results remain visible as the next page loads. |
 | `browse-last` | The short last page has a known total and a way back. |
 | `browse-link` | An unverified card offers only a link to the ModDB page. |
+| `guide` | The walkthrough names the destination and offers Mods by BASIC. |
+| `basic` | The contributor shortcut uses a visible BASIC filter with a working Reset. |
+| `verified`, `recovery`, `confirm` | My Mods explains the local restart and recovery steps. |
 
-Each suffix has a `wide-` and a `compact-` PNG. The command fails if it sees an unexpected server action, an unsupported rendering call, a lost selection on return from Comments, a wrong page bookmark, an install action on an unverified listing or the bulk action at the wrong stage. The preview tool and sample data stay outside the mod ZIP.
+The server views use `wide-` and `compact-`. The client views use `local-wide-` and `local-compact-`. The pause panel shows both destinations for operators and only My Mods for other players. The command fails if it sees an unexpected server action, an unsupported rendering call, a lost selection on return from Comments, a wrong page bookmark, an install action on an unverified listing or the bulk action at the wrong stage. The preview tool and sample data stay outside the mod ZIP.

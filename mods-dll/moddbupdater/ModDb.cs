@@ -35,7 +35,7 @@ internal sealed partial class ModDb : IDisposable
         {
             Timeout = Timeout.InfiniteTimeSpan
         };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("VintageStory-ModDBUpdater/0.1");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("VintageStory-ModDBUpdater/0.2");
     }
 
     internal static bool Stable(string? version, out SemVer parsed)
@@ -50,7 +50,7 @@ internal sealed partial class ModDb : IDisposable
         && id.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9');
 
     internal async Task<ReleaseCatalog> Releases(
-        string id, string? installed, string game, CancellationToken cancel)
+        string id, string? installed, string game, CancellationToken cancel, ModTarget target = ModTarget.Server)
     {
         if (!ValidId(id)) return new([], null, [], []);
         var knownInstalled = Stable(installed, out var current);
@@ -62,7 +62,8 @@ internal sealed partial class ModDb : IDisposable
             || !Property(mod, "releases", JsonValueKind.Array, out var rows))
             throw new InvalidDataException("ModDB returned an invalid release list.");
 
-        var clientOnly = string.Equals(Text(mod, "side"), "client", StringComparison.OrdinalIgnoreCase);
+        var blockedSide = target == ModTarget.Client ? "server" : "client";
+        var incompatible = string.Equals(Text(mod, "side"), blockedSide, StringComparison.OrdinalIgnoreCase);
         var catalog = new Dictionary<int, (ListedRelease Listing, SemVer? Version)>();
         var older = new List<(SemVer Version, string Tag)>();
         var downgrades = new HashSet<int>();
@@ -89,7 +90,8 @@ internal sealed partial class ModDb : IDisposable
             var isZip = Text(row, "filename")?.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) == true;
             var reason = ReleaseBlockReason(retracted, installed is null ? 1 : relative, parsed, stableTarget,
                 matchingTag, tags.Length, isZip ? fileKey : 0);
-            if (clientOnly && reason is null or "Older than installed") reason = "Client only";
+            if (incompatible && reason is null or "Older than installed")
+                reason = target == ModTarget.Client ? "Server only" : "Client only";
             // ModDB's release timestamp is an unzoned calendar date. Never infer the server install date.
             var published = DateTime.TryParseExact(Text(row, "created"), ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd"],
                 CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
@@ -98,10 +100,10 @@ internal sealed partial class ModDb : IDisposable
             var release = new Release(releaseKey, fileKey, version, game,
                 PlainText(Text(row, "changelog"), currentVersion ? 6_000 : 1_800)) { Published = published };
             if (!catalog.TryAdd(releaseKey, (new ListedRelease(release, reason, tags), parsed))) continue;
-            if (!clientOnly && relative < 0 && !retracted && stableTarget && matchingTag && fileKey > 0 && isZip)
+            if (!incompatible && relative < 0 && !retracted && stableTarget && matchingTag && fileKey > 0 && isZip)
                 downgrades.Add(releaseKey);
 
-            if (relative <= 0 || relative is null || !stableTarget || !knownGame || matchingTag || retracted || fileKey <= 0 || !isZip)
+            if (incompatible || relative <= 0 || relative is null || !stableTarget || !knownGame || matchingTag || retracted || fileKey <= 0 || !isZip)
                 continue;
             foreach (var tag in tags)
                 if (Stable(tag, out var patch) && patch.CompareTo(gamePatch) < 0)

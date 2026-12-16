@@ -12,7 +12,12 @@ $build = Join-Path $PSScriptRoot "bin/$Configuration/net10.0"
 $manifest = Get-Content -Raw -LiteralPath (Join-Path $build 'modinfo.json') | ConvertFrom-Json
 [void][IO.Directory]::CreateDirectory($OutputDirectory)
 $archive = Join-Path $OutputDirectory "$($manifest.modid)-$($manifest.version).zip"
-$paths = @(Join-Path $build 'moddbupdater.dll'; Join-Path $build 'modinfo.json')
+$paths = @(
+    Join-Path $build 'moddbupdater.dll'
+    Join-Path $build 'modinfo.json'
+    Join-Path $PSScriptRoot 'README.md'
+    Join-Path $PSScriptRoot '../../LICENSE'
+)
 $assets = Join-Path $build 'assets'
 if (Test-Path -LiteralPath $assets) { $paths += $assets }
 Compress-Archive -LiteralPath $paths -DestinationPath $archive -Force

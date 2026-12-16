@@ -35,7 +35,7 @@ internal sealed partial class ServerModsDialog
         var entries = compatibleOnly ? versions.Releases.Where(OperatorView.Compatible).ToArray() : versions.Releases;
         if (entries.Length == 0)
         {
-            AddText(composer, compatibleOnly ? "No compatible versions for this server."
+            AddText(composer, compatibleOnly ? local ? "No compatible versions for your game." : "No compatible versions for this server."
                 : versions.Presentation?.Summary ?? versions.Text, Body(), x, top, width, bottom - top);
             return;
         }

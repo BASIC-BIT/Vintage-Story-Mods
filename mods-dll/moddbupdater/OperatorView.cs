@@ -123,12 +123,13 @@ internal static class OperatorView
     internal static string FailureMessage(string action, string reason) => ChangesFiles(action)
         ? $"{reason}\nRefresh update status before you retry." : reason;
 
-    internal static string RestoreNotice(bool isPlan, bool beforeRestart)
+    internal static string RestoreNotice(bool isPlan, bool beforeRestart, bool local = false)
     {
         var change = isPlan
             ? "Only the listed ZIPs will change. Other files will stay in place."
             : "The previous files will be put back in place now.";
         return change + (beforeRestart ? " No restart is needed."
+            : local ? " Restart Vintage Story and enter a world. Restore a world backup separately if saved data changed."
             : " Restart through your host to finish. Restore a world backup separately if the mods changed saved data.");
     }
 

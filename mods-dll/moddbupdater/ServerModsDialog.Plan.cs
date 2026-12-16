@@ -46,7 +46,7 @@ internal sealed partial class ServerModsDialog
         if (prior is null && selected.Kind != "downgrade") return QueueChange(selected);
         var older = selected.Kind == "downgrade";
         var body = older ? "This version may not read data saved by a newer version. Selecting it won’t download or replace any files."
-            : "This changes the selected version only. Server files stay as they are.";
+            : "This changes your selection. Your files stay as they are.";
         var details = prior is null ? selected.Label : $"Selected now\n{prior.Label}\n\nNew selection\n{selected.Label}";
         return Ask(new Decision(older ? "Select this older version?" : "Switch versions?", body, details,
             older ? "Select downgrade" : "Switch versions", () => QueueChange(selected), older, "add-to-plan"));
@@ -142,7 +142,7 @@ internal sealed partial class ServerModsDialog
     }
 
     private const string RollbackWarning = "Once this download is verified, you can no longer roll back the previous changes in game. "
-        + "Earlier backups stay on the host.";
+        + "Earlier backups remain in the recovery folder.";
 
     private bool BeforeReplacingRollback(string source, string details, ActionConsumable prepare) =>
         trialState != nameof(TrialPhase.Accepted) ? prepare()

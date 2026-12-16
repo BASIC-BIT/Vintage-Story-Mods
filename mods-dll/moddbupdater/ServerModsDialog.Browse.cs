@@ -299,8 +299,14 @@ internal sealed partial class ServerModsDialog
         var meta = string.Join("  ·  ", new[] { item.Author, CatalogSide(item), installable ? item.Id : "" }
             .Where(value => !string.IsNullOrWhiteSpace(value)));
         top = AddModHeader(composer, item.Name, meta, x, top, width, bottom - top - 31);
-        var clientOnly = item.Side.Equals("client", StringComparison.OrdinalIgnoreCase);
-        var summary = clientOnly ? "Client-only mods can’t run on this server.\n\n" + item.Summary : item.Summary;
+        var warning = (local, item.Side.ToLowerInvariant()) switch
+        {
+            (false, "client") => "Client-only mods can’t run on this server.\n\n",
+            (true, "server") => "Server-only mods can’t be installed in My Mods.\n\n",
+            (true, "universal" or "both") => "This mod may also need to be installed on the server.\n\n",
+            _ => ""
+        };
+        var summary = warning + item.Summary;
         if (item.Tags.Length > 0) summary += "\n\n" + string.Join(", ", item.Tags);
         var actionY = bottom - 31;
         if (actionY - top >= 103 && (item.Downloads > 0 || item.Comments > 0 || item.Follows > 0))

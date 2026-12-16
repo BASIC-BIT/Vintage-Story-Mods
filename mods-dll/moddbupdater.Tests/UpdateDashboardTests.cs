@@ -292,7 +292,7 @@ public sealed class UpdateDashboardTests
         new(mods, [Root], [], pins, Path.GetDirectoryName(Root)!, "1.22.7", true, 0);
 
     private static Installed Mod(string id, string version = "1.0.0", string? file = null) =>
-        new(id, id, version, "both", Path.Combine(Root, file ?? id + ".zip"), [], true);
+        new(id, id, version, "universal", Path.Combine(Root, file ?? id + ".zip"), [], true);
 
     private static HttpResponseMessage Catalog(string id, string version, string game) => Json(JsonSerializer.Serialize(new
     {

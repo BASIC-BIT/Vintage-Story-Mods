@@ -87,7 +87,7 @@ internal static partial class Paths
         const ulong journalReserveBytes = 1024 * 1024;
         const uint journalReserveEntries = 4;
         if (IntPtr.Size != 8)
-            throw new IOException("Download capacity checks require a 64-bit Linux server.");
+            throw new IOException("Download capacity checks require 64-bit Linux.");
         if (StatVfs(parent, out var space) != 0)
             throw NativeError($"Could not check staging capacity at {parent}");
         var unit = space.FragmentSize == 0 ? space.BlockSize : space.FragmentSize;

@@ -6,12 +6,14 @@ namespace ModDbUpdater;
 internal sealed class UpdaterClient : IDisposable
 {
     private const string Hotkey = "moddbupdater-open";
+    private const string LocalHotkey = "moddbupdater-local";
     private const int AccessPollMs = 3_000;
     private const int DeniedAccessPollMs = 60_000;
     private readonly ICoreClientAPI api;
-    private readonly SafeClientNetworkChannel safe;
+    private readonly SafeClientNetworkChannel? safe;
     private readonly ServerModsDialog dialog;
     private readonly PauseMenu pauseMenu;
+    private readonly LocalUpdater local;
     private long accessPoll;
     private long metadataPoll;
     private long nextAccessProbeAt;
@@ -21,32 +23,41 @@ internal sealed class UpdaterClient : IDisposable
     private bool allowed;
     private bool inWorld;
 
-    internal UpdaterClient(ICoreClientAPI api, IClientNetworkChannel channel)
+    internal UpdaterClient(ICoreClientAPI api, IClientNetworkChannel? channel)
     {
         this.api = api;
-        safe = new SafeClientNetworkChannel(channel, api, new SafeClientNetworkChannel.SafeNetworkChannelConfig
+        safe = channel is null ? null : new SafeClientNetworkChannel(channel, api, new SafeClientNetworkChannel.SafeNetworkChannelConfig
         {
             EnableDebugLogging = false
         });
         dialog = new ServerModsDialog(api, Send);
-        pauseMenu = new PauseMenu(api, () => allowed, Open);
-        channel.SetMessageHandler<UpdateResponse>(Receive);
+        local = new LocalUpdater(api);
+        pauseMenu = new PauseMenu(api, () => inWorld, () => allowed, Open, OpenLocal);
+        channel?.SetMessageHandler<UpdateResponse>(Receive);
         api.Input.RegisterHotKey(Hotkey, "Server Mods", GlKeys.U, HotkeyType.HelpAndOverlays,
             ctrlPressed: true, shiftPressed: true);
         api.Input.SetHotKeyHandler(Hotkey, _ => dialog.IsOpened() ? dialog.TryClose() : Open());
+        api.Input.RegisterHotKey(LocalHotkey, "My Mods", GlKeys.M, HotkeyType.HelpAndOverlays,
+            ctrlPressed: true, shiftPressed: true);
+        api.Input.SetHotKeyHandler(LocalHotkey, _ => local.IsOpen ? local.Close() : OpenLocal());
         api.Event.LevelFinalize += StartAccessChecks;
         api.Event.LeaveWorld += LeaveWorld;
     }
 
     private void StartAccessChecks()
     {
-        if (inWorld || api.IsSinglePlayer) return;
+        if (inWorld) return;
         inWorld = true;
-        PollAccess(0);
-        accessPoll = api.Event.RegisterGameTickListener(PollAccess, AccessPollMs);
+        local.Start();
+        if (safe is not null)
+        {
+            PollAccess(0);
+            accessPoll = api.Event.RegisterGameTickListener(PollAccess, AccessPollMs);
+        }
         metadataPoll = api.Event.RegisterGameTickListener(_ =>
         {
-            if (inWorld && allowed && safe.IsConnected && dialog.IsOpened())
+            if (inWorld) local.Poll();
+            if (inWorld && allowed && safe?.IsConnected == true && dialog.IsOpened())
                 dialog.PollMetadata(Environment.TickCount64);
         }, 300);
     }
@@ -54,7 +65,7 @@ internal sealed class UpdaterClient : IDisposable
     private void PollAccess(float _)
     {
         if (!inWorld) return;
-        if (!safe.IsConnected)
+        if (safe?.IsConnected != true)
         {
             if (allowed || awaitingOpen) Reset();
             nextAccessProbeAt = 0;
@@ -66,9 +77,20 @@ internal sealed class UpdaterClient : IDisposable
         safe.SendPacketSafely(new UpdateRequest { Action = "access" });
     }
 
+    private bool OpenLocal()
+    {
+        if (!inWorld || awaitingOpen || waitingForResume || dialog.IsOpened()) return false;
+        // Let the escape menu close before taking focus.
+        api.Event.EnqueueMainThreadTask(() =>
+        {
+            if (inWorld && !dialog.IsOpened() && !awaitingOpen && !waitingForResume) local.Open();
+        }, "moddbupdater-open-local");
+        return true;
+    }
+
     private bool Open()
     {
-        if (!inWorld || !safe.IsConnected || awaitingOpen || waitingForResume) return false;
+        if (!inWorld || local.IsOpen || api.IsSinglePlayer || safe?.IsConnected != true || awaitingOpen || waitingForResume) return false;
         // Reopening must not supersede a download or a pending file operation. Request access
         // separately, so either response can reach the dialog first without losing the other.
         if (dialog.Busy)
@@ -86,7 +108,7 @@ internal sealed class UpdaterClient : IDisposable
 
     private bool Send(UpdateRequest request)
     {
-        if (!safe.IsConnected) return false;
+        if (safe?.IsConnected != true) return false;
         if (request.Action == "metadata")
         {
             if (!allowed || !inWorld || !dialog.IsOpened()) return false;
@@ -191,6 +213,7 @@ internal sealed class UpdaterClient : IDisposable
     private void LeaveWorld()
     {
         inWorld = false;
+        local.Dispose();
         if (accessPoll != 0) api.Event.UnregisterGameTickListener(accessPoll);
         accessPoll = 0;
         if (metadataPoll != 0) api.Event.UnregisterGameTickListener(metadataPoll);
@@ -205,7 +228,7 @@ internal sealed class UpdaterClient : IDisposable
         api.Event.LeaveWorld -= LeaveWorld;
         LeaveWorld();
         pauseMenu.Dispose();
-        safe.Dispose();
+        safe?.Dispose();
         dialog.Dispose();
     }
 }
