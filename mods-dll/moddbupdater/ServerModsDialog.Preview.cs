@@ -33,8 +33,22 @@ internal sealed partial class ServerModsDialog
     private bool galleryOpen;
     private int imageIndex;
 
-    private static void RenderImage(ICoreClientAPI api, LoadedTexture texture, double x, double y, double width, double height)
+    private static void RenderImage(ICoreClientAPI api, Artwork art, double x, double y, double width, double height)
     {
+        if (art.Texture is not { TextureId: > 0 } texture)
+        {
+            if (art.Failed) return;
+            // Draw into the existing frame so a late image never moves focus or rows.
+            var size = (float)Math.Min(GuiElement.scaled(4), width / 9);
+            var bright = Environment.TickCount64 / 300 % 3;
+            for (var i = 0; i < 3; i++)
+            {
+                var left = (float)(x + width * .5) + (2 * i - 2.5f) * size;
+                api.Render.RenderRectangle(left, (float)(y + height * .5) - size / 2, 51, size, size,
+                    i == bright ? unchecked((int)0xff9cdaff) : 0x559cdaff);
+            }
+            return;
+        }
         var scale = Math.Min(width / texture.Width, height / texture.Height);
         var w = texture.Width * scale;
         var h = texture.Height * scale;
@@ -42,7 +56,7 @@ internal sealed partial class ServerModsDialog
             (float)w, (float)h, 51);
     }
 
-    // Choice checks its viewport before calling Thumbnail. Off-screen rows start no HTTP
+    // Choice checks its viewport before calling GetThumbnail. Off-screen rows start no HTTP
     // work. A selected listing in the wide layout can also request its own preview.
     private Artwork? GetThumbnail(string url)
     {
@@ -53,8 +67,6 @@ internal sealed partial class ServerModsDialog
         _ = FetchArtwork(uri, art, 160);
         return art;
     }
-
-    private LoadedTexture? Thumbnail(string url) => GetThumbnail(url)?.Texture;
 
     private static Uri[] Images(CatalogEntry item)
     {
@@ -98,8 +110,7 @@ internal sealed partial class ServerModsDialog
         // Reading the current texture at draw time avoids recomposing the dialog while typing.
         composer.AddCustomRender(ElementBounds.Fixed(x, y, width, height), (_, area) =>
         {
-            if (art.Texture is { TextureId: > 0 } image)
-                RenderImage(capi, image, area.renderX, area.renderY, area.OuterWidth, area.OuterHeight);
+            RenderImage(capi, art, area.renderX, area.renderY, area.OuterWidth, area.OuterHeight);
         });
     }
 
@@ -159,7 +170,7 @@ internal sealed partial class ServerModsDialog
             await ImageSlots.WaitAsync(cancel).ConfigureAwait(false);
             try
             {
-                using var response = await ImageClient.GetAsync(uri, cancel).ConfigureAwait(false);
+                using var response = await (artworkClient ?? ImageClient).GetAsync(uri, cancel).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode && response.Content.Headers.ContentType?.MediaType
                     is "image/png" or "image/jpeg" or "image/webp" or "image/gif")
                 {

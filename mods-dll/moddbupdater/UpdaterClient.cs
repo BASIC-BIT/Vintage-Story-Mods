@@ -72,7 +72,9 @@ internal sealed class UpdaterClient : IDisposable
             return;
         }
         var now = Environment.TickCount64;
-        if (awaitingOpen || now < nextAccessProbeAt) return;
+        // A player waiting at Esc should see a new grant on the next three-second
+        // tick. Outside the menu, keep the long backoff after a denial.
+        if (awaitingOpen || now < nextAccessProbeAt && (allowed || !pauseMenu.IsOpen)) return;
         nextAccessProbeAt = now + AccessPollMs;
         safe.SendPacketSafely(new UpdateRequest { Action = "access" });
     }

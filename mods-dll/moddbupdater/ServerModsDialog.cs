@@ -4,7 +4,8 @@ using Vintagestory.API.Common;
 namespace ModDbUpdater;
 
 internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.Func<UpdateRequest, bool> send,
-    System.Func<string, CancellationToken, Task<Discussion>>? readDiscussion = null, bool local = false) : GuiDialog(clientApi)
+    System.Func<string, CancellationToken, Task<Discussion>>? readDiscussion = null, bool local = false,
+    HttpClient? artworkClient = null) : GuiDialog(clientApi)
 {
     private enum Section { Installed, Browse, Plan, Trial }
     private enum View { List, Detail, Versions, Release }

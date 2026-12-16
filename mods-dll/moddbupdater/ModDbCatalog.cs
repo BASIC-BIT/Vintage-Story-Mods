@@ -211,7 +211,7 @@ internal sealed partial class ModDb
             ? ids.EnumerateArray().Where(entry => entry.ValueKind == JsonValueKind.String)
                 .Select(entry => entry.GetString()!).Where(ValidId).Distinct().Take(32).ToArray() : [];
         var key = aliases.FirstOrDefault() ?? $"@{assetId}";
-        var summary = exactId is null ? Text(row, "summary") : PlainText(Text(row, "text"));
+        var summary = exactId is null ? Text(row, "summary") : PlainText(Text(row, "text")).Replace("\n\n", " ");
         return new(key, modId, name, Literal(Text(row, "author"), 100),
             Literal(summary, 240), Literal(Text(row, "side"), 24), ReadTags(row),
             MediaUrl(Text(row, "logo")) ?? CardLogo(row), PublicUrl(row, assetId), Math.Max(0, Integer(row, "downloads")),

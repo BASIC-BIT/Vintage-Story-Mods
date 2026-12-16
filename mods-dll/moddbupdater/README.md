@@ -15,6 +15,8 @@ Enter a world and press **Esc**. **ModDB Updater** has its own panel beside or a
 
 Before installing on your server, review who already has `controlserver`. Everyone with that privilege will be able to install mod code on the server. Check that Mods and the recovery folder share a writable filesystem and that you can restore ZIPs while the server is stopped.
 
+After a new permission grant, open the pause menu for a few seconds to refresh access. Players without the updater may see an unregistered `moddbupdater` channel warning in their client log when joining a server that has it. They can still play.
+
 The shortcuts also work when the panel doesn’t fit. Rebind them in Controls. The updater starts with a world, so it isn’t available from the main menu. Open **?** for the walkthrough. **Mods by BASIC** opens Browse with the contributor filter set to BASIC across game versions. **Reset** returns to the normal search.
 
 **My Mods** manages client and universal ZIPs directly in the profile’s Mods folder. The game’s own files, extra search paths and per-server downloads are outside its scope. An inactive ZIP can appear in Installed without being eligible for changes. A universal mod may require a matching server version. Check the mod description before installing it. A server operator cannot use Server Mods to change a player’s local files.

@@ -26,6 +26,7 @@ The tool renders the actual updater controls with a local set of sample mods. It
 | `updates` | The Updates tab shows newer versions and the bulk action. |
 | `browse-loading` | Browse waits for its first page. |
 | `browse` | Twelve rows are available and the total is still unknown. |
+| `browse-artwork-loading` | The first thumbnail is pending. Three dots occupy its place without hiding the title. |
 | `browse-next-loading` | The original results remain visible as the next page loads. |
 | `browse-last` | The short last page has a known total and a way back. |
 | `browse-link` | An unverified card offers only a link to the ModDB page. |

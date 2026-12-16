@@ -25,7 +25,7 @@ internal sealed partial class ServerModsDialog
     // One texture per control, including both baselines of a row. Stock text buttons center
     // the first baseline of multiline text and clip the status line at some GUI scales.
     private sealed class Choice(ICoreClientAPI client, ElementBounds bounds, string label, string subtitle,
-        Style style, double[]? color, ActionConsumable click, Icon icon = Icon.None, System.Func<LoadedTexture?>? thumbnail = null) : GuiElementControl(client, bounds)
+        Style style, double[]? color, ActionConsumable click, Icon icon = Icon.None, System.Func<Artwork?>? thumbnail = null) : GuiElementControl(client, bounds)
     {
         private LoadedTexture texture = new(client);
         private bool pressed;
@@ -122,7 +122,7 @@ internal sealed partial class ServerModsDialog
                 Bounds.renderY >= clip.renderY + clip.OuterHeight)) return;
             if (needsTexture) DrawTexture();
             api.Render.Render2DTexturePremultipliedAlpha(texture.TextureId, Bounds);
-            if (thumbnail?.Invoke() is { TextureId: > 0 } art)
+            if (thumbnail?.Invoke() is { } art)
                 RenderImage(api, art, Bounds.renderX + scaled(8), Bounds.renderY, scaled(38), Bounds.OuterHeight - scaled(1));
             Hint?.SetVisible(Enabled && (hovered || HasFocus));
             var glow = !Enabled ? 0x65000000 : pressed ? 0x40000000 : hovered ? 0x20ffffff : 0;
@@ -263,7 +263,7 @@ internal sealed partial class ServerModsDialog
             var button = new Choice(capi, ElementBounds.Fixed(0, y, rowWidth, rowHeight - 3),
                 entry.Label, entry.Status, entry.Id == selected ? Style.SelectedRow : Style.Row,
                 entry.Color, () => !Busy && select(entry.Id), entry.Thumbnail == "" ? Icon.Package : entry.Symbol,
-                entry.Thumbnail is { Length: > 0 } url ? () => Thumbnail(url) : null)
+                entry.Thumbnail is { Length: > 0 } url ? () => GetThumbnail(url) : null)
             { Enabled = !Busy, Viewport = clip };
             composer.AddInteractiveElement(button, keyPrefix + entry.Id);
             y += rowHeight;

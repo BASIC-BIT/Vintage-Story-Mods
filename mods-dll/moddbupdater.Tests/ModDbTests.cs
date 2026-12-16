@@ -414,7 +414,7 @@ public sealed class ModDbTests
             "/api/gameversions" => Json("""{"statuscode":200,"gameversions":[{"name":"1.22.7"}]}"""),
             "/api/mods" => Json("""{"statuscode":200,"mods":[]}"""),
             "/api/mod/alias" => Json(JsonSerializer.Serialize(new { mod = new { modid = 1, assetid = 11, name = "Alias Mod",
-                side, releases = new[] { new { modidstr = alias, tags = new[] { game } } } } })),
+                text = "<p>First sentence.</p><p>More detail.</p>", side, releases = new[] { new { modidstr = alias, tags = new[] { game } } } } })),
             "/api/authors" => Json("""{"statuscode":200,"authors":[]}"""),
             "/api/tags" => Json("""{"statuscode":200,"tags":[]}"""),
             _ => throw new InvalidOperationException("Unexpected lookup.")
@@ -423,7 +423,12 @@ public sealed class ModDbTests
         var result = await client.Search(new() { SearchText = "Alias", Side = "both" }, "1.22.7",
             TestContext.Current.CancellationToken);
         Assert.Equal(count, result.Total);
-        if (count > 0) Assert.Equal("alias", Assert.Single(result.Mods).Id);
+        if (count > 0)
+        {
+            var match = Assert.Single(result.Mods);
+            Assert.Equal("alias", match.Id);
+            Assert.Equal("First sentence. More detail.", match.Summary);
+        }
         else Assert.Empty(result.Mods);
     }
 

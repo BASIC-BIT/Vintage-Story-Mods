@@ -27,6 +27,7 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
         new(105, "Alder", "Oct 11, 2026", "The calendar is useful on a long season server."),
         .. Enumerable.Range(106, 22).Select(i => new ModComment(i, "Cedar", "Oct 9, 2026", "Field note " + i))
     ], "");
+    using var artwork = new HttpClient(new DelayedArtwork());
     using var dialog = new ServerModsDialog(api, request =>
     {
         if (request.Action == "browse")
@@ -37,7 +38,7 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
         if (request.Action != "metadata") throw new InvalidOperationException("Unexpected preview action " + request.Action);
         queue.Enqueue(request);
         return true;
-    }, (_, _) => commentRequest.Task, local);
+    }, (_, _) => commentRequest.Task, local, artwork);
     var compact = mode == "compact";
     void Save(string name)
     {
@@ -166,6 +167,9 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     };
     dialog.Receive(page);
     Frame("browse");
+    page.Catalog[0].Thumbnail = "https://moddbcdn.vintagestory.at/preview.png";
+    dialog.Redraw();
+    Frame("browse-artwork-loading");
     Click("page-next");
     if (searches.Dequeue() is not { Page: 2, Cursor: "second", HasCatalogFilters: true })
         throw new InvalidOperationException("Next must reuse the filter lists and include the last bookmark.");
@@ -242,4 +246,14 @@ static InstalledModEntry Loaded(InstalledModEntry original, int index)
             "Fixed a missing icon when a tree was too young to flower.",
         CheckedAt = "2026-12-10T12:00:00.0000000+00:00"
     };
+}
+
+// Hold image requests until the preview leaves the page. No request can reach ModDB.
+sealed class DelayedArtwork : HttpMessageHandler
+{
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        await Task.Delay(Timeout.Infinite, token);
+        throw new InvalidOperationException("Unexpected completed preview download.");
+    }
 }

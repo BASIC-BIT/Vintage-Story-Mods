@@ -152,6 +152,8 @@ internal sealed class PauseMenu : IDisposable
         api.Logger.Warning("[ModDB Updater] Pause panel unavailable: {0}", error.GetBaseException().Message);
     }
 
+    internal bool IsOpen => menu?.IsOpened() == true;
+
     internal void AccessChanged()
     {
         RemovePanel();
