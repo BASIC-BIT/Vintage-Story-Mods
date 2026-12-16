@@ -132,10 +132,12 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
                 }
                 else
                     ExpectOriginal(trial);
-                var changedDuringThisBoot = hasArchive || Paths.Exists(trial.CandidatePath);
+                var download = new ZipMove(Staged(trial), trial.CandidatePath, trial.CandidateHash);
+                var published = download.Moved();
                 EnsureTrialDirectory(trial);
-                MoveOnce(trial.CandidatePath, Staged(trial), trial.CandidateHash);
                 if (hasArchive) MoveOnce(Archived(trial), trial.OriginalPath, trial.OriginalHash);
+                download.Apply(reverse: true);
+                var changedDuringThisBoot = hasArchive || published;
                 return Record(changedDuringThisBoot ? trial with { Boot = boot } : trial, TrialPhase.RollbackAwaitingRestart);
             default:
                 return trial;
@@ -210,9 +212,9 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
             || !Path.IsPathFullyQualified(trial.OriginalPath) || !Path.IsPathFullyQualified(trial.CandidatePath)
             || trial.OriginalPath != Path.GetFullPath(trial.OriginalPath)
             || trial.CandidatePath != Path.GetFullPath(trial.CandidatePath)
-            || Path.GetDirectoryName(trial.OriginalPath) != Path.GetDirectoryName(trial.CandidatePath)
+            || !Paths.Comparer.Equals(Path.GetDirectoryName(trial.OriginalPath), Path.GetDirectoryName(trial.CandidatePath))
             || !IsUpdatePath(trial)
-            || trial.OriginalPath == trial.CandidatePath
+            || Paths.Comparer.Equals(trial.OriginalPath, trial.CandidatePath)
             || (trial.IsInstall && (trial.OriginalVersion != "" || trial.OriginalHash != ""
                 || trial.OriginalPath != InstallOriginalPath(Path.GetDirectoryName(trial.CandidatePath)!, trial.Id))))
             throw new IOException("Pending record has unexpected paths or state. Inspect pending.json.");
@@ -242,7 +244,7 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
         Paths.RequireUnlinked(Archived(trial));
     }
 
-    private static void MoveOnce(string from, string to, string hash)
+    internal static void MoveOnce(string from, string to, string hash)
     {
         if (Paths.Exists(to))
         {
@@ -258,8 +260,9 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
     internal static void Expect(string path, string hash)
     {
         Paths.RequireUnlinked(path);
-        if (!File.Exists(path) || !string.Equals(Archive.Hash(path), hash, StringComparison.Ordinal))
-            throw new IOException($"File missing or changed. Check {path}");
+        if (!File.Exists(path) || !Paths.IsSingleRegularFile(path)
+            || !string.Equals(Archive.Hash(path), hash, StringComparison.Ordinal))
+            throw new IOException($"File missing, linked or changed. Check {path}");
     }
 
     internal static void ExpectAbsent(string path)
@@ -270,6 +273,9 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
 
 internal static partial class Paths
 {
+    internal static bool CanMove => OperatingSystem.IsLinux() || OperatingSystem.IsWindows();
+    internal static StringComparer Comparer => OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+    internal static StringComparison Comparison => OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
     internal static bool Exists(string path) => File.Exists(path) || Directory.Exists(path)
         || new FileInfo(path).LinkTarget is not null;
 
@@ -285,17 +291,105 @@ internal static partial class Paths
         }
     }
 
+    // A second hard link could silently change the retained backup after verification.
+    internal static bool IsSingleRegularFile(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using var file = File.OpenHandle(path);
+            if (!GetFileInformationByHandle(file, out var info))
+                throw NativeError($"Could not check ZIP links at {path}");
+            return info.Links == 1;
+        }
+        if (!OperatingSystem.IsLinux()) return true;
+        const int noFollow = 0x100;
+        const uint typeAndLinks = 0x5;
+        try
+        {
+            if (StatX(-100, path, noFollow, typeAndLinks, out var stat) != 0)
+                throw NativeError($"Could not check ZIP type at {path}");
+            return (stat.Mask & typeAndLinks) == typeAndLinks && (stat.Mode & 0xf000) == 0x8000 && stat.Links == 1;
+        }
+        catch (EntryPointNotFoundException error)
+        {
+            throw new IOException("This host cannot check whether a selected ZIP has hard links.", error);
+        }
+    }
+
+    // Only the link count in BY_HANDLE_FILE_INFORMATION and three fields in statx are used.
+    [StructLayout(LayoutKind.Explicit, Size = 52)]
+    private struct WindowsFileInfo
+    {
+        [FieldOffset(40)] internal uint Links;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 256)]
+    private struct LinuxFileInfo
+    {
+        [FieldOffset(0)] internal uint Mask;
+        [FieldOffset(16)] internal uint Links;
+        [FieldOffset(28)] internal ushort Mode;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file, out WindowsFileInfo info);
+
+    [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
+    private static extern int StatX(int directory, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags,
+        uint mask, out LinuxFileInfo result);
+
     internal static void MoveNoReplace(string from, string to)
     {
-        if (!OperatingSystem.IsLinux())
-            throw new PlatformNotSupportedException("Moving verified ZIPs into Mods requires a supported Linux server.");
         RequireUnlinked(from);
         RequireUnlinked(to);
-        // The kernel operation refuses cross-device moves and existing destinations.
-        if (RenameAt2(-100, from, -100, to, 1) != 0)
-            throw new IOException($"Could not atomically move {from} to {to}.",
-                new Win32Exception(Marshal.GetLastPInvokeError()));
+        // Neither operation can overwrite a destination or fall back to copy/delete across volumes.
+        if (OperatingSystem.IsWindows())
+        {
+            const uint writeThrough = 8;
+            if (!MoveFileEx(from, to, writeThrough))
+                throw MoveError(from, to);
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            const uint noReplace = 1;
+            try
+            {
+                if (RenameAt2(-100, from, -100, to, noReplace) != 0)
+                    throw MoveError(from, to);
+            }
+            catch (EntryPointNotFoundException error)
+            {
+                throw new IOException("This host cannot move ZIPs without overwriting existing files.", error);
+            }
+        }
+        else throw new PlatformNotSupportedException("Moving verified ZIPs requires a Windows or Linux server.");
         SyncMove(from, to);
+    }
+
+    private static IOException MoveError(string from, string to)
+    {
+        var error = new Win32Exception(Marshal.GetLastPInvokeError());
+        return new IOException($"Could not move {from} to {to}. {error.Message}", error);
+    }
+
+    internal static void VerifyMove(string work, string root)
+    {
+        var name = Guid.NewGuid().ToString("N") + ".tmp";
+        var source = Path.Combine(work, name);
+        var target = Path.Combine(root, name);
+        RequireUnlinked(source);
+        RequireUnlinked(target);
+        using (new FileStream(source, FileMode.CreateNew)) { }
+        try
+        {
+            MoveNoReplace(source, target);
+            MoveNoReplace(target, source);
+        }
+        finally
+        {
+            File.Delete(source);
+        }
     }
 
     internal static void SyncMove(string from, string to)
@@ -318,6 +412,10 @@ internal static partial class Paths
             Close(fd);
         }
     }
+
+    [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool MoveFileEx(string from, string to, uint flags);
 
     [DllImport("libc", EntryPoint = "renameat2", SetLastError = true)]
     private static extern int RenameAt2(int oldDirectory, [MarshalAs(UnmanagedType.LPUTF8Str)] string oldPath,

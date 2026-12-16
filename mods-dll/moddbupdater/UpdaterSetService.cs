@@ -20,14 +20,12 @@ internal sealed partial class UpdaterService
     private async Task<UpdaterResult> BuildSet(Inventory inventory, ModSetJournal journal, ChangeTarget[] targets,
         Func<Task<bool>> mayMutate, CancellationToken cancel)
     {
-        if (!OperatingSystem.IsLinux())
-            return new("This server can review versions. Applying these changes requires a Linux host that can swap folders.");
         var id = Guid.NewGuid();
         var work = journal.TrialDirectory(id);
         var members = new List<ModSetMember>();
         var candidates = new List<VerifiedCandidate>();
         var root = Path.Combine(inventory.DataPath, "Mods");
-        if (!inventory.Roots.Contains(root) || !Directory.Exists(root))
+        if (!inventory.Roots.Contains(root, Paths.Comparer) || !Directory.Exists(root))
             return new("The server must load mods from the Mods folder in its data directory to make these changes.");
         CheckPlanDiskInventory(inventory);
         if (!await mayMutate()) return new("Server control permission is required.");
@@ -41,15 +39,10 @@ internal sealed partial class UpdaterService
         {
             foreach (var target in targets)
             {
+                CheckPermittedMod(inventory, target.ModId);
                 var original = inventory.Find(target.ModId);
-                if (original is null) CheckAbsent(inventory, target.ModId);
-                else
-                {
-                    CheckOriginal(inventory, original);
-                    if (Path.GetDirectoryName(original.Path) != root)
-                        return new($"{original.Name} is outside the server’s data Mods folder. Select mods from that folder only.");
-                }
-
+                if (original is not null && !Paths.Comparer.Equals(Path.GetDirectoryName(original.Path), root))
+                    return new($"{original.Name} is outside the server’s data Mods folder. Select mods from that folder only.");
                 var release = await ResolveTarget(inventory, target, original?.Version, cancel);
                 var url = await modDb.Resolve(target.ModId, release, cancel);
                 var path = journal.Staged(id, target.ModId);
@@ -61,7 +54,7 @@ internal sealed partial class UpdaterService
                 candidates.Add(new VerifiedCandidate(target.ModId, release.Version, release.Id, hash, package));
                 members.Add(new ModSetMember(target.ModId, original?.Version, original?.Path,
                     original is null ? null : Archive.Hash(original.Path), release.Version,
-                    Path.Combine(root, $"moddb-set-{id:N}-{target.ModId}.zip"), hash, release.Id, release.FileId));
+                    ModSetJournal.CandidatePath(root, id, target.ModId), hash, release.Id, release.FileId));
             }
 
             var plan = UpdatePlanner.Validate(inventory, candidates);
@@ -69,23 +62,13 @@ internal sealed partial class UpdaterService
 
             if (!await mayMutate()) return new("Server control permission is required.");
             CheckPlanDiskInventory(inventory);
-            foreach (var entry in members)
-            {
-                if (entry.OriginalPath is null) CheckAbsent(inventory, entry.ModId);
-                else
-                {
-                    CheckOriginal(inventory, inventory.Find(entry.ModId)!);
-                    TrialJournal.Expect(entry.OriginalPath, entry.OriginalHash!);
-                }
-                TrialJournal.ExpectAbsent(entry.CandidatePath);
-            }
             Paths.SyncDirectory(work);
             return SetStatus(inventory, journal, journal.Begin(id, members, root, boot));
         }
         finally
         {
-            // A replacement tree, including one left by an interrupted Begin, belongs to recovery.
-            if (Directory.Exists(work) && !Directory.EnumerateDirectories(work).Any())
+            // A failed sync can still leave a published journal. Its downloads must survive.
+            if (Directory.Exists(work) && journal.Read()?.Id != id)
             {
                 foreach (var path in staged) File.Delete(path);
                 if (!Directory.EnumerateFileSystemEntries(work).Any()) Directory.Delete(work);
@@ -95,9 +78,13 @@ internal sealed partial class UpdaterService
 
     private static void CheckPlanDiskInventory(Inventory inventory)
     {
+        // One metadata pass covers every selection. Never re-open the whole catalog per ZIP.
+        var builtIns = inventory.Mods.Where(mod => mod.Id is "game" or "creative" or "survival")
+            .Select(mod => mod.Path).ToHashSet(Paths.Comparer);
         var tracked = inventory.Mods.Where(mod => mod.Id is not ("game" or "creative" or "survival"))
-            .Where(mod => mod.Path.Length > 0).ToLookup(mod => mod.Path, StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+            .Where(mod => mod.Path.Length > 0).ToLookup(mod => mod.Path, Paths.Comparer);
+        var seen = new HashSet<string>(Paths.Comparer);
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var root in inventory.Roots.Where(Directory.Exists))
         {
             Paths.RequireUnlinked(root);
@@ -106,7 +93,7 @@ internal sealed partial class UpdaterService
                 var extension = Path.GetExtension(entry).ToLowerInvariant();
                 if (extension != ".zip")
                 {
-                    if (tracked.Contains(entry)
+                    if (tracked.Contains(entry) || (extension is ".dll" or ".cs" && !builtIns.Contains(entry))
                         || Directory.Exists(entry) && (File.Exists(Path.Combine(entry, "modinfo.json"))
                             || Directory.EnumerateFiles(entry).Any(file => Path.GetExtension(file).ToLowerInvariant() is ".dll" or ".cs")))
                         throw new InvalidOperationException($"The server needs a verifiable ZIP for each mod. Check {entry}.");
@@ -116,6 +103,8 @@ internal sealed partial class UpdaterService
                 var package = ReadArchiveMetadata(entry);
                 var original = tracked[entry].SingleOrDefault()
                     ?? throw new InvalidOperationException($"The ZIP does not match the running inventory. Review {entry} or restart the server.");
+                if (!seenIds.Add(package.Id))
+                    throw new InvalidOperationException($"More than one ZIP provides {package.Id}. Review {entry}.");
                 if (package.Id != original.Id || package.Version != original.Version || package.Side != original.Side
                     || !package.Dependencies.OrderBy(item => item.Key, StringComparer.Ordinal)
                         .SequenceEqual(original.Dependencies.OrderBy(item => item.Key, StringComparer.Ordinal))
@@ -153,10 +142,10 @@ internal sealed partial class UpdaterService
         if (action == "status") return SetStatus(inventory, journal, trial);
         if (action == "observe")
         {
-            if (!OperatingSystem.IsLinux()) return SetStatus(inventory, journal, trial);
+            if (!Paths.CanMove) return SetStatus(inventory, journal, trial);
             trial = journal.Reconcile(trial, boot);
             if (trial.Boot != boot && (trial.Phase is TrialPhase.Armed or TrialPhase.Accepted)
-                && SetOriginalLoaded(inventory, trial) && ModSetActivation.IsOriginalActive(trial.Evidence, inventory.Roots))
+                && SetOriginalLoaded(inventory, trial) && journal.OriginalRestored(trial))
                 trial = journal.Transition(trial, TrialPhase.RollingBack, boot);
             if (trial.Boot != boot && trial.Phase == TrialPhase.RollbackAwaitingRestart
                 && SetOriginalLoaded(inventory, trial))
@@ -168,20 +157,14 @@ internal sealed partial class UpdaterService
         if (trial.Phase == TrialPhase.Verified && (action is "arm" or "recheck"))
         {
             CheckPlanDiskInventory(inventory);
-            if (journal.Inspect(trial) != ModSetState.Original)
-                throw new IOException("The mod set changed. Review the recorded directories.");
+            journal.RequireReady(trial);
             var verified = new List<VerifiedCandidate>();
             foreach (var item in trial.Members)
             {
+                CheckPermittedMod(inventory, item.ModId);
                 var original = inventory.Find(item.ModId);
-                if (item.OriginalPath is null) CheckAbsent(inventory, item.ModId);
-                else
-                {
-                    if (original?.Path != item.OriginalPath || original.Version != item.OriginalVersion)
-                        return new($"{item.ModId} changed since review. Discard the download and verify your changes again.");
-                    CheckOriginal(inventory, original);
-                    TrialJournal.Expect(item.OriginalPath, item.OriginalHash!);
-                }
+                if (!Paths.Comparer.Equals(original?.Path, item.OriginalPath) || original?.Version != item.OriginalVersion)
+                    return new($"{item.ModId} changed since review. Discard the download and verify your changes again.");
                 var choices = await modDb.Releases(item.ModId, item.OriginalVersion, inventory.Game, cancel);
                 var approved = choices.Exact.Concat(choices.Downgrades).SingleOrDefault(release => release.Id == item.ReleaseId);
                 if (approved is null || approved.Version != item.CandidateVersion
@@ -198,6 +181,7 @@ internal sealed partial class UpdaterService
             if (action == "recheck") return SetStatus(inventory, journal, trial);
         }
 
+        if (!Paths.CanMove && action != "discard") return new("Moving verified ZIPs requires a Windows or Linux server.");
         if (!await mayMutate()) return new("Server control permission is required.");
         var next = action switch
         {
@@ -212,7 +196,7 @@ internal sealed partial class UpdaterService
         };
         if (next == TrialPhase.Arming) CheckPlanDiskInventory(inventory);
         if (next is not null) trial = journal.Transition(trial, next.Value, boot);
-        else if (action == "resume" && trial.Phase is TrialPhase.Arming or TrialPhase.Cancelling or TrialPhase.RollingBack)
+        else if (action == "resume" && trial.Phase is TrialPhase.Arming or TrialPhase.Accepting or TrialPhase.Cancelling or TrialPhase.RollingBack)
             trial = journal.Reconcile(trial, boot);
         else return new("That action is no longer available. Refresh update status.");
         return SetStatus(inventory, journal, trial);
@@ -230,27 +214,30 @@ internal sealed partial class UpdaterService
         var (heading, summary, actions) = trial.Phase switch
         {
             TrialPhase.Verified => (trial.Members.Length == 1 ? "Download verified" : "Downloads verified", "ZIP and dependency checks passed. The active Mods folder is unchanged.", new[] { "arm", "recheck", "discard" }),
-            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The replacement Mods folder is in place. The previous files are still running until the server restarts.", ["cancel"]),
+            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", "The selected ZIPs are in place. Restart the server to load them.", ["cancel"]),
             TrialPhase.Armed when SetCandidateLoaded(inventory, trial) => ("Changes loaded", "The server loaded every selected ZIP and started the world.", ["accept", "rollback"]),
             TrialPhase.Armed => ("Couldn’t confirm all changes", "Check the server log to see which versions loaded.", ["rollback"]),
             TrialPhase.Accepted when inventory.Ready && !SetCandidateLoaded(inventory, trial) =>
-                ("Changes kept", "The server couldn’t confirm every kept ZIP is running now. Check Installed and the server log. Rollback still moves the entire Mods folder aside, including later edits.", ["rollback"]),
-            TrialPhase.Accepted => ("Changes kept", "Rollback is available until the next download is verified. It moves the entire Mods folder aside, including later edits.", ["rollback"]),
+                ("Changes kept", "The server couldn’t confirm every kept ZIP is running now. Check Installed and the server log.", ["rollback"]),
+            TrialPhase.Accepted => ("Changes kept", "You can roll back these ZIPs until you verify another download.", ["rollback"]),
             TrialPhase.RollbackAwaitingRestart when trial.Boot != boot && inventory.Ready =>
                 ("Original startup unconfirmed", "Check what loaded and confirm recovery before closing it.", ["close-recovery"]),
-            TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "The previous Mods folder is back in place. Startup is still unconfirmed.", []),
-            TrialPhase.Restored => ("Original mod set restored", "The restored inventory was confirmed after startup.", []),
+            TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "The previous ZIPs are back in place. Startup is still unconfirmed.", []),
+            TrialPhase.Restored => ("Original mod set restored", "The server confirmed the previous versions after startup.", []),
             TrialPhase.Cancelled => ("Changes cancelled", "The current mods remain in place. No restart is needed.", []),
             TrialPhase.RecoveryClosed => ("Recovery closed", "The original files are in place. Check startup logs.", []),
             _ => ("Recovery action needed", "A file move was interrupted. Resume recovery to check the files and finish the move.", ["resume"])
         };
-        if (trial.Phase is TrialPhase.Armed or TrialPhase.Accepted &&
-            !ModSetActivation.HasActivatedRoots(trial.Evidence, inventory.Roots))
+        if (!Paths.CanMove && trial.Phase == TrialPhase.Verified)
         {
-            heading = "Review the server files";
-            summary = "A recorded Mods directory moved or changed identity. Check the active and retained folders against the recovery instructions before making changes.";
-            actions = [];
+            summary = "The ZIPs are verified outside Mods. Loading them requires a Windows or Linux server.";
+            actions = ["recheck", "discard"];
         }
+        if (trial.Phase == TrialPhase.Verified && trial.Members.Any(m => m.Downgrade))
+            summary += " Loading an older version moves the newer ZIP to backup before restart.";
+        if (trial.Phase == TrialPhase.Armed && trial.Boot != boot && !trial.Imported && trial.SchemaVersion != 1
+            && trial.Members.Any(m => m.OriginalPath is not null && !m.Downgrade))
+            summary += " Duplicate ID warnings are expected until you keep the updates.";
         var count = trial.Members.Length == 1 ? "1 change" : $"{trial.Members.Length} changes";
         var restoring = trial.Phase is TrialPhase.RollingBack or TrialPhase.Cancelling or TrialPhase.RollbackAwaitingRestart
             or TrialPhase.Restored or TrialPhase.RecoveryClosed;
@@ -258,14 +245,10 @@ internal sealed partial class UpdaterService
             $"{item.ModId} · {item.CandidateVersion} → {item.OriginalVersion ?? "Not installed"}"));
         var changes = restoring ? rollbackChanges : string.Join('\n', trial.Members.Select(item =>
             $"{item.ModId} · {item.OriginalVersion ?? "Not installed"} → {item.CandidateVersion} · ModDB {item.ReleaseId}"));
-        if (trial.PreserveDisplaced && trial.Phase is (TrialPhase.RollbackAwaitingRestart or TrialPhase.Restored
-            or TrialPhase.RecoveryClosed or TrialPhase.Cancelled))
-            summary += $" The displaced directory, including later file changes, is preserved at {trial.Evidence.ReplacementRoot}.";
         var recovery = trial.Phase is TrialPhase.Restored or TrialPhase.RecoveryClosed or TrialPhase.Cancelled
             ? "" : SetRecovery(journal, trial);
-        if (trial.Phase == TrialPhase.Accepted && actions.Contains("rollback"))
-            changes += $"\n\nPrevious Mods folder\n{trial.Evidence.ReplacementRoot}"
-                + "\nThis full copy stays on disk after the next update.";
+        if (trial.Phase == TrialPhase.Accepted && trial.Members.Any(item => item.OriginalPath is not null))
+            changes += $"\n\nPrevious ZIPs\n{trial.Evidence.ReplacementRoot ?? journal.TrialDirectory(trial.Id)}";
         var presentation = new UpdatePresentation
         {
             Heading = heading,
@@ -280,16 +263,26 @@ internal sealed partial class UpdaterService
             RecoveryInstructions: recovery, TrialState: trial.Phase.ToString(), IsPlan: true);
     }
 
-    private static string SetRecovery(ModSetJournal journal, ModSetTrial trial) =>
-        "Keep a restorable backup of your world, configs and mod data."
-        + "\n\n1. Stop the server and pause automatic restarts."
-        + $"\n\n2. Check the recorded phase and directory fingerprints in\n{journal.JournalPath}"
-        + $"\n\nActive Mods directory\n{trial.Evidence.ActiveRoot}"
-        + $"\nRetained directory\n{trial.Evidence.ReplacementRoot}"
-        + "\n\nIf you cannot identify both folders, stop here and check their hashes. Never overwrite or delete a folder."
-        + "\n\n3. Only if the new Mods folder is active, rename these folders in order on the same filesystem."
-        + "\n   a. Move the active folder to an unused path outside every mod folder."
-        + "\n   b. Move the intact original from the retained path to the active path."
-        + "\n   c. Move the new Mods folder from the temporary path to the exact retained path."
-        + "\n\n4. Restore the backup if the mods changed saved data. Then start the server and check its log.";
+    private static string SetRecovery(ModSetJournal journal, ModSetTrial trial)
+    {
+        var oldLayout = trial.SchemaVersion == 1 && trial.Phase != TrialPhase.Verified;
+        var steps = new System.Text.StringBuilder("1. Stop the server and pause automatic restarts. Keep a backup of the world, configs and mod data.")
+            .Append("\n\n2. Check each selected ZIP against the paths and SHA-256 hashes in\n").Append(journal.JournalPath)
+            .Append("\n\nNever overwrite a file. If a ZIP is at both locations or its hash differs, leave the server stopped.")
+            .Append("\n\n3. Restore any archived originals first. Then move each new ZIP out of Mods. Skip moves already completed.");
+        foreach (var item in trial.Members)
+        {
+            steps.Append("\n\n").Append(item.ModId);
+            if (item.OriginalPath is not null)
+            {
+                var source = oldLayout && trial.Evidence.ReplacementRoot is { } previous
+                    ? Path.Combine(previous, Path.GetFileName(item.OriginalPath)) : journal.Archived(trial.Id, item.ModId);
+                steps.Append("\nRestore if missing\n").Append(source).Append("\n→ ").Append(item.OriginalPath);
+            }
+            var destination = oldLayout
+                ? journal.Withdrawn(trial with { Imported = true }, item.ModId) : journal.Withdrawn(trial, item.ModId);
+            steps.Append("\nWithdraw if present\n").Append(item.CandidatePath).Append("\n→ ").Append(destination);
+        }
+        return steps.Append("\n\n4. Restore your backup if saved data changed. Start the server and check its log.").ToString();
+    }
 }

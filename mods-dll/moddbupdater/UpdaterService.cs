@@ -18,8 +18,8 @@ internal sealed record Inventory(Installed[] Mods, string[] Roots, string[] Disa
         return running.Length == 1 ? running[0] : null;
     }
     internal bool InRoots(string path) => Roots.Any(root =>
-        path == root || path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar,
-            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
+        Paths.Comparer.Equals(path, root) || path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar,
+            Paths.Comparison));
 }
 
 internal sealed record UpdaterResult(string Text, string[]? Actions = null, int ReleaseId = 0,
@@ -34,12 +34,16 @@ internal sealed partial class UpdaterService : IDisposable
 {
     internal const string ModId = "moddbupdater";
     private readonly Guid boot = Guid.NewGuid();
-    private readonly ModDb modDb = new();
+    private readonly ModDb modDb;
     private readonly CancellationTokenSource lifetime = new();
     private readonly SemaphoreSlim mutex = new(1);
     private readonly UpdateDashboard dashboard;
 
-    internal UpdaterService() => dashboard = new UpdateDashboard(modDb);
+    internal UpdaterService(HttpMessageHandler? handler = null)
+    {
+        modDb = new ModDb(handler);
+        dashboard = new UpdateDashboard(modDb);
+    }
 
     internal async Task<UpdaterResult> Execute(Inventory inventory, UpdateRequest request,
         Guid trialId, Func<Task<bool>> mayMutate)
@@ -246,7 +250,7 @@ internal sealed partial class UpdaterService : IDisposable
             if (action == "status") return Status(inventory, journal, trial);
             if (action == "observe")
             {
-                if (!OperatingSystem.IsLinux()) return Status(inventory, journal, trial);
+                if (!Paths.CanMove) return Status(inventory, journal, trial);
                 trial = journal.Reconcile(trial, boot);
                 if (trial.Phase is TrialPhase.Armed or TrialPhase.Accepted or TrialPhase.RollbackAwaitingRestart
                     && trial.Boot != boot && OriginalLoaded(inventory, trial)
@@ -275,14 +279,14 @@ internal sealed partial class UpdaterService : IDisposable
                 trial = journal.DiscardDownload(trial, boot);
                 return Status(inventory, journal, trial);
             }
-            if (!OperatingSystem.IsLinux())
-                return new("Moving verified ZIPs requires a supported Linux server.");
+            if (!Paths.CanMove)
+                return new("Moving verified ZIPs requires a Windows or Linux server.");
             if (action == "arm" && trial.Phase == TrialPhase.Verified)
             {
                 await RecheckRelease(inventory, trial, cancel);
                 if (!await mayMutate()) return new("Server control permission is required.");
                 if (CheckTrialFiles(inventory, journal, trial) is { } blocked) return blocked;
-                VerifyAtomicMove(journal, trial);
+                Paths.VerifyMove(journal.TrialDirectory(trial.Id), Path.GetDirectoryName(trial.CandidatePath)!);
                 trial = journal.Transition(trial, TrialPhase.Arming, boot);
                 return Status(inventory, journal, trial);
             }
@@ -342,29 +346,12 @@ internal sealed partial class UpdaterService : IDisposable
             trial.CandidateHash, Archive.Verify(candidate)), trial.IsInstall);
     }
 
-    private static void VerifyAtomicMove(TrialJournal journal, Trial trial)
-    {
-        var source = Path.Combine(journal.TrialDirectory(trial.Id), Guid.NewGuid().ToString("N") + ".tmp");
-        var target = Path.Combine(Path.GetDirectoryName(trial.CandidatePath)!, Path.GetFileName(source));
-        using (new FileStream(source, FileMode.CreateNew)) { }
-        try
-        {
-            Paths.MoveNoReplace(source, target);
-            File.Delete(target);
-            Paths.SyncDirectory(Path.GetDirectoryName(target)!);
-        }
-        finally
-        {
-            File.Delete(source);
-        }
-    }
-
     private static void CheckOriginal(Inventory inventory, Installed local, Trial? trial = null)
     {
         CheckPermittedMod(inventory, local.Id);
         var original = trial?.OriginalPath ?? local.Path;
         if (!original.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
-            || !inventory.Roots.Contains(Path.GetDirectoryName(original)))
+            || !inventory.Roots.Contains(Path.GetDirectoryName(original)!, Paths.Comparer))
             throw new InvalidOperationException("Only an existing ZIP in a resolved mod search root can be updated.");
         Paths.RequireUnlinked(original);
         ScanForDuplicates(inventory, local.Id, original, trial?.Phase == TrialPhase.Armed ? trial.CandidatePath : null);
@@ -376,13 +363,13 @@ internal sealed partial class UpdaterService : IDisposable
 
     private static void ScanForDuplicates(Inventory inventory, string modId, string? original, string? candidate)
     {
-        var known = inventory.Mods.Select(mod => mod.Path).ToHashSet(StringComparer.Ordinal);
+        var known = inventory.Mods.Select(mod => mod.Path).ToHashSet(Paths.Comparer);
         foreach (var root in inventory.Roots.Where(Directory.Exists))
         {
             Paths.RequireUnlinked(root);
             foreach (var entry in Directory.EnumerateFileSystemEntries(root))
             {
-                if (entry == original || entry == candidate) continue;
+                if (Paths.Comparer.Equals(entry, original) || Paths.Comparer.Equals(entry, candidate)) continue;
                 var extension = Path.GetExtension(entry).ToLowerInvariant();
                 var folder = Directory.Exists(entry);
                 if (!folder && extension is not (".zip" or ".cs" or ".dll")) continue;
@@ -478,9 +465,9 @@ internal sealed partial class UpdaterService : IDisposable
             TrialPhase.RecoveryClosed => ("Recovery closed", "The previous files are in place. Check the server log to confirm startup.", []),
             _ => ("Recovery action needed", $"File operation pending ({trial.Phase}). Inspect pending.json and file hashes if resume fails.", ["resume"])
         };
-        if (!OperatingSystem.IsLinux() && trial.Phase == TrialPhase.Verified)
+        if (!Paths.CanMove && trial.Phase == TrialPhase.Verified)
         {
-            state = "The ZIP is verified outside Mods. Loading it on restart requires a supported Linux host.";
+            state = "The ZIP is verified outside Mods. Loading it on restart requires a Windows or Linux server.";
             actions = ["recheck", "discard"];
         }
         if (trial.Phase == TrialPhase.Armed && candidateLoaded && !trial.IsInstall)
@@ -519,15 +506,14 @@ internal sealed partial class UpdaterService : IDisposable
                 actions, trial.ReleaseId, trial.Id, Presentation: presentation, TrialState: trial.Phase.ToString());
         }
         if (trial.Phase == TrialPhase.RollbackAwaitingRestart)
-            return new UpdaterResult($"{rollbackChanges}\n{state}", actions, trial.ReleaseId, trial.Id, Presentation: presentation, TrialSummary: $"{heading}  ·  {name}", TrialState: trial.Phase.ToString());
+            return new UpdaterResult($"{heading}\n{rollbackChanges}\n{state}", actions, trial.ReleaseId, trial.Id, Presentation: presentation, TrialSummary: $"{heading}  ·  {name}", TrialState: trial.Phase.ToString());
 
         var last = trial.IsInstall ? 3 : 4;
         var recovery = "\n\nKeep a restorable backup of your world, configs and mod data."
-            + "\n\n1. Stop the server and pause automatic restarts."
-            + $"\n\n2. If this new ZIP is in Mods, move it outside all mod folders.\n{trial.CandidatePath}"
-            + $"\nMove it to this location if vacant\n{journal.Staged(trial)}"
-            + (trial.IsInstall ? "" : $"\n\n3. If the original was archived, move it from\n{journal.Archived(trial)}\nback to\n{trial.OriginalPath}")
-            + $"\n\n{last}. Check the paths before restarting. Never overwrite an existing file. If a move has files at both its source and destination, keep the server stopped and check pending.json and the file hashes."
+            + "\n\n1. Stop the server and pause automatic restarts. Compare the paths and hashes in pending.json. Never overwrite an existing file."
+            + (trial.IsInstall ? "" : $"\n\n2. If the original was archived, move it from\n{journal.Archived(trial)}\nback to\n{trial.OriginalPath}")
+            + $"\n\n{last - 1}. If the new ZIP is still in Mods, move it from\n{trial.CandidatePath}\nto\n{journal.Staged(trial)}"
+            + $"\n\n{last}. If both locations are occupied or a file has changed, keep the server stopped and check its hash."
             + $"\n\n{last + 1}. Restore the backup if the mods changed saved data. Then start the server and check its log.";
         presentation.DetailsLabel = "Host recovery";
         presentation.Details = recovery.TrimStart();
@@ -539,7 +525,7 @@ internal sealed partial class UpdaterService : IDisposable
     internal static bool Matches(Inventory inventory, string id, string version, string path)
     {
         var mod = inventory.Find(id);
-        return inventory.Ready && mod is { Ready: true } && mod.Version == version && mod.Path == path;
+        return inventory.Ready && mod is { Ready: true } && mod.Version == version && Paths.Comparer.Equals(mod.Path, path);
     }
 
     public void Dispose()

@@ -104,10 +104,10 @@ internal sealed partial class UpdaterService
     private static string CheckAbsent(Inventory inventory, string id, string? armedCandidate = null)
     {
         CheckPermittedMod(inventory, id);
-        if (inventory.Mods.Any(mod => mod.Id == id && mod.Path != armedCandidate))
+        if (inventory.Mods.Any(mod => mod.Id == id && !Paths.Comparer.Equals(mod.Path, armedCandidate)))
             throw new InvalidOperationException("This mod already has an installed source.");
         var root = Path.Combine(inventory.DataPath, "Mods");
-        if (!inventory.Roots.Contains(root) || !Directory.Exists(root))
+        if (!inventory.Roots.Contains(root, Paths.Comparer) || !Directory.Exists(root))
             throw new InvalidOperationException("The server does not have an existing data Mods directory in its search paths.");
         Paths.RequireUnlinked(root);
         ScanForDuplicates(inventory, id, null, armedCandidate);

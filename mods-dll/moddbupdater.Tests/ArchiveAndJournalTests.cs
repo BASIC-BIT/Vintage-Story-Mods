@@ -98,9 +98,9 @@ public sealed class ArchiveAndJournalTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void LinuxWithdrawsNewInstallAndLeavesUnmanagedFilesInPlace(bool cancel)
+    public void WithdrawsNewInstallAndLeavesUnmanagedFilesInPlace(bool cancel)
     {
-        if (!OperatingSystem.IsLinux()) return;
+        Assert.SkipUnless(Paths.CanMove, "Requires a host with supported ZIP moves.");
         var (store, trial) = MakeTrial(isInstall: true);
         var unmanagedPath = Path.Combine(Path.GetDirectoryName(trial.CandidatePath)!, "unmanaged.zip");
         File.WriteAllText(unmanagedPath, "unmanaged");
@@ -188,9 +188,9 @@ public sealed class ArchiveAndJournalTests : IDisposable
     }
 
     [Fact]
-    public void LinuxArmsAndRollsBackThroughAtomicMoves()
+    public void ArmsAndRollsBackThroughAtomicMoves()
     {
-        if (!OperatingSystem.IsLinux()) return;
+        Assert.SkipUnless(Paths.CanMove, "Requires a host with supported ZIP moves.");
         var (store, trial) = MakeTrial();
         store.Begin(trial);
         trial = store.Transition(trial, TrialPhase.Arming, trial.Boot);
@@ -204,9 +204,9 @@ public sealed class ArchiveAndJournalTests : IDisposable
     }
 
     [Fact]
-    public void LinuxResumeArmRecordsWhenTheCandidateActuallyBecameActive()
+    public void ResumeArmRecordsWhenTheCandidateActuallyBecameActive()
     {
-        if (!OperatingSystem.IsLinux()) return;
+        Assert.SkipUnless(Paths.CanMove, "Requires a host with supported ZIP moves.");
         var (store, trial) = MakeTrial();
         store.Begin(trial);
         var interrupted = trial with { Phase = TrialPhase.Arming };
@@ -218,9 +218,9 @@ public sealed class ArchiveAndJournalTests : IDisposable
     }
 
     [Fact]
-    public void LinuxResumeCancellationRequiresRestartIfCandidateWasStillActiveAtBoot()
+    public void ResumeCancellationRequiresRestartIfCandidateWasStillActiveAtBoot()
     {
-        if (!OperatingSystem.IsLinux()) return;
+        Assert.SkipUnless(Paths.CanMove, "Requires a host with supported ZIP moves.");
         var (store, trial) = MakeTrial();
         store.Begin(trial);
         var armed = store.Transition(trial, TrialPhase.Arming, trial.Boot);
@@ -284,9 +284,9 @@ public sealed class ArchiveAndJournalTests : IDisposable
     }
 
     [Fact]
-    public void LinuxAtomicRenameRefusesToOverwriteAnExistingFile()
+    public void AtomicRenameRefusesToOverwriteAnExistingFile()
     {
-        if (!OperatingSystem.IsLinux()) return;
+        Assert.SkipUnless(Paths.CanMove, "Requires a host with supported ZIP moves.");
         var source = Path.Combine(folder, "first");
         var target = Path.Combine(folder, "second");
         File.WriteAllText(source, "first");
@@ -365,7 +365,7 @@ public sealed class ArchiveAndJournalTests : IDisposable
     [Fact]
     public async Task LinuxCanReadRecoveryStatusThroughLinkedDataParent()
     {
-        if (!OperatingSystem.IsLinux()) return;
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux symbolic link setup.");
         var (journal, trial) = MakeTrial();
         journal.Begin(trial);
         var real = Directory.CreateDirectory(Path.Combine(folder, "real")).FullName;
@@ -455,9 +455,9 @@ public sealed class ArchiveAndJournalTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void LinuxRecreatesMissingTrialDirectoryDuringAcceptanceOrRollback(bool accept)
+    public void RecreatesMissingTrialDirectoryDuringAcceptanceOrRollback(bool accept)
     {
-        if (!OperatingSystem.IsLinux()) return;
+        Assert.SkipUnless(Paths.CanMove, "Requires a host with supported ZIP moves.");
         var (journal, trial) = MakeTrial();
         journal.Begin(trial);
         var armed = journal.Transition(trial, TrialPhase.Arming, trial.Boot);

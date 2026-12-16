@@ -214,7 +214,7 @@ public sealed class OperatorViewTests
     [Theory]
     [InlineData("rollback", false)]
     [InlineData("cancel", true)]
-    public void RestoringAPlanShowsReverseChangesAndDescribesFolderMoves(string action, bool beforeRestart)
+    public void RestoringASelectionDescribesOnlyTheListedZips(string action, bool beforeRestart)
     {
         var trial = new UpdateResponse
         {
@@ -224,8 +224,8 @@ public sealed class OperatorViewTests
         Assert.Equal("mod 2 → 1", OperatorView.TrialSelection(trial, action));
         Assert.Equal("mod 1 → 2", OperatorView.TrialSelection(trial, "arm"));
         var body = OperatorView.RestoreNotice(trial.IsPlan, beforeRestart);
-        Assert.Contains("entire Mods folder", body);
-        Assert.Contains("later additions and edits", body);
+        Assert.Contains("Only the listed ZIPs", body);
+        Assert.Contains("Other files will stay in place", body);
         Assert.Equal(beforeRestart, body.Contains("No restart is needed", StringComparison.Ordinal));
         Assert.Equal(!beforeRestart, body.Contains("Restart through your host", StringComparison.Ordinal));
         Assert.DoesNotContain("entire Mods folder", OperatorView.RestoreNotice(false, beforeRestart));

@@ -1,6 +1,6 @@
 # ModDB Updater
 
-Manage mods on a dedicated Vintage Story server from the pause menu. This preview targets Vintage Story 1.22.7 on stock Linux servers. Your host handles restarts. You can use the whole interface without chat commands, a custom launcher or a hosting panel integration.
+Manage mods on a dedicated Vintage Story server from the pause menu. This preview targets Vintage Story 1.22.7 dedicated servers on Windows and Linux. Your host handles restarts. You can use the whole interface without chat commands, a custom launcher or a hosting panel integration.
 
 ## Open Server Mods
 
@@ -13,7 +13,7 @@ Press Esc and choose **Server Mods** in the separate **ModDB Updater** panel bes
 1. **Installed** shows what the server is running. Select a mod to read the release date and changelog for that version. An up arrow and version mark a compatible update. Choose **Review** here or open **Updates** to compare all eligible mods. **All versions** lets you compare other releases.
 2. Read the notes and choose **Download and verify**. The server checks the ZIP and dependencies outside the active Mods folder. **Keep playing** closes the window while the download continues. Reopen **Server Mods** to see the result.
 3. In **Status**, use **Copy steps** to save the recovery paths somewhere you can reach if startup fails. Keep a backup of your world, configs and mod data. Only load mods from authors you trust.
-4. Choose **Load on next restart** and confirm. For a single update downloaded from a release page, this puts the new ZIP alongside the original immediately. Any restart can now load the new version. Restart through your host when you’re ready.
+4. Choose **Load on next restart** and confirm. For an upgrade, this puts the new ZIP alongside the original immediately. Any restart can now load the new version. Restart through your host when you’re ready.
 5. Rejoin and open **Server Mods**. A duplicate ID warning is expected while both versions are in Mods. Check which version loaded and whether it works. **Keep changes** archives the old ZIP. You can still roll back until another download is verified.
 
 ### What if I change my mind?
@@ -34,7 +34,7 @@ Press Esc and choose **Server Mods** in the separate **ModDB Updater** panel bes
 - To exclude a mod from automatic ModDB lookups and changes, add its ID to `PinnedMods` in `ModConfig/moddbupdater.json`, for example `{"PinnedMods":["examplemod"]}`.
 - **Browse ModDB** searches titles, IDs, summaries and descriptions. With the default sort, exact IDs and titles come first. If a text search comes up empty, the browser also checks for an exact tag or author name. Use **Filters** to search by contributor or tag directly. Select **Images** to page through a gallery. The server fetches listing and release information. Your client loads artwork for visible rows and the selected listing. It keeps finished thumbnails from the previous page until you move on or close the window.
 - **Filters** lets you choose the mod side, category or file type, contributor, game versions, tags and sort direction. The default game filter uses the server's exact patch. You can widen it to the patch family, all versions or up to eight specific patches. A listing can match any selected tag. A broader search never relaxes the download checks. Client-only mods, external tools and listings without a server mod ID remain readable.
-- **All versions** keeps older releases, prereleases and releases for other game patches visible when ModDB returns them. The server can load only a stable ZIP tagged for this exact game patch. For a downgrade, choose **Download and verify** and confirm the older version. An older release may not read data saved by the newer version. Downgrades use the whole-folder swap described below, even for one mod.
+- **All versions** keeps older releases, prereleases and releases for other game patches visible when ModDB returns them. The server can load only a stable ZIP tagged for this exact game patch. For a downgrade, choose **Download and verify** and confirm the older version. An older release may not read data saved by the newer version. When you confirm **Load on next restart**, the updater archives just the newer ZIP so the game can load the older release.
 
 Use **Ctrl+F** to focus a visible search field. Use **Up** and **Down** to move through a list, **Enter** to select, **Right** to open the selection or reach its actions, and **Tab** to leave the list. **Esc** goes back one screen, clears an Installed filter or closes the window.
 
@@ -51,9 +51,10 @@ The updater cannot detect undeclared incompatibilities, broken code, or changes 
 1. Open **Updates**. Once all lookups have finished, choose **Update all** to review all confirmed updates together. **Update shown** limits new selections to matching search results. The updater keeps versions you picked yourself and skips stale, pinned and blocked suggestions. You can also use **Select version** on each release. Pick one version per mod, up to 64 mods. You can mix updates, new installs and downgrades. Selection leaves the server files alone.
 2. Choose **Review changes** or open **Changes**. **View version** opens the release again. To switch versions, open **All versions** and choose another. **Deselect** removes a choice from the list, and **Undo** brings it back until your next edit. You can close the window and return to this list until you leave the server.
 3. Choose **Download and verify**. The server checks the ZIPs together. If verification fails, you can adjust your selections and verify again. After verification, **Status** shows the downloads. A restart still uses the existing files.
-4. Choose **Load on next restart** and confirm when you’re ready to swap the entire Mods folder. The updater keeps the original folder for rollback. If someone edits Mods before this step, discard the download and verify the changes again.
+4. Confirm **Load on next restart** to put only the selected ZIPs in place. A normal update leaves the previous ZIP in Mods until you keep the new one. A downgrade archives the newer ZIP before restart. A new install simply adds its ZIP.
+5. Restart through the host. **Keep changes** becomes available once the world starts with all selected versions. **Undo changes** before a restart or **Roll back** after one restores only the selected files. Mods you added later and edits to other files stay where they are.
 
-Verifying from **Changes** or downgrading even one mod uses a copy of the entire Mods folder. Check available space first. **Discard** removes the unused copy if its files still match. **Undo changes** before restart or **Roll back** afterward moves the entire replacement folder aside, including any later additions or edits. Look in that folder for changes you want to recover.
+The updater checks the entire selection before moving anything. It moves one ZIP at a time, so a crash can leave a partial selection. Wait for **Ready for next restart** before restarting. If the server stops mid-change, check **Status** and the recovery instructions below. A mod can only resume recovery once the world starts.
 
 ## Optional console
 
@@ -77,22 +78,23 @@ For an older version use `/servermods download -<modid>@<release>`. The minus si
 
 ## Recover without a running server
 
-Stop the server and pause automatic restarts. Follow the steps you copied from **Status**. Never overwrite a file or a folder during recovery.
-
-- **Folder swap**. Use the active and retained paths from the copied instructions. With the server stopped, follow the three moves in order to restore the previous Mods folder. If you can’t identify both folders, stop and compare them to the record in `ModConfig/moddbupdater/pending-set.json`.
-- **Single ZIP**. Read `CandidatePath` and `OriginalPath` in `ModConfig/moddbupdater/pending.json`. Move the new ZIP out of all mod search folders. If the previous ZIP was archived, move `<change ID without hyphens>/original.zip` from the updater’s folder back to `OriginalPath`. A new install has no previous ZIP.
-
-Restore your world backup separately if the mods changed saved data. Start the server normally. If startup succeeds but the restored mod cannot load, check the log. You can **Close recovery** after the updater verifies the restored files. If conflicting files prevent recovery, resolve the conflict and verify the active ZIP and preserved copies first. With the server stopped, keep a copy of `pending.json` outside the updater’s folder before moving the original record out of that folder.
+1. Stop the server and pause automatic restarts. Open the steps you copied from **Status**. The updater records paths and SHA-256 hashes under `ModConfig/moddbupdater`. Direct downloads use `pending.json`. Changes and downgrades use `pending-set.json`. Match the change ID to the selected releases.
+2. For each selected mod, check the active and saved files against the record. Leave files with unexpected hashes alone. If both ends of a move are occupied or neither file exists, keep the server stopped and investigate. Never overwrite an existing file.
+3. Restore any archived originals to their recorded `OriginalPath` first. The updater keeps the previous ZIP at `<id>/original.zip` for a direct download or `set-<id>/original-<modid>.zip` for a selection. IDs in directory names omit hyphens. Skip any original already in place. A new install has no original.
+4. Move each new ZIP still in Mods from `CandidatePath` back to the empty staging path shown in **Host recovery**. Leave unrelated files in place.
+5. Restore your world backup separately if the mods changed saved data. Start the server and check the log. If the files match but the restored mod fails to load, check **Status** before closing recovery.
 
 ### Manage retained files
 
-After a folder swap, **Keep changes** retains a full copy of the previous Mods folder. **Status** shows its path. A later update replaces the in-game rollback option. The older folder stays on disk, so three swaps can leave three full folders.
+Each update stores just the selected downloads or archived originals. The updater keeps older records in `history.json` under their change IDs. A new verified download takes over the in-game rollback option. Keep any archives still needed for recovery.
 
-Look under `ModConfig/moddbupdater/set-<change ID without hyphens>/replacement` for each retained folder. When a new record replaces an older one, the older record moves to `history.json` in its own folder. Compare the IDs in `pending-set.json` and `pending.json` first. Keep the folders for pending changes and any rollback or recovery you still need. With the server stopped, archive unneeded older copies off the server after checking them for later edits. Single ZIP updates can also leave archives in their own folders.
+Older previews may have left a `replacement` directory and a version 1 record. The updater leaves those directories intact. If an earlier preview already activated a selection, the updater imports just the previous ZIPs for those mods from that directory when needed. Follow **Host recovery** for the paths specific to your change.
 
 ## Host requirements
 
-Loading verified files requires atomic no-overwrite moves on the same filesystem. Hosts that cannot make that move can still verify downloads outside the mod folders. Archive checks verify structure, internal checksums, expected metadata, and file identity. On Linux, package ZIPs with forward-slash entry paths. Keep unrelated or unreadable archives outside the mod search folders so the updater can check for duplicates. Downloads have a ten-minute transfer limit. ModDB does not supply a publisher signature. Batches and downgrades require a single writable data Mods directory and Linux support for atomic directory exchange on the same mount. Self-updates and unattended activation are outside this preview.
+Place Mods and the updater’s staging directory on the same writable filesystem. Each move must refuse to overwrite any existing file. If a ZIP is locked, close the program holding the file and check **Status**. Batches and downgrades use the server data Mods directory. Hosts without supported file moves can still browse and verify downloads.
+
+ZIP checks cover archive structure, internal checksums, expected metadata and file hashes. Use forward slashes for ZIP entry paths. Keep unreadable archives outside the mod search folders so duplicate checks can run. Downloads have a ten-minute transfer limit. ModDB provides no publisher signature. This preview excludes self-updates and unattended activation.
 
 ## Where the catalog comes from
 

@@ -143,7 +143,7 @@ internal sealed partial class ServerModsDialog
         var (title, body) = action switch
         {
             "arm" => ("Load these changes on the next restart?",
-                (trial.IsPlan ? "This replaces the entire Mods folder now and keeps the original for rollback."
+                (trial.IsPlan ? "Only the selected ZIPs will change. Previous versions stay available for rollback."
                     : "This puts the verified ZIP in Mods now.")
                 + " Any restart can load the new files. Rolling back mod files won’t restore saved world data."),
             "accept" => ("Keep these changes?", "The new files will stay active. You can roll back until you verify another download."),

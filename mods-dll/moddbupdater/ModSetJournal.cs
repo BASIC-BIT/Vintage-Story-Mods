@@ -4,33 +4,46 @@ using System.Text.Json.Serialization;
 namespace ModDbUpdater;
 
 internal sealed record ModSetMember(string ModId, string? OriginalVersion, string? OriginalPath, string? OriginalHash,
-    string CandidateVersion, string CandidatePath, string CandidateHash, int ReleaseId, int FileId = 0);
+    string CandidateVersion, string CandidatePath, string CandidateHash, int ReleaseId, int FileId = 0)
+{
+    internal bool Downgrade => OriginalPath is not null && ModDb.Stable(OriginalVersion, out var before)
+        && ModDb.Stable(CandidateVersion, out var after) && after.CompareTo(before) < 0;
+}
+
+// Only schema 1 recorded folder identities. Preserve those fields when archiving old records.
+internal sealed record ModSetIdentity(uint DeviceMajor, uint DeviceMinor, ulong Inode);
+internal sealed record ModSetTree(ModSetIdentity Identity, string Hash);
+internal sealed record ModSetEvidence(string ActiveRoot, string? ReplacementRoot = null, ModSetIdentity? ActiveParent = null,
+    ModSetIdentity? ReplacementParent = null, ModSetTree? Original = null, ModSetTree? Replacement = null);
 
 internal sealed record ModSetTrial(int SchemaVersion, Guid Id, ModSetMember[] Members, ModSetEvidence Evidence,
-    TrialPhase Phase, Guid Boot, string[] EffectiveRoots,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PreserveDisplaced = false);
+    TrialPhase Phase, Guid Boot, string[] EffectiveRoots, bool PreserveDisplaced = false, bool Imported = false);
 
 internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string> effectiveRoots)
 {
-    private const int SchemaVersion = 1;
+    private const int SchemaVersion = 2;
     private const int RecordLimit = 256 * 1024;
     private static readonly JsonSerializerOptions Json = new()
     {
         WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         Converters = { new JsonStringEnumConverter(allowIntegerValues: false) }
     };
 
     internal string JournalPath => Path.Combine(directory, "pending-set.json");
     internal string TrialDirectory(Guid id) => Path.Combine(directory, $"set-{id:N}");
-    internal string Staged(Guid id, string modId)
+    internal string Staged(Guid id, string modId) => Slot(id, "candidate", modId);
+    internal string Archived(Guid id, string modId) => Slot(id, "original", modId);
+    internal string Withdrawn(ModSetTrial trial, string modId) =>
+        Slot(trial.Id, trial.Imported ? "returned" : "candidate", modId);
+
+    private string Slot(Guid id, string role, string modId)
     {
-        if (!ValidId(modId)) throw new IOException("Invalid mod ID for a staged set ZIP.");
-        return Path.Combine(TrialDirectory(id), $"candidate-{modId}.zip");
+        if (!ValidId(modId)) throw new IOException("Invalid mod ID for a staged ZIP.");
+        return Path.Combine(TrialDirectory(id), $"{role}-{modId}.zip");
     }
 
-    private string ReplacementRoot(Guid id) => Path.Combine(TrialDirectory(id), "replacement");
     private string HistoryPath(Guid id) => Path.Combine(TrialDirectory(id), "history.json");
-
     internal ModSetTrial? Read() => ReadAt(JournalPath);
 
     internal ModSetTrial Begin(Guid id, IReadOnlyCollection<ModSetMember> members, string activeRoot, Guid boot)
@@ -38,58 +51,48 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
         var previous = Read();
         if (previous is not null && (!IsTerminal(previous) || previous.Id == id))
             throw new InvalidOperationException("Finish the pending changes and use a new change ID.");
-        var approved = members.ToArray();
-        ValidateMembers(approved, activeRoot);
-        if (id == Guid.Empty || boot == Guid.Empty || !HasExpectedRoots(effectiveRoots, activeRoot))
-            throw new IOException("The saved paths or change IDs are invalid.");
-
-        var replacements = approved.ToDictionary(member => Path.GetFileName(member.CandidatePath),
-            member => new ModSetCandidate(Staged(id, member.ModId), member.CandidateHash), StringComparer.Ordinal);
-        var removals = approved.Where(member => member.OriginalPath is not null).ToDictionary(
-            member => Path.GetFileName(member.OriginalPath!), member => member.OriginalHash!, StringComparer.Ordinal);
-        if (previous is not null && Paths.Exists(TrialDirectory(previous.Id))) HasMatchingHistory(previous);
-        var evidence = ModSetActivation.Prepare(activeRoot, ReplacementRoot(id), effectiveRoots, replacements, removals);
-        var trial = new ModSetTrial(SchemaVersion, id, approved, evidence, TrialPhase.Verified, boot, effectiveRoots.ToArray());
-
-        try
-        {
-            Paths.SyncDirectory(Path.GetDirectoryName(directory)!);
-            if (previous is not null && Paths.Exists(TrialDirectory(previous.Id))) WriteHistory(previous);
-            Save(trial, previous);
-            return trial;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            try
-            {
-                // A failed directory sync can occur after the new pending record was renamed into place.
-                if (SameRecord(previous, Read())) ModSetActivation.DiscardPrepared(evidence, effectiveRoots);
-            }
-            catch (Exception cleanupError) when (cleanupError is IOException or UnauthorizedAccessException)
-            {
-                throw new IOException($"{error.Message} Could not safely remove {evidence.ReplacementRoot}: {cleanupError.Message}",
-                    new AggregateException(error, cleanupError));
-            }
-            throw;
-        }
+        var trial = new ModSetTrial(SchemaVersion, id, members.ToArray(), new(activeRoot), TrialPhase.Verified,
+            boot, effectiveRoots.ToArray());
+        RequireReady(trial);
+        Paths.SyncDirectory(Path.GetDirectoryName(directory)!);
+        if (previous is not null && Paths.Exists(TrialDirectory(previous.Id))) WriteHistory(previous);
+        Save(trial, previous);
+        return trial;
     }
 
     internal static bool IsTerminal(ModSetTrial trial) => trial.Phase is
         TrialPhase.Accepted or TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed;
 
-    internal bool HasExpectedRoots(ModSetTrial trial) => HasExpectedRoots(trial.EffectiveRoots, trial.Evidence.ActiveRoot);
-
-    internal ModSetState Inspect(ModSetTrial trial)
-    {
-        Validate(trial);
-        RequireExpectedRoots(trial);
-        return ModSetActivation.Inspect(trial.Evidence, effectiveRoots);
-    }
+    internal bool HasExpectedRoots(ModSetTrial trial) => Canonical(directory)
+        && effectiveRoots.SequenceEqual(trial.EffectiveRoots, Paths.Comparer)
+        && effectiveRoots.Contains(trial.Evidence.ActiveRoot, Paths.Comparer)
+        && effectiveRoots.All(root => Canonical(root) && !AtOrUnder(directory, root) && !AtOrUnder(root, directory));
 
     private void RequireExpectedRoots(ModSetTrial trial)
     {
         if (!HasExpectedRoots(trial))
-            throw new IOException($"Mod search paths changed. Check {trial.Evidence.ActiveRoot} and {trial.Evidence.ReplacementRoot}.");
+            throw new IOException($"Mod search paths changed. Check {trial.Evidence.ActiveRoot} and {JournalPath}.");
+        Paths.RequireUnlinked(trial.Evidence.ActiveRoot);
+        Paths.RequireUnlinked(TrialDirectory(trial.Id));
+    }
+
+    internal void RequireReady(ModSetTrial trial)
+    {
+        Validate(trial);
+        RequireExpectedRoots(trial);
+        new ModSetActivation(this, trial).RequireReady();
+    }
+
+    internal bool OriginalRestored(ModSetTrial trial)
+    {
+        RequireExpectedRoots(trial);
+        foreach (var member in trial.Members)
+        {
+            if (Paths.Exists(member.CandidatePath) || Paths.Exists(Archived(trial.Id, member.ModId))) return false;
+            if (member.OriginalPath is not null)
+                TrialJournal.Expect(member.OriginalPath, member.OriginalHash!);
+        }
+        return true;
     }
 
     internal ModSetTrial Transition(ModSetTrial trial, TrialPhase phase, Guid boot)
@@ -99,103 +102,160 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
         switch (trial.Phase, phase)
         {
             case (TrialPhase.Verified, TrialPhase.Cancelled):
-                return Finish(trial, phase, boot);
+                return Discard(trial, boot);
+            case (TrialPhase.RollbackAwaitingRestart, TrialPhase.Restored or TrialPhase.RecoveryClosed) when trial.Boot != boot:
+                if (!OriginalRestored(trial)) throw new IOException("The original ZIPs have not been restored.");
+                return Record(trial, phase, boot);
+            case (TrialPhase.Verified, TrialPhase.Arming):
+                RequireReady(trial);
+                Paths.VerifyMove(TrialDirectory(trial.Id), trial.Evidence.ActiveRoot);
+                break;
+            case (TrialPhase.Armed, TrialPhase.Accepted) when trial.Boot != boot:
+                phase = TrialPhase.Accepting;
+                break;
             case (TrialPhase.Armed, TrialPhase.Cancelling) when trial.Boot == boot:
             case (TrialPhase.Armed or TrialPhase.Accepted, TrialPhase.RollingBack):
-                return BeginRollback(trial, phase, boot);
-            case (TrialPhase.RollbackAwaitingRestart, TrialPhase.Restored or TrialPhase.RecoveryClosed) when trial.Boot != boot:
-                return Finish(trial, phase, boot);
-            case (TrialPhase.Verified, TrialPhase.Arming):
-                RequireState(trial, ModSetState.Original);
-                return Reconcile(Record(trial, phase, boot), boot);
-            case (TrialPhase.Armed, TrialPhase.Accepted) when trial.Boot != boot:
-                RequireState(trial, ModSetState.Activated);
-                return Record(trial, phase, boot);
+                if (trial.Phase == TrialPhase.Accepted) RemoveCurrentHistory(trial);
+                // An operator may already have restored the selected ZIPs while the server was stopped.
+                if (OriginalRestored(trial))
+                    return Record(trial, phase == TrialPhase.Cancelling ? TrialPhase.Cancelled
+                        : TrialPhase.RollbackAwaitingRestart, trial.Boot);
+                break;
             default:
                 throw new InvalidOperationException($"Cannot change the update status from {trial.Phase} to {phase}.");
         }
-    }
 
-    private void RequireState(ModSetTrial trial, ModSetState expected)
-    {
-        if (Inspect(trial) != expected)
-            throw new IOException($"The mod files don’t match the recorded status. Check {trial.Evidence.ActiveRoot} and {trial.Evidence.ReplacementRoot}.");
-    }
-
-    private ModSetTrial BeginRollback(ModSetTrial trial, TrialPhase phase, Guid boot)
-    {
-        var (evidence, state) = ModSetActivation.SnapshotRollback(trial.Evidence, effectiveRoots);
-        if (trial.Phase == TrialPhase.Accepted) RemoveCurrentHistory(trial);
-
-        // Keep the earlier boot if an operator already restored the directories offline.
-        var pending = trial with
-        {
-            Evidence = evidence,
-            Phase = phase,
-            Boot = state == ModSetState.Original ? trial.Boot : boot,
-            PreserveDisplaced = trial.PreserveDisplaced || evidence.Replacement != trial.Evidence.Replacement
-        };
-        Save(pending, trial);
-        return Reconcile(pending, boot);
+        trial = ImportLegacy(trial);
+        var files = new ModSetActivation(this, trial);
+        var pending = files.Remaining(phase);
+        return Apply(Record(trial, phase, boot), files, pending);
     }
 
     internal ModSetTrial Reconcile(ModSetTrial trial, Guid boot)
     {
         RequireCurrent(trial);
-        var target = trial.Phase switch
+        if (trial.Phase is not (TrialPhase.Arming or TrialPhase.Accepting or TrialPhase.Cancelling or TrialPhase.RollingBack))
+            return trial;
+        RequireExpectedRoots(trial);
+        trial = ImportLegacy(trial);
+        var files = new ModSetActivation(this, trial);
+        var pending = files.Remaining(trial.Phase);
+        if (trial.Phase == TrialPhase.Arming && pending.Length != 0)
         {
-            TrialPhase.Arming => ModSetState.Activated,
-            TrialPhase.Cancelling or TrialPhase.RollingBack => ModSetState.Original,
-            _ => (ModSetState?)null
-        };
-        if (target is null) return trial;
-
-        // Save the boot that will make the exchange before making it. A retry can then tell
-        // whether the current game loader ran before or after the files changed.
-        if (Inspect(trial) != target && trial.Boot != boot)
-        {
-            var interruptedCancellation = trial.Phase == TrialPhase.Cancelling;
-            trial = Record(trial, interruptedCancellation ? TrialPhase.RollingBack : trial.Phase, boot);
+            // Never finish publishing an interrupted selection into a different running inventory.
+            // Return the approved originals, leaving unrelated ZIPs and edits exactly where they are.
+            pending = files.Remaining(TrialPhase.Cancelling);
+            var needsRestart = trial.Boot != boot && pending.Length != 0;
+            trial = Record(trial, needsRestart ? TrialPhase.RollingBack : TrialPhase.Cancelling, boot);
         }
-
-        var complete = trial.Phase switch
+        else if (trial.Boot != boot && trial.Phase is TrialPhase.Cancelling or TrialPhase.RollingBack)
         {
-            TrialPhase.Arming => TrialPhase.Armed,
-            TrialPhase.Cancelling when trial.Boot == boot => TrialPhase.Cancelled,
-            _ => TrialPhase.RollbackAwaitingRestart
-        };
-        // A retry may have found an intent whose file was renamed but whose parent was never synced.
-        Paths.SyncDirectory(directory);
-        if (target == ModSetState.Activated)
-            ModSetActivation.Activate(trial.Evidence, effectiveRoots);
-        else
-            ModSetActivation.Rollback(trial.Evidence, effectiveRoots);
-        return complete == TrialPhase.Cancelled ? Finish(trial, complete, trial.Boot) : Record(trial, complete, trial.Boot);
+            trial = Record(trial, TrialPhase.RollingBack, pending.Length == 0 ? trial.Boot : boot);
+        }
+        return Apply(trial, files, pending);
     }
 
-    private ModSetTrial Finish(ModSetTrial trial, TrialPhase phase, Guid boot)
+    private ModSetTrial Apply(ModSetTrial trial, ModSetActivation files, ZipMove[] pending)
     {
-        ModSetActivation.RequireOriginalActive(trial.Evidence, effectiveRoots);
-        if (phase != TrialPhase.Cancelled)
-        {
-            foreach (var member in trial.Members)
-            {
-                if (member.OriginalPath is not null) TrialJournal.Expect(member.OriginalPath, member.OriginalHash!);
-                if (member.CandidatePath != member.OriginalPath) TrialJournal.ExpectAbsent(member.CandidatePath);
-            }
-        }
-        var finished = Record(trial, phase, boot);
-        if (finished.PreserveDisplaced) return finished;
+        Paths.SyncDirectory(directory);
         try
         {
-            ModSetActivation.DiscardUnexchanged(trial.Evidence, effectiveRoots);
+            files.Apply(trial.Phase, pending);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        catch (Exception failure) when (trial.Phase == TrialPhase.Arming && failure is IOException or UnauthorizedAccessException)
         {
-            var outcome = phase == TrialPhase.Cancelled ? "The changes were cancelled." : "Rollback recovery is closed.";
-            throw new IOException($"{outcome} Could not safely remove the displaced copy at {trial.Evidence.ReplacementRoot}. {error.Message}", error);
+            // Ordinary move failures are reversible immediately. If another program changed
+            // a selected ZIP, retain the intent so recovery will never overwrite it.
+            try
+            {
+                var undo = Record(trial, TrialPhase.Cancelling, trial.Boot);
+                Apply(undo, files, files.Remaining(undo.Phase));
+            }
+            catch (Exception recovery) when (recovery is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException($"Update interrupted. Keep the server stopped and check {JournalPath}. {recovery.Message}",
+                    new AggregateException(failure, recovery));
+            }
+            throw new IOException($"The original ZIPs are in place. {failure.Message}", failure);
         }
-        return finished;
+        Paths.SyncDirectory(trial.Evidence.ActiveRoot);
+        Paths.SyncDirectory(TrialDirectory(trial.Id));
+        return Record(trial, trial.Phase switch
+        {
+            TrialPhase.Arming => TrialPhase.Armed,
+            TrialPhase.Accepting => TrialPhase.Accepted,
+            TrialPhase.Cancelling => TrialPhase.Cancelled,
+            TrialPhase.RollingBack => TrialPhase.RollbackAwaitingRestart,
+            _ => throw new InvalidOperationException("No ZIP moves are pending.")
+        }, trial.Boot);
+    }
+
+    private ModSetTrial Discard(ModSetTrial trial, Guid boot)
+    {
+        foreach (var item in trial.Members)
+        {
+            TrialJournal.ExpectAbsent(item.CandidatePath);
+            TrialJournal.ExpectAbsent(Archived(trial.Id, item.ModId));
+            TrialJournal.Expect(Staged(trial.Id, item.ModId), item.CandidateHash);
+        }
+        var cancelled = Record(trial, TrialPhase.Cancelled, boot);
+        foreach (var item in trial.Members)
+        {
+            var path = Staged(trial.Id, item.ModId);
+            TrialJournal.Expect(path, item.CandidateHash);
+            File.Delete(path);
+        }
+        Paths.SyncDirectory(TrialDirectory(trial.Id));
+        return cancelled;
+    }
+
+    private ModSetTrial ImportLegacy(ModSetTrial trial)
+    {
+        if (trial.SchemaVersion != 1) return trial;
+        // A preview build kept an entire directory, plus a second copy of every
+        // download. Leave both intact. Import only the selected originals needed
+        // for future rollback, and use separate paths for withdrawn ZIPs.
+        var active = trial.Members.Any(item => Paths.Exists(item.CandidatePath));
+        var backup = trial.Evidence.ReplacementRoot!;
+        if (active)
+        {
+            Paths.RequireUnlinked(backup);
+            foreach (var item in trial.Members)
+            {
+                TrialJournal.Expect(item.CandidatePath, item.CandidateHash);
+                if (item.OriginalPath is null) continue;
+                TrialJournal.ExpectAbsent(item.OriginalPath);
+                var source = Path.Combine(backup, Path.GetFileName(item.OriginalPath));
+                var target = Archived(trial.Id, item.ModId);
+                TrialJournal.Expect(source, item.OriginalHash!);
+                Paths.RequireUnlinked(target);
+                if (!Paths.Exists(target))
+                {
+                    var temp = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    try
+                    {
+                        using (var reader = File.OpenRead(source))
+                        using (var writer = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
+                        {
+                            reader.CopyTo(writer);
+                            writer.Flush(flushToDisk: true);
+                        }
+                        TrialJournal.Expect(temp, item.OriginalHash!);
+                        Paths.MoveNoReplace(temp, target);
+                    }
+                    finally { File.Delete(temp); }
+                }
+                TrialJournal.Expect(target, item.OriginalHash!);
+            }
+        }
+        else RequireReady(trial);
+        var previous = Path.Combine(TrialDirectory(trial.Id), "legacy.json");
+        if (!Paths.Exists(previous)) WriteAt(trial, previous, overwrite: false);
+        else if (!SameRecord(trial, ReadAt(previous))) throw new IOException($"Review the earlier update record at {previous}.");
+        var current = trial with { SchemaVersion = SchemaVersion, Imported = active,
+            Evidence = new(trial.Evidence.ActiveRoot), PreserveDisplaced = false };
+        Save(current, trial);
+        return current;
     }
 
     private ModSetTrial Record(ModSetTrial trial, TrialPhase phase, Guid boot)
@@ -227,54 +287,55 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
     private void Validate(ModSetTrial trial)
     {
         var evidence = trial.Evidence;
-        if (trial.SchemaVersion != SchemaVersion || trial.Id == Guid.Empty || trial.Boot == Guid.Empty
-            || trial.Phase is not (TrialPhase.Verified or TrialPhase.Arming or TrialPhase.Armed
-                or TrialPhase.Cancelling or TrialPhase.Cancelled or TrialPhase.Accepted or TrialPhase.RollingBack
-                or TrialPhase.RollbackAwaitingRestart or TrialPhase.Restored or TrialPhase.RecoveryClosed)
-            || evidence is null || !Canonical(evidence.ActiveRoot) || evidence.ReplacementRoot != ReplacementRoot(trial.Id)
-            || evidence.ActiveParent is null || evidence.ReplacementParent is null || evidence.Original?.Identity is null
-            || evidence.Replacement?.Identity is null || evidence.Original.Identity == evidence.Replacement.Identity
-            || !ValidHash(evidence.Original.Hash) || !ValidHash(evidence.Replacement.Hash)
+        if (trial.SchemaVersion is not (1 or SchemaVersion) || trial.Id == Guid.Empty || trial.Boot == Guid.Empty
+            || !Enum.IsDefined(trial.Phase) || evidence is null || !Canonical(evidence.ActiveRoot)
+            || trial.SchemaVersion == 1 && (trial.Imported
+                || evidence.ReplacementRoot != Path.Combine(TrialDirectory(trial.Id), "replacement")
+                || evidence.ActiveParent is null || evidence.ReplacementParent is null
+                || evidence.Original?.Identity is null || evidence.Replacement?.Identity is null
+                || evidence.Original.Identity == evidence.Replacement.Identity
+                || !ValidHash(evidence.Original.Hash) || !ValidHash(evidence.Replacement.Hash))
+            || trial.SchemaVersion == SchemaVersion && (evidence != new ModSetEvidence(evidence.ActiveRoot)
+                || trial.Imported && trial.Phase == TrialPhase.Verified)
             || trial.EffectiveRoots is null || trial.EffectiveRoots.Any(root => !Canonical(root))
-            || !trial.EffectiveRoots.Contains(evidence.ActiveRoot, StringComparer.Ordinal))
+            || !trial.EffectiveRoots.Contains(evidence.ActiveRoot, Paths.Comparer))
             throw new IOException($"Invalid update record. Check {JournalPath}.");
-        ValidateMembers(trial.Members, evidence.ActiveRoot);
+        ValidateMembers(trial.Members, evidence.ActiveRoot, trial.Id);
     }
 
-    private static void ValidateMembers(ModSetMember[]? members, string activeRoot)
+    private static void ValidateMembers(ModSetMember[]? members, string activeRoot, Guid id)
     {
-        if (members is not { Length: > 0 } || !Canonical(activeRoot))
+        if (members is not { Length: > 0 and <= OperatorView.PlanLimit } || !Canonical(activeRoot))
             throw new IOException("Missing mods or an invalid Mods folder in the update record.");
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        var slots = new HashSet<string>(StringComparer.Ordinal);
+        var slots = new HashSet<string>(Paths.Comparer);
         foreach (var member in members)
         {
             if (member is null || !ValidId(member.ModId) || !ids.Add(member.ModId) || member.ReleaseId <= 0
-                || string.IsNullOrWhiteSpace(member.CandidateVersion) || !ValidHash(member.CandidateHash)
-                || !ValidSlot(member.CandidatePath, activeRoot) || !slots.Add(member.CandidatePath))
+                || !ModDb.Stable(member.CandidateVersion, out var target) || !ValidHash(member.CandidateHash)
+                || member.CandidatePath != CandidatePath(activeRoot, id, member.ModId) || !slots.Add(member.CandidatePath))
                 throw new IOException("The update record contains an invalid or duplicate download.");
             if (member.OriginalPath is null && member.OriginalHash is null && member.OriginalVersion is null)
                 continue;
             if (!ValidSlot(member.OriginalPath, activeRoot) || !ValidHash(member.OriginalHash)
-                || string.IsNullOrWhiteSpace(member.OriginalVersion)
-                || (member.OriginalPath != member.CandidatePath && !slots.Add(member.OriginalPath!)))
+                || !ModDb.Stable(member.OriginalVersion, out var current) || current.CompareTo(target) == 0
+                || !slots.Add(member.OriginalPath!))
                 throw new IOException("The update record contains an invalid or duplicate original.");
         }
     }
 
-    private bool HasExpectedRoots(IReadOnlyCollection<string> recorded, string activeRoot) =>
-        Canonical(directory) && effectiveRoots.SequenceEqual(recorded, StringComparer.Ordinal)
-        && effectiveRoots.Contains(activeRoot, StringComparer.Ordinal)
-        && effectiveRoots.All(root => Canonical(root) && !AtOrUnder(directory, root) && !AtOrUnder(root, directory));
+    internal static string CandidatePath(string root, Guid id, string modId) =>
+        Path.Combine(root, $"moddb-set-{id:N}-{modId}.zip");
 
     private static bool Canonical(string? path) => !string.IsNullOrEmpty(path) && path.IndexOf('\0') < 0
         && Path.IsPathFullyQualified(path) && path == Path.GetFullPath(path) && !Path.EndsInDirectorySeparator(path);
 
     private static bool AtOrUnder(string path, string root) =>
-        path == root || path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+        Paths.Comparer.Equals(path, root) || path.StartsWith(root + Path.DirectorySeparatorChar, Paths.Comparison);
 
     private static bool ValidSlot(string? path, string activeRoot) => Canonical(path)
-        && Path.GetDirectoryName(path) == activeRoot && !Path.GetFileName(path)!.Contains('\\')
+        && Paths.Comparer.Equals(Path.GetDirectoryName(path), activeRoot) && !Path.GetFileName(path)!.Contains('\\')
+        && Path.GetFileName(path)!.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
         && Path.GetFileName(path)!.Length > 4 && path!.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
 
     private static bool ValidId(string? id) => id is { Length: > 0 and <= 128 }

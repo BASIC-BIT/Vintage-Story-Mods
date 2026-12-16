@@ -169,7 +169,7 @@ internal sealed partial class ModDb : IDisposable
             if (declaredLength > Archive.DownloadLimit)
                 throw new IOException("ModDB response exceeds the size limit.");
             if (OperatingSystem.IsLinux() && Environment.Is64BitProcess)
-                ModSetActivation.RequireCapacity(Path.GetDirectoryName(Path.GetFullPath(path))!,
+                Paths.RequireCapacity(Path.GetDirectoryName(Path.GetFullPath(path))!,
                     [(ulong)(declaredLength ?? Archive.DownloadLimit)]);
             await using var target = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
             await CopyBounded(response, target, declaredLength ?? Archive.DownloadLimit, cancel);

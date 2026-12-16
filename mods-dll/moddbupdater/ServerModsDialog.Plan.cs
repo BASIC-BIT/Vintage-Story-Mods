@@ -142,7 +142,7 @@ internal sealed partial class ServerModsDialog
     }
 
     private const string RollbackWarning = "Once this download is verified, you can no longer roll back the previous changes in game. "
-        + "Earlier backups stay on the host, including any full copies of the Mods folder.";
+        + "Earlier backups stay on the host.";
 
     private bool BeforeReplacingRollback(string source, string details, ActionConsumable prepare) =>
         trialState != nameof(TrialPhase.Accepted) ? prepare()

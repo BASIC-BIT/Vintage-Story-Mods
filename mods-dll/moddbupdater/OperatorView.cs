@@ -126,7 +126,7 @@ internal static class OperatorView
     internal static string RestoreNotice(bool isPlan, bool beforeRestart)
     {
         var change = isPlan
-            ? "The entire Mods folder will move aside now, including later additions and edits. The previous folder will take its place."
+            ? "Only the listed ZIPs will change. Other files will stay in place."
             : "The previous files will be put back in place now.";
         return change + (beforeRestart ? " No restart is needed."
             : " Restart through your host to finish. Restore a world backup separately if the mods changed saved data.");
