@@ -1,7 +1,6 @@
 name: ModDB release tool tests
 on:
   pull_request:
-    branches: [main]
     paths:
       - 'tools/moddb-release/**'
       - '.github/workflows/moddb-release.yml'
