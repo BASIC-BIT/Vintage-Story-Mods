@@ -1,0 +1,6 @@
+[
+  "analytics-contract.mjs",
+  "analytics-relay.mjs",
+  "analytics-validation.mjs",
+  "analytics-values.mjs"
+]

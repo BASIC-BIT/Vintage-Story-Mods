@@ -1,10 +1,6 @@
 locals {
-  worker_module = "analytics-relay.mjs"
-  # Match the runtime files covered by the contract revision check in build.yml.
-  worker_modules = sort([
-    for name in fileset("${path.module}/worker", "**/*.mjs") : name
-    if !startswith(name, "tests/") && !endswith(name, ".test.mjs")
-  ])
+  worker_module        = "analytics-relay.mjs"
+  worker_modules       = jsondecode(file("${path.module}/worker/modules.json"))
   workers_dev_hostname = "${var.worker_name}.${var.workers_dev_subdomain}.workers.dev"
 }
 
