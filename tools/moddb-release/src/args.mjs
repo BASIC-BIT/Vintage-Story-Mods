@@ -37,15 +37,10 @@ const COMMANDS = {
   "release publish": { required: [...RELEASE, "--expected-file-id"], optional: ["--expected-account"] },
 };
 
-export function parseArgs(argv) {
-  if (argv.length === 0 || argv.some((arg) => HELP_FLAGS.has(arg))) return { command: "help", options: {} };
-  const command = argv.slice(0, 2).join(" ");
-  const spec = COMMANDS[command];
-  if (spec === undefined) throw new BrokerError("INVALID_ARGUMENTS", "invalid command");
+function parseOptions(rest, spec) {
   const allowed = [...spec.required, ...(spec.optional ?? []), ...(spec.oneOf ?? [])];
 
   const options = {};
-  const rest = argv.slice(2);
   for (let i = 0; i < rest.length; i += 2) {
     const option = rest[i];
     if (!option.startsWith("--")) throw new BrokerError("INVALID_ARGUMENTS", "unexpected argument");
@@ -59,12 +54,24 @@ export function parseArgs(argv) {
     else if (Object.hasOwn(options, key)) throw invalid(option);
     else options[key] = value;
   }
+  return options;
+}
 
+function validateOptions(spec, options) {
   for (const option of spec.required) if (!Object.hasOwn(options, OPTIONS[option][0])) throw invalid(option);
   if (spec.oneOf) {
     const present = spec.oneOf.filter((option) => Object.hasOwn(options, OPTIONS[option][0]));
     if (present.length === 0) throw invalid(spec.oneOf[0]);
     if (present.length > 1) throw invalid(present[1]);
   }
+}
+
+export function parseArgs(argv) {
+  if (argv.length === 0 || argv.some((arg) => HELP_FLAGS.has(arg))) return { command: "help", options: {} };
+  const command = argv.slice(0, 2).join(" ");
+  const spec = COMMANDS[command];
+  if (spec === undefined) throw new BrokerError("INVALID_ARGUMENTS", "invalid command");
+  const options = parseOptions(argv.slice(2), spec);
+  validateOptions(spec, options);
   return { command, options };
 }

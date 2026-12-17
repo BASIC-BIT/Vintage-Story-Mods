@@ -32,8 +32,10 @@ jobs:
       run: |
         set -euo pipefail
 
-        worker_path="infra/terraform/stacks/thebasics-analytics-relay/worker/analytics-relay.mjs"
-        if git diff --quiet "$BASE_SHA" -- "$worker_path"; then
+        worker_dir="infra/terraform/stacks/thebasics-analytics-relay/worker"
+        worker_path="$worker_dir/analytics-relay.mjs"
+        if git diff --quiet "$BASE_SHA" -- ":(glob)$worker_dir/**/*.mjs" \
+            ":(exclude,glob)$worker_dir/**/*.test.mjs" ":(exclude,glob)$worker_dir/tests/**"; then
           echo "Analytics relay Worker is unchanged."
           exit 0
         fi

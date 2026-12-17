@@ -19,8 +19,7 @@ function modinfoField(modinfo, name) {
   return key === undefined ? undefined : modinfo[key];
 }
 
-export function inspectArtifact(zipPath, expected = {}) {
-  const resolved = path.resolve(zipPath);
+function readArchive(resolved) {
   let stats;
   try {
     stats = statSync(resolved);
@@ -32,9 +31,10 @@ export function inspectArtifact(zipPath, expected = {}) {
     throw new BrokerError("ARTIFACT_TOO_LARGE", `release zip exceeds the 256 MiB limit (${stats.size} bytes)`);
   }
 
-  const bytes = readFileSync(resolved);
-  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  return { bytes: readFileSync(resolved), byteSize: stats.size };
+}
 
+function readModInfo(bytes, resolved) {
   const names = [];
   let extracted;
   try {
@@ -58,10 +58,13 @@ export function inspectArtifact(zipPath, expected = {}) {
     const nested = names.some((name) => MODINFO.test(path.posix.basename(name)));
     throw new BrokerError("ARTIFACT_MODINFO_MISSING", nested ? "modinfo.json is only nested inside a folder, not at the zip root" : "release zip has no root modinfo.json");
   }
+  return { bytes: extracted[rootMatches[0]], entryCount: names.length };
+}
 
+function parseIdentity(bytes) {
   let modinfo;
   try {
-    modinfo = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(extracted[rootMatches[0]]));
+    modinfo = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
     throw new BrokerError("ARTIFACT_MODINFO_INVALID", "modinfo.json is not valid JSON");
   }
@@ -70,6 +73,15 @@ export function inspectArtifact(zipPath, expected = {}) {
   if (!nonblank(modIdentifier) || !nonblank(version)) {
     throw new BrokerError("ARTIFACT_MODINFO_INVALID", "modinfo.json must contain nonblank modid and version");
   }
+  return { modIdentifier, version };
+}
+
+export function inspectArtifact(zipPath, expected = {}) {
+  const resolved = path.resolve(zipPath);
+  const { bytes, byteSize } = readArchive(resolved);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const metadata = readModInfo(bytes, resolved);
+  const { modIdentifier, version } = parseIdentity(metadata.bytes);
 
   if (
     (expected.modIdentifier !== undefined && expected.modIdentifier !== modIdentifier) ||
@@ -90,7 +102,7 @@ export function inspectArtifact(zipPath, expected = {}) {
     modIdentifier,
     version,
     sha256,
-    byteSize: stats.size,
-    entryCount: names.length,
+    byteSize,
+    entryCount: metadata.entryCount,
   };
 }

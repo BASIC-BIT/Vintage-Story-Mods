@@ -6,7 +6,7 @@ This stack deploys the BASIC-owned intake endpoint used by The BASICs server-ins
 
 - Endpoint: `https://thebasics-analytics-relay.basic-bit-1001.workers.dev/v1/events/batch`
 - Client: The BASICs mod server process only, after root-admin opt-in.
-- Accepted event schema: allowlisted event names and per-event property keys in `worker/analytics-relay.mjs`.
+- Accepted event schema: allowlisted event names and per-event property keys in [the contract](worker/analytics-contract.mjs), with bounded [values](worker/analytics-values.mjs).
 - Forwarding target: PostHog `/batch/` with `$process_person_profile=false` and `$geoip_disable=true`.
 
 The Worker rejects unknown event names, unknown properties, oversized batches, and malformed server install IDs. It does not accept chat text, command arguments, player names, raw player IDs, IPs, world names, seeds, coordinates, or raw config. With personalized consent, player-initiated command, feature, failure, and session events may include a per-server HMAC pseudonym. This remains an event property: PostHog person profiles stay disabled and the server install remains the event identity.
@@ -21,7 +21,9 @@ Contract revision 9 adds `setup wizard journey`: server-issued run IDs, bounded 
 
 Closed values and semantic analytics labels use explicit server-side registries. This includes `feature_name`, `action`, `command_name`, `result`, `area`, `operation`, and `severity`, because string shape alone cannot distinguish a legitimate label from a player name or identifier. The contract suite derives literals from known C# analytics seams, covers dynamic labels with explicit fixtures, and fails CI when a producer emits a value that the relay does not recognize. This keeps the registries synchronized without weakening the privacy boundary.
 
-Pull requests that change Worker behavior must also increase `CONTRACT_REVISION`. Release builds independently verify that the deployed relay revision satisfies the mod's `RequiredRelayContractRevision` before publishing.
+Revision 12 separates the HTTP entry point, [batch validation](worker/analytics-validation.mjs), event contract and value checks. The accepted payloads and minimum revision required by the mod stay the same. List every runtime module in `local.worker_modules` in [main.tf](main.tf). Keep test helpers under `worker/tests/` so they stay out of the Worker package.
+
+Pull requests that change any Worker runtime module must also increase `CONTRACT_REVISION` in `worker/analytics-relay.mjs`. Release builds independently verify that the deployed relay revision satisfies the mod's `RequiredRelayContractRevision` before publishing.
 
 ## Batch behavior
 

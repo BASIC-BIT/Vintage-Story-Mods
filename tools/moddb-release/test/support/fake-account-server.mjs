@@ -52,6 +52,17 @@ export async function startFakeAccountServer({ email, password, cookieValue, acc
   };
   const hasSession = (req) => (req.headers.cookie ?? "").split(/;\s*/).includes(`vs_websessionkey=${cookieValue}`);
 
+  function submitLogin(req, res, body) {
+    const fields = Object.fromEntries(new URLSearchParams(body));
+    record("account", req, fields);
+    if (fields.email !== email || fields.password !== password || fields.humandone !== "1") return send(res, 200, "login failed");
+    const maxAge = state.cookieMaxAge === null ? "" : `; Max-Age=${state.cookieMaxAge}`;
+    return send(res, 302, "", {
+      location: state.redirectTo,
+      "set-cookie": [`vs_websessionkey=${cookieValue}; Path=/; HttpOnly${maxAge}`, "decoy_cookie=decoy-never-capture; Path=/"],
+    });
+  }
+
   async function handleAccount(req, res) {
     const url = new URL(req.url, "http://fake");
     const body = await readBody(req);
@@ -63,16 +74,7 @@ export async function startFakeAccountServer({ email, password, cookieValue, acc
       return send(res, 200, loginPage(autohuman), { "content-type": "text/html" });
     }
 
-    if (req.method === "POST" && url.pathname === "/attemptlogin") {
-      const fields = Object.fromEntries(new URLSearchParams(body));
-      record("account", req, fields);
-      if (fields.email !== email || fields.password !== password || fields.humandone !== "1") return send(res, 200, "login failed");
-      const maxAge = state.cookieMaxAge === null ? "" : `; Max-Age=${state.cookieMaxAge}`;
-      return send(res, 302, "", {
-        location: state.redirectTo,
-        "set-cookie": [`vs_websessionkey=${cookieValue}; Path=/; HttpOnly${maxAge}`, "decoy_cookie=decoy-never-capture; Path=/"],
-      });
-    }
+    if (req.method === "POST" && url.pathname === "/attemptlogin") return submitLogin(req, res, body);
 
     if (req.method === "GET" && url.pathname === "/mods") {
       record("account", req);
