@@ -1,27 +1,14 @@
 import assert from "node:assert/strict";
-import test, { after } from "node:test";
+import test from "node:test";
 
 import { ACCOUNT_SECRET_ID, SESSION_COOKIE_NAME, SESSION_SECRET_ID } from "../src/config.mjs";
 import { BrokerError } from "../src/contracts.mjs";
 import { createAccountAdminStore, createPublisherStore, createRenewalStore } from "../src/secret-store.mjs";
+import { guardProcessOutput } from "./support/observations.mjs";
 import { FakeSecretsManagerClient, awsError } from "./support/fake-secrets-manager.mjs";
 
 const NEVER_PRINT = ["fixture-cookie-never-print", "fixture-password-never-print", "aws-message-never-print"];
-const processOutput = [];
-for (const stream of [process.stdout, process.stderr]) {
-  const original = stream.write.bind(stream);
-  stream.write = (chunk, ...rest) => {
-    processOutput.push(String(chunk));
-    return original(chunk, ...rest);
-  };
-}
-
-after(() => {
-  const output = processOutput.join("");
-  for (const fixture of NEVER_PRINT) {
-    assert.equal(output.includes(fixture), false, "fixture credential reached process output");
-  }
-});
+guardProcessOutput(NEVER_PRINT);
 
 const SESSION = {
   schemaVersion: 1,

@@ -7,6 +7,8 @@ import { createModDbClient } from "../src/moddb-client.mjs";
 import { createPublisherStore, createRenewalStore } from "../src/secret-store.mjs";
 import { SESSION_COOKIE, ensureSession } from "../src/session-service.mjs";
 import { startFakeModDb } from "./support/fake-moddb.mjs";
+import { captureProcessOutput, dump, rejectsWithCode } from "./support/observations.mjs";
+import { validSession } from "./support/session-fixture.mjs";
 import { FakeSecretsManagerClient, awsError } from "./support/fake-secrets-manager.mjs";
 
 const OLD_COOKIE = "fixture-cookie-never-print";
@@ -17,35 +19,13 @@ const ACCOUNT = "basic";
 const NOW = new Date("2026-09-10T12:00:00.000Z");
 const clock = () => NOW;
 
-const processOutput = [];
-for (const stream of [process.stdout, process.stderr]) {
-  const original = stream.write.bind(stream);
-  stream.write = (chunk, ...rest) => {
-    processOutput.push(String(chunk));
-    return original(chunk, ...rest);
-  };
-}
+const processOutput = captureProcessOutput();
 const observed = []; // every thrown error and returned result
 after(() => {
   const text = [processOutput.join(""), ...observed.map(dump)].join("\n");
   for (const fixture of NEVER_PRINT) assert.equal(text.includes(fixture), false, `${fixture} leaked`);
 });
-const dump = (value) =>
-  value instanceof Error
-    ? [String(value), value.stack, JSON.stringify(value), JSON.stringify(Object.getOwnPropertyNames(value).map((k) => String(value[k])))].join("\n")
-    : JSON.stringify(value);
-
-const session = (overrides = {}) => ({
-  schemaVersion: 1,
-  cookieName: SESSION_COOKIE_NAME,
-  cookieValue: OLD_COOKIE,
-  capturedAt: "2026-09-03T00:00:00.000Z",
-  observedCookieExpiresAt: null,
-  modDbValidUntilEstimate: "2026-09-17T00:00:00.000Z",
-  validatedAt: "2026-09-03T00:00:00.000Z",
-  validatedAccount: ACCOUNT,
-  ...overrides,
-});
+const session = (overrides) => validSession({ cookieValue: OLD_COOKIE, validatedAccount: ACCOUNT, ...overrides });
 const EXPIRED = session({ modDbValidUntilEstimate: "2026-09-09T00:00:00.000Z" });
 const LOGIN = { schemaVersion: 1, email: "fixture-email@example.invalid", password: PASSWORD };
 
@@ -139,18 +119,6 @@ function run({ purpose = "prepare", runtime = INTERACTIVE, store = secrets(), db
     (result) => (observed.push(result), result),
     (error) => (observed.push(error), Promise.reject(error)),
   );
-}
-
-async function rejectsWithCode(promise, code) {
-  let caught;
-  try {
-    await promise;
-  } catch (error) {
-    caught = error;
-  }
-  assert.ok(caught instanceof BrokerError, "expected a BrokerError");
-  assert.equal(caught.code, code);
-  return caught;
 }
 
 const withoutCookie = ({ [SESSION_COOKIE]: _cookie, ...rest }) => rest;

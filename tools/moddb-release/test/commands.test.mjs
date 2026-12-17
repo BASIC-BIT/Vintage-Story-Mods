@@ -12,6 +12,8 @@ import { inspectArtifact } from "../src/artifact.mjs";
 import { createCommands, readMaskedLine } from "../src/commands.mjs";
 import { ACCOUNT_SECRET_ID, SESSION_COOKIE_NAME, SESSION_SECRET_ID } from "../src/config.mjs";
 import { BrokerError, ExitCode } from "../src/contracts.mjs";
+import { dump, rejectsWithCode } from "./support/observations.mjs";
+import { validSession } from "./support/session-fixture.mjs";
 import { FakeSecretsManagerClient, awsError } from "./support/fake-secrets-manager.mjs";
 
 const OLD_COOKIE = "fixture-cookie-never-print";
@@ -37,22 +39,7 @@ after(() => {
   const text = observed.map(dump).join("\n");
   for (const fixture of NEVER_PRINT) assert.equal(text.includes(fixture), false, `${fixture} leaked`);
 });
-const dump = (value) =>
-  value instanceof Error
-    ? [String(value), value.stack, JSON.stringify(value), JSON.stringify(Object.getOwnPropertyNames(value).map((k) => String(value[k])))].join("\n")
-    : JSON.stringify(value);
-
-const session = (overrides = {}) => ({
-  schemaVersion: 1,
-  cookieName: SESSION_COOKIE_NAME,
-  cookieValue: OLD_COOKIE,
-  capturedAt: "2026-09-03T00:00:00.000Z",
-  observedCookieExpiresAt: null,
-  modDbValidUntilEstimate: "2026-09-17T00:00:00.000Z",
-  validatedAt: "2026-09-03T00:00:00.000Z",
-  validatedAccount: ACCOUNT,
-  ...overrides,
-});
+const session = (overrides) => validSession({ cookieValue: OLD_COOKIE, validatedAccount: ACCOUNT, ...overrides });
 const EXPIRED = session({ modDbValidUntilEstimate: "2026-09-09T00:00:00.000Z" });
 
 function secrets({ current = session(), currentVersionId = "v-old", labelFirstCurrent = true } = {}) {
@@ -166,18 +153,6 @@ function harness({ store = secrets(), db = modDb(), answers = [EMAIL, PASSWORD, 
       (error) => (observed.push(error), Promise.reject(error)),
     );
   return { run, store, db, deps, out, commands: () => store.client.calls.map((call) => call.name) };
-}
-
-async function rejectsWithCode(promise, code) {
-  let caught;
-  try {
-    await promise;
-  } catch (error) {
-    caught = error;
-  }
-  assert.ok(caught instanceof BrokerError, "expected a BrokerError");
-  assert.equal(caught.code, code);
-  return caught;
 }
 
 const release = (extra = {}) => ({
