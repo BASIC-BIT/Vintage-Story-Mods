@@ -32,11 +32,18 @@ jobs:
             echo "::error::Update the pinned Playwright image and digest for the locked client v$version."
             exit 1
           fi
-          docker run --rm --network none --cap-drop ALL --read-only \
+          docker run --rm -i --network none --cap-drop ALL --read-only \
             --security-opt no-new-privileges --user 1000:1000 --shm-size 256m \
             --tmpfs /tmp:rw,size=512m,mode=1777 -e HOME=/tmp -e AWS_EC2_METADATA_DISABLED=true \
             -v "$PWD/tools/moddb-release:/work/tools/moddb-release:ro" \
             -v "$PWD/.github/workflows/moddb-release.yml:/work/.github/workflows/moddb-release.yml:ro" \
             -w /work/tools/moddb-release \
-            "$PLAYWRIGHT_IMAGE" \
-            npm test
+            "$PLAYWRIGHT_IMAGE" sh -es <<'RUN_TESTS'
+          node <<'CHECK_VERSION'
+          const { readFileSync } = require("node:fs");
+          const { driverVersion } = JSON.parse(readFileSync("/ms-playwright/.docker-info", "utf8"));
+          const { version } = require("playwright/package.json");
+          require("node:assert/strict").equal(driverVersion, version, "Pinned browser image and installed Playwright differ");
+          CHECK_VERSION
+          exec npm test
+          RUN_TESTS
