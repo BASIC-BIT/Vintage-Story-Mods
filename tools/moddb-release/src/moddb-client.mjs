@@ -53,6 +53,25 @@ function readHtml(html) {
   return { input, inputsNamed, accountName: accountName ? textOf(accountName) : undefined };
 }
 
+async function parseUploadReceipt(response, expectedModIdentifier, expectedVersion) {
+  if ([301, 302, 303, 307, 308].includes(response.status) || response.status === 401) throw authFailed();
+  if (response.status !== 200) throw fail("MODDB_UPLOAD_FAILED", `ModDB upload returned HTTP ${response.status}`);
+  let result;
+  try {
+    result = JSON.parse(await response.text());
+  } catch {
+    throw fail("MODDB_UPLOAD_INVALID_RESPONSE", "ModDB upload response was not JSON");
+  }
+  if (result?.status !== "ok") throw fail("MODDB_UPLOAD_REJECTED", "ModDB rejected the upload");
+  if (result.modparse !== "ok") throw fail("MODDB_UPLOAD_PARSE_FAILED", "ModDB could not parse the uploaded mod");
+  if (result.modid !== expectedModIdentifier || result.modversion !== expectedVersion) {
+    throw fail("MODDB_UPLOAD_IDENTITY_MISMATCH", `ModDB parsed a different identity than ${expectedModIdentifier} ${expectedVersion}`);
+  }
+  const fileId = typeof result.fileid === "string" && /^\d+$/.test(result.fileid) ? Number(result.fileid) : result.fileid;
+  if (!positiveInt(fileId)) throw fail("MODDB_UPLOAD_FILE_ID_INVALID", "ModDB upload did not return a positive file id");
+  return fileId;
+}
+
 // ---- Client --------------------------------------------------------------
 
 export function createModDbClient({ origin = MODDB_ORIGIN, cookieValue, fetchImpl = fetch } = {}) {
@@ -213,21 +232,7 @@ export function createModDbClient({ origin = MODDB_ORIGIN, cookieValue, fetchImp
       form.append("modId", String(modId));
       form.append("file", new File([bytes], artifact.fileName, { type: "application/zip" }));
       const response = await request("/edit-uploadfile", { method: "POST", body: form });
-      if ([301, 302, 303, 307, 308].includes(response.status) || response.status === 401) throw authFailed();
-      if (response.status !== 200) throw fail("MODDB_UPLOAD_FAILED", `ModDB upload returned HTTP ${response.status}`);
-      let result;
-      try {
-        result = JSON.parse(await response.text());
-      } catch {
-        throw fail("MODDB_UPLOAD_INVALID_RESPONSE", "ModDB upload response was not JSON");
-      }
-      if (result?.status !== "ok") throw fail("MODDB_UPLOAD_REJECTED", "ModDB rejected the upload");
-      if (result.modparse !== "ok") throw fail("MODDB_UPLOAD_PARSE_FAILED", "ModDB could not parse the uploaded mod");
-      if (result.modid !== expectedModIdentifier || result.modversion !== expectedVersion) {
-        throw fail("MODDB_UPLOAD_IDENTITY_MISMATCH", `ModDB parsed a different identity than ${expectedModIdentifier} ${expectedVersion}`);
-      }
-      const fileId = typeof result.fileid === "string" && /^\d+$/.test(result.fileid) ? Number(result.fileid) : result.fileid;
-      if (!positiveInt(fileId)) throw fail("MODDB_UPLOAD_FILE_ID_INVALID", "ModDB upload did not return a positive file id");
+      const fileId = await parseUploadReceipt(response, expectedModIdentifier, expectedVersion);
 
       const after = await readReleaseForm(modId);
       assertStagedExactly(after.staged, expectedModIdentifier, expectedVersion, fileId);

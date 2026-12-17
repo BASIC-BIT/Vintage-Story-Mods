@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import test, { after } from "node:test";
+import test from "node:test";
 
 import { MODDB_SESSION_DAYS, SESSION_COOKIE_NAME } from "../src/config.mjs";
+import { guardProcessOutput } from "./support/observations.mjs";
+import { validSession } from "./support/session-fixture.mjs";
 import {
   buildSessionCandidate,
   getEffectiveExpiry,
@@ -11,35 +13,7 @@ import {
 } from "../src/session-schema.mjs";
 
 const NEVER_PRINT = ["fixture-cookie-never-print", "fixture-password-never-print"];
-const processOutput = [];
-for (const stream of [process.stdout, process.stderr]) {
-  const original = stream.write.bind(stream);
-  stream.write = (chunk, ...rest) => {
-    processOutput.push(String(chunk));
-    return original(chunk, ...rest);
-  };
-}
-
-after(() => {
-  const output = processOutput.join("");
-  for (const fixture of NEVER_PRINT) {
-    assert.equal(output.includes(fixture), false, "fixture credential reached process output");
-  }
-});
-
-function validSession(overrides = {}) {
-  return {
-    schemaVersion: 1,
-    cookieName: SESSION_COOKIE_NAME,
-    cookieValue: "fixture-cookie-never-print",
-    capturedAt: "2026-09-03T00:00:00.000Z",
-    observedCookieExpiresAt: null,
-    modDbValidUntilEstimate: "2026-09-17T00:00:00.000Z",
-    validatedAt: "2026-09-03T00:00:00.000Z",
-    validatedAccount: "basic",
-    ...overrides,
-  };
-}
+guardProcessOutput(NEVER_PRINT);
 
 function validAccountLogin(overrides = {}) {
   return {

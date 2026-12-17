@@ -45,6 +45,41 @@ const usable = (status, { session, versionId }, extra = {}) => ({
   [SESSION_COOKIE]: session.cookieValue,
 });
 
+async function renewalReason(current, clock, validate) {
+  if (current === null || isExpired(current.session, clock())) return "expired";
+  try {
+    await validate(current.session.cookieValue);
+    return null;
+  } catch (error) {
+    if (error?.code !== "authentication-failed") throw error;
+    return "authentication-failed";
+  }
+}
+
+function canRenew(purpose, runtime, renewalStore) {
+  return purpose !== "status" && runtime?.interactiveWindows === true && Boolean(renewalStore);
+}
+
+async function renewalCandidate({ renewalStore, browserRenewal, onHumanActionRequired, account, clock }) {
+  let accountLogin = null;
+  let captured = null;
+  try {
+    try {
+      accountLogin = await renewalStore.readAccountLogin();
+    } catch (error) {
+      // Interactive, but this identity cannot read the login (publisher-only profile): same answer as the cloud.
+      if (error?.code === "SECRET_READ_FAILED" || error?.code === "ACCOUNT_SECRET_EMPTY") return null;
+      throw error;
+    }
+    captured = await browserRenewal({ accountLogin, onHumanActionRequired });
+    accountLogin = null;
+    return buildSessionCandidate({ ...captured, validatedAccount: account, now: clock() });
+  } finally {
+    accountLogin = null;
+    captured = null;
+  }
+}
+
 export async function ensureSession({
   purpose,
   expectedAccount,
@@ -67,39 +102,16 @@ export async function ensureSession({
     await modDb.validateAccount(account);
   };
 
-  let reason = "expired";
-  if (current !== null && !isExpired(current.session, clock())) {
-    try {
-      await validate(current.session.cookieValue);
-      return usable("valid", current);
-    } catch (error) {
-      if (error?.code !== "authentication-failed") throw error;
-      reason = "authentication-failed";
-    }
-  }
-
-  if (purpose === "status" || runtime?.interactiveWindows !== true || !renewalStore) {
-    return { status: "renewal-required", reason };
-  }
+  const reason = await renewalReason(current, clock, validate);
+  if (!reason) return usable("valid", current);
+  if (!canRenew(purpose, runtime, renewalStore)) return { status: "renewal-required", reason };
   if (!nonblank(account)) throw fail("MODDB_ACCOUNT_MISSING");
 
   const originalCurrentVersionId = current?.versionId ?? null;
-  let accountLogin = null;
-  let captured = null;
-  let candidate = null;
-  try {
-    try {
-      accountLogin = await renewalStore.readAccountLogin();
-    } catch (error) {
-      // Interactive, but this identity cannot read the login (publisher-only profile): same answer as the cloud.
-      if (error?.code === "SECRET_READ_FAILED" || error?.code === "ACCOUNT_SECRET_EMPTY") return { status: "renewal-required", reason };
-      throw error;
-    }
-    captured = await browserRenewal({ accountLogin, onHumanActionRequired });
-    accountLogin = null;
-    candidate = buildSessionCandidate({ ...captured, validatedAccount: account, now: clock() });
-    captured = null;
+  let candidate = await renewalCandidate({ renewalStore, browserRenewal, onHumanActionRequired, account, clock });
+  if (candidate === null) return { status: "renewal-required", reason };
 
+  try {
     // Validate before AWS sees the candidate: the first version of an empty
     // secret becomes AWSCURRENT regardless of the requested stages.
     await bridgeAndValidate(candidate.cookieValue);
@@ -110,8 +122,6 @@ export async function ensureSession({
     if (purpose === "publish") return { status: "approval-required", reason: "renewed-during-publish", versionId: candidateVersionId };
     return usable("renewed", promoted, { previousVersionId: originalCurrentVersionId });
   } finally {
-    accountLogin = null;
-    captured = null;
     candidate = null;
   }
 }

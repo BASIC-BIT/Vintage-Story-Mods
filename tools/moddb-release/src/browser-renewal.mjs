@@ -107,6 +107,21 @@ async function waitForBridgeLanding({ remaining, landed, offOriginNavigated, isC
   return false;
 }
 
+async function launchBrowser(profileDir, channel, headless) {
+  try {
+    return await chromium.launchPersistentContext(profileDir, { channel, headless, acceptDownloads: false, handleSIGINT: false });
+  } catch {
+    throw fail("RENEWAL_BROWSER_FAILED");
+  }
+}
+
+function renewalError(error, offOrigin, closed) {
+  if (error instanceof BrokerError) return error;
+  if (offOrigin) return fail("RENEWAL_ORIGIN_MISMATCH");
+  if (closed) return fail("RENEWAL_CANCELLED");
+  return fail(error?.name === "TimeoutError" ? "RENEWAL_TIMEOUT" : "RENEWAL_BROWSER_FAILED");
+}
+
 export async function renewInBrowser({ accountLogin, browserConfig = DEFAULT_BROWSER_CONFIG, onHumanActionRequired = () => {}, timeoutMs = 600_000 }) {
   const { accountOrigin, modDbOrigin, loginPath, channel, headless, allowedOrigins } = { ...DEFAULT_BROWSER_CONFIG, ...browserConfig };
   const allowed = new Set(allowedOrigins);
@@ -123,18 +138,21 @@ export async function renewInBrowser({ accountLogin, browserConfig = DEFAULT_BRO
   // Playwright's own SIGINT handler would exit the process before the
   // profile is removed, so Ctrl-C is handled here for the duration: close
   // the context, and let the normal cancellation and cleanup paths run.
+  // A second close can finish before the first has released the profile.
+  // Cleanup must wait for the close started by the interrupt handler.
+  let closing;
+  const closeBrowser = () => {
+    if (context) closing ??= context.close().catch(() => {});
+    return closing;
+  };
   const onSigint = () => {
     interrupted = true;
-    context?.close().catch(() => {});
+    void closeBrowser();
   };
   process.once("SIGINT", onSigint);
 
   try {
-    try {
-      context = await chromium.launchPersistentContext(profileDir, { channel, headless, acceptDownloads: false, handleSIGINT: false });
-    } catch {
-      throw fail("RENEWAL_BROWSER_FAILED");
-    }
+    context = await launchBrowser(profileDir, channel, headless);
     context.once("close", () => {
       closed = true;
     });
@@ -182,17 +200,10 @@ export async function renewInBrowser({ accountLogin, browserConfig = DEFAULT_BRO
 
     return { cookieName: cookie.name, cookieValue: cookie.value, observedCookieExpiresAt: expiresToIso(cookie.expires) };
   } catch (error) {
-    if (error instanceof BrokerError) throw error;
-    if (offOrigin) throw fail("RENEWAL_ORIGIN_MISMATCH");
-    if (closed) throw fail("RENEWAL_CANCELLED");
-    throw fail(error?.name === "TimeoutError" ? "RENEWAL_TIMEOUT" : "RENEWAL_BROWSER_FAILED");
+    throw renewalError(error, offOrigin, closed);
   } finally {
     process.off("SIGINT", onSigint);
-    try {
-      await context?.close();
-    } catch {
-      // already closed or crashed; the profile removal below still runs
-    }
+    await closeBrowser();
     await removeProfileDir(profileDir);
   }
 }

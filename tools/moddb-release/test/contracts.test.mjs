@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import test, { after } from "node:test";
+import test from "node:test";
 
+import { guardProcessOutput } from "./support/observations.mjs";
 import {
   BrokerError,
   ExitCode,
@@ -11,21 +12,7 @@ import {
 } from "../src/contracts.mjs";
 
 const NEVER_PRINT = ["fixture-cookie-never-print", "fixture-password-never-print"];
-const processOutput = [];
-for (const stream of [process.stdout, process.stderr]) {
-  const original = stream.write.bind(stream);
-  stream.write = (chunk, ...rest) => {
-    processOutput.push(String(chunk));
-    return original(chunk, ...rest);
-  };
-}
-
-after(() => {
-  const output = processOutput.join("");
-  for (const fixture of NEVER_PRINT) {
-    assert.equal(output.includes(fixture), false, "fixture credential reached process output");
-  }
-});
+guardProcessOutput(NEVER_PRINT);
 
 function captureStream() {
   const chunks = [];
