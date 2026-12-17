@@ -21,9 +21,9 @@ Contract revision 9 adds `setup wizard journey`: server-issued run IDs, bounded 
 
 Closed values and semantic analytics labels use explicit server-side registries. This includes `feature_name`, `action`, `command_name`, `result`, `area`, `operation`, and `severity`, because string shape alone cannot distinguish a legitimate label from a player name or identifier. The contract suite derives literals from known C# analytics seams, covers dynamic labels with explicit fixtures, and fails CI when a producer emits a value that the relay does not recognize. This keeps the registries synchronized without weakening the privacy boundary.
 
-Revision 12 separates the HTTP entry point, [batch validation](worker/analytics-validation.mjs), event contract and value checks. The accepted payloads and minimum revision required by the mod stay the same. [Terraform](main.tf) packages the same `.mjs` files the contract revision check watches, including nested modules. Use the `.test.mjs` suffix for tests and keep helpers under `worker/tests/` to exclude them from the Worker.
+Revision 12 separates the HTTP entry point, [batch validation](worker/analytics-validation.mjs), event contract and value checks. The accepted payloads and minimum revision required by the mod stay the same. [Terraform](main.tf) packages only the paths in [the module manifest](worker/modules.json). Keep that list sorted and relative to `worker/`. The package test compares it with the entry point and all modules loaded at startup. Use the `.test.mjs` suffix for tests and put helpers in `worker/tests/`. Keep both out of runtime imports.
 
-Pull requests that change any Worker runtime module must also increase `CONTRACT_REVISION` in `worker/analytics-relay.mjs`. Release builds independently verify that the deployed relay revision satisfies the mod's `RequiredRelayContractRevision` before publishing.
+Pull requests that change the manifest or any Worker runtime module must also increase `CONTRACT_REVISION` in `worker/analytics-relay.mjs`. Release builds independently verify that the deployed relay revision satisfies the mod's `RequiredRelayContractRevision` before publishing.
 
 ## Batch behavior
 
@@ -46,10 +46,11 @@ Terraform keeps custom Workers Logs enabled, persisted, and sampled at 100% for 
 
 PostHog cannot reveal rejected batches or upstream delivery failures because those events never arrive there. Treat Workers Logs as the delivery-health source and the PostHog telemetry-volume insight as the accepted-event source.
 
-Run the contract suite locally with:
+From the repository root, run the contract and package tests together on Node.js 22.15 or newer.
 
 ```powershell
-node --test infra/terraform/stacks/thebasics-analytics-relay/worker/analytics-relay.test.mjs
+$worker = "infra/terraform/stacks/thebasics-analytics-relay/worker"
+node --test "$worker/analytics-relay.test.mjs" "$worker/tests/package.test.mjs"
 ```
 
 ## Deploy
