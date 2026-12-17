@@ -8,7 +8,7 @@ test("the Terraform manifest contains exactly the relay's runtime modules", asyn
   const manifest = JSON.parse(readFileSync(new URL("modules.json", root), "utf8"));
   const entry = new URL("analytics-relay.mjs", root).href;
   const loaded = new Set();
-  // Follow only imports from the Worker, including those first reached while serving a request.
+  // Trace the Worker graph without counting the test harness or its dependencies.
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
       const result = nextResolve(specifier, context);
@@ -38,4 +38,11 @@ test("the Terraform manifest contains exactly the relay's runtime modules", asyn
     hook.deregister();
   }
   assert.deepEqual(manifest, [...loaded].map((url) => url.slice(root.href.length)).sort());
+
+  // A lazy dependency on an untested error path would be invisible to the hook.
+  // Keep imports static, with no intervening comment that can hide the call.
+  for (const name of manifest) {
+    const source = readFileSync(new URL(name, root), "utf8");
+    assert.doesNotMatch(source, /\bimport\s*(?:\(|\/[*/])/, `Use static imports in ${name}`);
+  }
 });
