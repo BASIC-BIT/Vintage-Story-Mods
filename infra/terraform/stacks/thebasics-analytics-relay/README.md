@@ -21,7 +21,7 @@ Contract revision 9 adds `setup wizard journey`: server-issued run IDs, bounded 
 
 Closed values and semantic analytics labels use explicit server-side registries. This includes `feature_name`, `action`, `command_name`, `result`, `area`, `operation`, and `severity`, because string shape alone cannot distinguish a legitimate label from a player name or identifier. The contract suite derives literals from known C# analytics seams, covers dynamic labels with explicit fixtures, and fails CI when a producer emits a value that the relay does not recognize. This keeps the registries synchronized without weakening the privacy boundary.
 
-Revision 12 separates the HTTP entry point, [batch validation](worker/analytics-validation.mjs), event contract and value checks. The accepted payloads and minimum revision required by the mod stay the same. List every runtime module in `local.worker_modules` in [main.tf](main.tf). Keep test helpers under `worker/tests/` so they stay out of the Worker package.
+Revision 12 separates the HTTP entry point, [batch validation](worker/analytics-validation.mjs), event contract and value checks. The accepted payloads and minimum revision required by the mod stay the same. [Terraform](main.tf) packages the same `.mjs` files the contract revision check watches, including nested modules. Use the `.test.mjs` suffix for tests and keep helpers under `worker/tests/` to exclude them from the Worker.
 
 Pull requests that change any Worker runtime module must also increase `CONTRACT_REVISION` in `worker/analytics-relay.mjs`. Release builds independently verify that the deployed relay revision satisfies the mod's `RequiredRelayContractRevision` before publishing.
 
