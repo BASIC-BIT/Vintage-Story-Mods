@@ -1,3 +1,4 @@
+import { fakeHttpExchange } from "./fake-http-exchange.mjs";
 // In-process stand-in for account.vintagestory.at plus a decoy origin that the
 // renewal driver must never contact. The login page carries the real form's
 // fields (email, password, hidden loginredir=mods), a "human completion"
@@ -39,17 +40,9 @@ const loginPage = (autohuman) => `<html><body>
 </body></html>`;
 
 export async function startFakeAccountServer({ email, password, cookieValue, accountName = "BASICBIT" }) {
-  const requests = [];
+  const { requests, record, send } = fakeHttpExchange();
   const state = { redirectTo: "/mods", loginRedirectTo: null, cookieMaxAge: null };
 
-  const record = (server, req, fields) => {
-    const url = new URL(req.url, "http://fake");
-    requests.push({ server, method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), headers: req.headers, fields });
-  };
-  const send = (res, status, body, headers = {}) => {
-    res.writeHead(status, headers);
-    res.end(body);
-  };
   const hasSession = (req) => (req.headers.cookie ?? "").split(/;\s*/).includes(`vs_websessionkey=${cookieValue}`);
 
   function submitLogin(req, res, body) {

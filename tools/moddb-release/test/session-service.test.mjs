@@ -8,8 +8,8 @@ import { createPublisherStore, createRenewalStore } from "../src/secret-store.mj
 import { SESSION_COOKIE, ensureSession } from "../src/session-service.mjs";
 import { startFakeModDb } from "./support/fake-moddb.mjs";
 import { captureProcessOutput, dump, rejectsWithCode } from "./support/observations.mjs";
-import { validSession } from "./support/session-fixture.mjs";
-import { FakeSecretsManagerClient, awsError } from "./support/fake-secrets-manager.mjs";
+import { fakeSessionStore, validSession } from "./support/session-fixture.mjs";
+import { awsError } from "./support/fake-secrets-manager.mjs";
 
 const OLD_COOKIE = "fixture-cookie-never-print";
 const NEW_COOKIE = "fixture-cookie-new-never-print";
@@ -30,35 +30,8 @@ const EXPIRED = session({ modDbValidUntilEstimate: "2026-09-09T00:00:00.000Z" })
 const LOGIN = { schemaVersion: 1, email: "fixture-email@example.invalid", password: PASSWORD };
 
 // Secrets Manager fake with a session container whose AWSCURRENT can move.
-function secrets({ current = session(), currentVersionId = "v-old", promoteError = null, loginError = null, labelFirstCurrent = true } = {}) {
-  const client = new FakeSecretsManagerClient();
-  const state = { current, currentVersionId };
-  client.respond("GetSecretValueCommand", (input) => {
-    if (input.SecretId === ACCOUNT_SECRET_ID) {
-      if (loginError) throw loginError;
-      return { SecretString: JSON.stringify(LOGIN), VersionId: "login-v1" };
-    }
-    if (state.current === null) throw awsError("ResourceNotFoundException");
-    return { SecretString: JSON.stringify(state.current), VersionId: state.currentVersionId };
-  });
-  client.respond("PutSecretValueCommand", (input) => {
-    state.pending = JSON.parse(input.SecretString);
-    // Real Secrets Manager attaches AWSCURRENT to the first version of an
-    // empty secret whatever VersionStages asked for (labelFirstCurrent=false
-    // models the documented behaviour, where it stays AWSPENDING only).
-    if (state.current === null && labelFirstCurrent) {
-      state.current = state.pending;
-      state.currentVersionId = "v-candidate";
-    }
-    return { VersionId: "v-candidate" };
-  });
-  client.respond("UpdateSecretVersionStageCommand", (input) => {
-    if (promoteError) throw promoteError;
-    state.current = state.pending;
-    state.currentVersionId = input.MoveToVersionId;
-    return {};
-  });
-  return { client, state, commands: () => client.calls.map((call) => call.name) };
+function secrets({ current = session(), ...options } = {}) {
+  return fakeSessionStore({ current, login: LOGIN, ...options });
 }
 
 // ModDB fake: `outcomes` is consumed one call at a time, in call order, by

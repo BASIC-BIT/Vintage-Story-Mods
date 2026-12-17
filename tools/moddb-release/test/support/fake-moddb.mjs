@@ -1,3 +1,4 @@
+import { fakeHttpExchange } from "./fake-http-exchange.mjs";
 // In-process stand-in for mods.vintagestory.at plus a second origin that plays
 // the download CDN. It speaks the protocol the client is ported from: the
 // release form with hidden inputs, the multipart upload endpoint, the
@@ -24,7 +25,7 @@ async function readBody(req) {
 }
 
 export async function startFakeModDb({ cookieValue, accountName = "BASICBIT", actionToken = 'tok&"<1>' } = {}) {
-  const requests = [];
+  const { requests, record, send } = fakeHttpExchange();
   const state = {
     cookieValue,
     accountName,
@@ -54,16 +55,6 @@ export async function startFakeModDb({ cookieValue, accountName = "BASICBIT", ac
       .find((pair) => pair.startsWith("vs_websessionkey="))
       ?.slice("vs_websessionkey=".length);
   const isAuthenticated = (req) => sessionCookie(req) === cookieValue && (!state.requireBridge || state.bridged.has(cookieValue));
-
-  const record = (server, req, fields) => {
-    const url = new URL(req.url, "http://fake");
-    requests.push({ server, method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams), headers: req.headers, fields });
-  };
-
-  const send = (res, status, body, headers = {}) => {
-    res.writeHead(status, headers);
-    res.end(body);
-  };
 
   const releaseForm = () => {
     const first = state.staged[0];

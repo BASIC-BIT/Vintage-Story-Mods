@@ -13,8 +13,7 @@ import { createCommands, readMaskedLine } from "../src/commands.mjs";
 import { ACCOUNT_SECRET_ID, SESSION_COOKIE_NAME, SESSION_SECRET_ID } from "../src/config.mjs";
 import { BrokerError, ExitCode } from "../src/contracts.mjs";
 import { dump, rejectsWithCode } from "./support/observations.mjs";
-import { validSession } from "./support/session-fixture.mjs";
-import { FakeSecretsManagerClient, awsError } from "./support/fake-secrets-manager.mjs";
+import { fakeSessionStore, validSession } from "./support/session-fixture.mjs";
 
 const OLD_COOKIE = "fixture-cookie-never-print";
 const NEW_COOKIE = "fixture-cookie-new-never-print";
@@ -42,32 +41,8 @@ after(() => {
 const session = (overrides) => validSession({ cookieValue: OLD_COOKIE, validatedAccount: ACCOUNT, ...overrides });
 const EXPIRED = session({ modDbValidUntilEstimate: "2026-09-09T00:00:00.000Z" });
 
-function secrets({ current = session(), currentVersionId = "v-old", labelFirstCurrent = true } = {}) {
-  const client = new FakeSecretsManagerClient();
-  const state = { current, currentVersionId };
-  client.respond("GetSecretValueCommand", (input) => {
-    if (input.SecretId === ACCOUNT_SECRET_ID) return { SecretString: JSON.stringify({ schemaVersion: 1, email: EMAIL, password: PASSWORD }), VersionId: "login-v1" };
-    if (state.current === null) throw awsError("ResourceNotFoundException");
-    return { SecretString: JSON.stringify(state.current), VersionId: state.currentVersionId };
-  });
-  client.respond("PutSecretValueCommand", (input) => {
-    if (input.SecretId === ACCOUNT_SECRET_ID) return { VersionId: "login-v2" };
-    state.pending = JSON.parse(input.SecretString);
-    // Real Secrets Manager attaches AWSCURRENT to the first version of an
-    // empty secret whatever VersionStages asked for (labelFirstCurrent=false
-    // models the documented behaviour, where it stays AWSPENDING only).
-    if (state.current === null && labelFirstCurrent) {
-      state.current = state.pending;
-      state.currentVersionId = "v-candidate";
-    }
-    return { VersionId: "v-candidate" };
-  });
-  client.respond("UpdateSecretVersionStageCommand", (input) => {
-    state.current = state.pending;
-    state.currentVersionId = input.MoveToVersionId;
-    return {};
-  });
-  return { client, state };
+function secrets({ current = session(), ...options } = {}) {
+  return fakeSessionStore({ current, login: { schemaVersion: 1, email: EMAIL, password: PASSWORD }, acceptsLoginUpdate: true, ...options });
 }
 
 // `validate` outcomes are consumed per validateAccount call ("ok" | "auth" | code).
