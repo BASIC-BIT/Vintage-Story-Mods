@@ -137,6 +137,9 @@ public class ChatUiSystem : ModSystem
 
         RegisterForServerSideConfig();
         RegisterCharacterSheetUi(api);
+        // Also clean up drafts for admins who can no longer open an editable sheet.
+        try { SheetDraft.PruneExpired(CharacterSheetDialog.DraftDirectory(api)); }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException) { }
 
         // Renderer is cheap when disabled; keep it always registered.
         _typingIndicatorRenderer = new TypingIndicatorRenderer(api);
@@ -227,10 +230,10 @@ public class ChatUiSystem : ModSystem
         // keep it dismissed until the character window is closed and opened again.
         _characterDialogSheetAutoOpenHandled = true;
         _characterSheetOpenedFromCharacterDialog = true;
-        var showedCachedSheet = _lastOwnCharacterSheetView != null;
+        var showedCachedSheet = _lastOwnCharacterSheetView != null && _characterSheetDialog == null;
         if (showedCachedSheet)
         {
-            OpenCharacterSheetDialog(_lastOwnCharacterSheetView);
+            OpenCharacterSheetDialog(_lastOwnCharacterSheetView, cached: true);
         }
 
         _pendingCharacterSheetOpenFromCharacterDialog = true;
@@ -453,7 +456,7 @@ public class ChatUiSystem : ModSystem
         }
 
         UpdateLocalCharacterDisplayName(message);
-        CacheOwnCharacterSheetView(message);
+        CacheOwnCharacterSheetView(message, _api?.World?.Player?.PlayerUID);
 
         if (!message.Success || message.IsErrorResponse)
         {
@@ -494,7 +497,9 @@ public class ChatUiSystem : ModSystem
 
     private static void HandleCharacterSheetErrorMessage(CharacterSheetViewMessage message)
     {
-        if (message.IsSaveResponse || _pendingCharacterSheetSave) _characterSheetDialog?.OnSaveRejected();
+        var keptDraft = (message.IsSaveResponse || _pendingCharacterSheetSave) &&
+            _characterSheetDialog?.OnSaveRejected(message.ErrorCode) == true;
+        if (message.ErrorCode == CharacterSheetViewMessage.ErrorCodeStale) _lastOwnCharacterSheetView = null;
         var suppressDisabledAutoOpenError = _pendingCharacterSheetOpenFromCharacterDialog &&
                                             message.ErrorCode == CharacterSheetViewMessage.ErrorCodeDisabled;
 
@@ -509,15 +514,23 @@ public class ChatUiSystem : ModSystem
             return;
         }
 
+        if (message.IsSaveResponse && _characterSheetDialog?.IsOpened() == true)
+        {
+            // The open editor covers the game's error toast.
+            ShowCharacterSheetMessage(keptDraft ? Lang.Get("thebasics:charsheet-stale-kept") : message.Message);
+            return;
+        }
+
         _characterSheetMessageDialog?.TryClose();
         _api.TriggerIngameError(_api.World, "charsheet", message.Message);
     }
 
-    private static void OpenCharacterSheetDialog(CharacterSheetViewMessage message)
+    private static void OpenCharacterSheetDialog(CharacterSheetViewMessage message, bool cached = false)
     {
         if (_characterSheetDialog == null)
         {
-            _characterSheetDialog = new CharacterSheetDialog(_api, message, SendCharacterSheetSaveRequest, BuildHeadshotCallbacks(), OnCharacterSheetDialogClosed, OpenCharacterSheetSettings);
+            _characterSheetDialog = new CharacterSheetDialog(_api, message, SendCharacterSheetSaveRequest, null,
+                BuildHeadshotCallbacks(), OnCharacterSheetDialogClosed, OpenCharacterSheetSettings, cached);
         }
         else
         {
@@ -989,9 +1002,12 @@ public class ChatUiSystem : ModSystem
         }
     }
 
-    private static void CacheOwnCharacterSheetView(CharacterSheetViewMessage message)
+    private static void CacheOwnCharacterSheetView(CharacterSheetViewMessage message, string playerUid)
     {
-        if (_api?.World?.Player == null || message.TargetPlayerUid != _api.World.Player.PlayerUID || !message.Success)
+        // Auto-open requests an editable player sheet. An admin view of the same
+        // player has its own draft and must never be shown while the request loads.
+        if (string.IsNullOrEmpty(playerUid) || message.TargetPlayerUid != playerUid ||
+            !message.Success || !message.CanEdit || message.IsAdminView)
         {
             return;
         }
@@ -1073,7 +1089,7 @@ public class ChatUiSystem : ModSystem
         _characterSheetOpenedFromCharacterDialog = false;
     }
 
-    private static void ShowCharacterSheetMessage(string message)
+    internal static void ShowCharacterSheetMessage(string message, ICoreClientAPI client = null)
     {
         if (string.IsNullOrWhiteSpace(message))
         {
@@ -1081,7 +1097,7 @@ public class ChatUiSystem : ModSystem
         }
 
         _characterSheetMessageDialog?.TryClose();
-        _characterSheetMessageDialog = new CharacterSheetMessageDialog(_api, message);
+        _characterSheetMessageDialog = new CharacterSheetMessageDialog(client ?? _api, message);
         _characterSheetMessageDialog.TryOpen();
     }
 
@@ -2566,6 +2582,8 @@ public class ChatUiSystem : ModSystem
     public override void Dispose()
     {
         ClearedChat.Reset();
+        _lastOwnCharacterSheetView = null;
+        _pendingCharacterSheetSave = false;
         _chatTabDialog = null;
         _chatTabGameOrder = null;
         _proximityGroupId = null;

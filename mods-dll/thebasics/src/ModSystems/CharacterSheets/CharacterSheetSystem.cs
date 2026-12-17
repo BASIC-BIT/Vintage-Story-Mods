@@ -281,7 +281,21 @@ public class CharacterSheetSystem : BaseBasicModSystem
             return CreateErrorView(Lang.Get("thebasics:charsheet-error-player-not-found"));
         }
 
-        if (!TryBuildClientFieldChanges(editor, target, request, isAdminAction, out var changes, out var errorMessage))
+        // Older clients send the full form without a revision.
+        IEnumerable<CharacterSheetFieldValueMessage> fields = request?.Fields ?? Array.Empty<CharacterSheetFieldValueMessage>();
+        if (!string.IsNullOrEmpty(request?.ExpectedRevision))
+        {
+            var current = BuildSheetViewMessage(editor, target, isAdminAction ? CharacterSheetViewMode.Admin : CharacterSheetViewMode.Full,
+                includeEmpty: true, canEdit: true, isAdminView: isAdminAction);
+            if (request.ExpectedRevision != current.Revision)
+            {
+                if (!OnlyUntouchedAnswersChanged(current, request))
+                    return CreateErrorView(Lang.Get("thebasics:charsheet-stale"), CharacterSheetViewMessage.ErrorCodeStale);
+                fields = fields.Where(field => !field.Unchanged);
+            }
+        }
+
+        if (!TryBuildClientFieldChanges(editor, target, fields, isAdminAction, out var changes, out var errorMessage))
         {
             return CreateErrorView(errorMessage);
         }
@@ -564,12 +578,12 @@ public class CharacterSheetSystem : BaseBasicModSystem
     }
 
 
-    private bool TryBuildClientFieldChanges(IServerPlayer editor, IServerPlayer target, CharacterSheetSaveRequest request, bool isAdminAction, out List<CharacterSheetFieldChange> changes, out string errorMessage)
+    private bool TryBuildClientFieldChanges(IServerPlayer editor, IServerPlayer target, IEnumerable<CharacterSheetFieldValueMessage> fields, bool isAdminAction, out List<CharacterSheetFieldChange> changes, out string errorMessage)
     {
         changes = new List<CharacterSheetFieldChange>();
         errorMessage = string.Empty;
 
-        foreach (var submittedField in request?.Fields ?? Array.Empty<CharacterSheetFieldValueMessage>())
+        foreach (var submittedField in fields)
         {
             if (!TryCreateClientFieldChange(editor, target, submittedField, isAdminAction, out var change, out errorMessage))
             {
@@ -585,7 +599,7 @@ public class CharacterSheetSystem : BaseBasicModSystem
     private bool TryCreateClientFieldChange(IServerPlayer editor, IServerPlayer target, CharacterSheetFieldValueMessage submittedField, bool isAdminAction, out CharacterSheetFieldChange change, out string errorMessage)
     {
         change = null;
-        var field = ResolveField(submittedField.FieldId);
+        var field = ResolveSubmittedField(submittedField.FieldId);
         if (field == null)
         {
             errorMessage = Lang.Get("thebasics:charsheet-error-field-not-found", submittedField.FieldId, GetValidFieldList());
@@ -771,6 +785,41 @@ public class CharacterSheetSystem : BaseBasicModSystem
         return BuildSheetViewMessage(viewer, target, CharacterSheetViewMode.Look, includeEmpty: false, canEdit: false, isAdminView: false);
     }
 
+    private static string Digest(string value) => Convert.ToHexString(
+        System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
+    private static string SheetRevision(CharacterSheetViewMessage view) =>
+        Digest(Newtonsoft.Json.JsonConvert.SerializeObject(new
+        {
+            view.WorldKey,
+            view.TargetPlayerUid,
+            view.CharacterId,
+            view.IsAdminView,
+            Fields = view.Fields.Where(field => field.CanEdit).Select(field => new
+            {
+                field.FieldId, field.Value, field.Type, field.Optional, field.MaxLength, field.Options, field.Visibility,
+                field.RevisionBinding
+            })
+        }));
+
+    private bool OnlyUntouchedAnswersChanged(CharacterSheetViewMessage current, CharacterSheetSaveRequest request)
+    {
+        // Reconstruct the original revision on this throwaway view. Only answers that will
+        // NOT be written can come from the form. All edited values, rules and scope stay authoritative.
+        var editable = current.Fields.Where(field => field.CanEdit).ToArray();
+        if (request.Fields?.Count != editable.Length) return false;
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < editable.Length; i++)
+        {
+            var field = editable[i];
+            var sent = request.Fields[i];
+            if (sent == null || sent.FieldId != field.FieldId || !ids.Add(field.FieldId)) return false;
+            if (sent.Unchanged) field.Value = sent.Value ?? string.Empty;
+            else if (ResolveSubmittedField(field.FieldId) is not { } definition || GetFieldId(definition) != field.FieldId) return false;
+        }
+        return request.ExpectedRevision == SheetRevision(current);
+    }
+
     private CharacterSheetViewMessage BuildSheetViewMessage(IServerPlayer viewer, IServerPlayer target, CharacterSheetViewMode mode, bool includeEmpty, bool canEdit, bool isAdminView)
     {
         var data = GetSheetData(target);
@@ -804,6 +853,14 @@ public class CharacterSheetSystem : BaseBasicModSystem
             view.Fields.Add(CreateFieldView(viewer, target, field, value, canEdit, isAdminView));
         }
 
+        if (canEdit)
+        {
+            view.CharacterId = target.GetActiveRpCharacterId();
+            var world = API?.World?.SavegameIdentifier;
+            if (!string.IsNullOrWhiteSpace(world)) view.WorldKey = Digest(world);
+            view.Revision = SheetRevision(view);
+        }
+
         if (view.Fields.Count == 0 && view.Headshot == null)
         {
             view.Message = mode == CharacterSheetViewMode.Look ? Lang.Get("thebasics:charsheet-look-empty") : Lang.Get("thebasics:charsheet-empty");
@@ -817,6 +874,7 @@ public class CharacterSheetSystem : BaseBasicModSystem
         return new CharacterSheetFieldViewMessage
         {
             FieldId = GetFieldId(field),
+            RevisionBinding = field.BindTo?.Trim().ToLowerInvariant() ?? string.Empty,
             Label = GetFieldLabel(field),
             Type = GetFieldType(field),
             Value = value,
@@ -1217,6 +1275,14 @@ public class CharacterSheetSystem : BaseBasicModSystem
         }
 
         return viewer != null && target != null && viewer.PlayerUID == target.PlayerUID && GetFieldVisibility(field) != CharacterSheetFieldVisibilities.Admin;
+    }
+
+    private CharacterSheetFieldDefinition ResolveSubmittedField(string fieldId)
+    {
+        if (string.IsNullOrWhiteSpace(fieldId)) return null;
+        // Editor requests use stable IDs. A renamed label must never redirect an existing draft.
+        return Config.CharacterSheetFields.FirstOrDefault(field => GetFieldId(field).Equals(fieldId, StringComparison.OrdinalIgnoreCase))
+               ?? ResolveField(fieldId);
     }
 
     private CharacterSheetFieldDefinition ResolveField(string fieldName)

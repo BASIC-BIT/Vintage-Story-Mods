@@ -16,4 +16,7 @@ public class CharacterSheetSaveRequest
     public IList<CharacterSheetFieldValueMessage> Fields { get; set; } = new List<CharacterSheetFieldValueMessage>();
     [ProtoMember(4)]
     public long RequestId { get; set; }
+
+    [ProtoMember(5)]
+    public string ExpectedRevision { get; set; } = string.Empty;
 }

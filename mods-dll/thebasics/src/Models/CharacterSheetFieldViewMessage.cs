@@ -9,6 +9,10 @@ public class CharacterSheetFieldViewMessage
     [ProtoMember(1)]
     public string FieldId { get; set; } = string.Empty;
 
+    // Only the server needs the destination to check a save. It is not part of the wire format.
+    [ProtoIgnore]
+    internal string RevisionBinding { get; set; } = string.Empty;
+
     [ProtoMember(2)]
     public string Label { get; set; } = string.Empty;
 

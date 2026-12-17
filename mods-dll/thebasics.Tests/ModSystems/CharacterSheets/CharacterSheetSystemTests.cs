@@ -6,6 +6,7 @@ using thebasics.Extensions;
 using thebasics.Models;
 using thebasics.ModSystems.CharacterSheets;
 using thebasics.ModSystems.CharacterSheets.Models;
+using thebasics.ModSystems.ChatUiSystem;
 using thebasics.ModSystems.ProximityChat;
 using thebasics.ModSystems.ProximityChat.Models;
 using thebasics.ModSystems.ProximityChat.Transformers;
@@ -562,6 +563,217 @@ public class CharacterSheetSystemTests
         view.Success.Should().BeFalse();
         view.IsErrorResponse.Should().BeTrue();
         GetStoredSheetData(player).Fields.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(CharacterSheetOpenRequest.ModeOwn)]
+    [InlineData(CharacterSheetOpenRequest.ModeView)]
+    [InlineData(CharacterSheetOpenRequest.ModeLook)]
+    [InlineData(CharacterSheetOpenRequest.ModeAdmin)]
+    public void SavingTheRevisionReturnedByAnEditableViewUpdatesOnlyItsTarget(string mode)
+    {
+        EnsureLangInitialized();
+        var admin = mode == CharacterSheetOpenRequest.ModeAdmin;
+        var editor = CreatePlayer();
+        var target = admin ? CreatePlayer("player-2", "Bob") : editor;
+        if (admin) editor.PrivilegeCheck = privilege => privilege == "commandplayer";
+        var system = CreateSystem(editor, target, CreateConfig(
+            new CharacterSheetFieldDefinition { Id = "summary", Label = "Summary" },
+            new CharacterSheetFieldDefinition { Id = "note", Label = "Note", Visibility = CharacterSheetFieldVisibilities.Admin }));
+        var open = new CharacterSheetOpenRequest { Mode = mode, TargetPlayerUid = target.PlayerUID };
+        var view = system.BuildClientView(editor, open);
+        view.CanEdit.Should().BeTrue();
+        view.Revision.Should().NotBeNullOrWhiteSpace();
+        var fieldId = admin ? "note" : "summary";
+        var save = CreateSaveRequest(fieldId, "recovered", view.TargetPlayerUid, view.IsAdminView);
+        save.ExpectedRevision = view.Revision;
+
+        var result = system.SaveClientFields(editor, save);
+
+        result.Success.Should().BeTrue();
+        result.Revision.Should().NotBe(view.Revision);
+        result.Revision.Should().Be(system.BuildClientView(editor, open).Revision);
+        GetStoredSheetData(target).Fields.Should().ContainSingle(field => field.FieldId == fieldId && field.Value == "recovered");
+        if (admin) GetStoredSheetData(editor).Fields.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void RevisionsIgnorePresentationButProtectFieldConstraints()
+    {
+        EnsureLangInitialized();
+        var player = CreatePlayer();
+        var field = new CharacterSheetFieldDefinition { Id = "summary", Label = "Summary", MaxLength = 60 };
+        var system = CreateSystem(player, CreateConfig(field));
+        var open = new CharacterSheetOpenRequest();
+        var before = system.BuildClientView(player, open);
+        field.Label = "First impression";
+        field.LayoutSection = CharacterSheetLayoutSections.HeaderSide;
+        var moved = system.BuildClientView(player, open);
+        moved.Fields[0].Label.Should().Be(field.Label);
+        moved.Fields[0].LayoutSection.Should().NotBe(before.Fields[0].LayoutSection);
+        moved.Revision.Should().Be(before.Revision);
+
+        field.MaxLength = 20;
+        system.BuildClientView(player, open).Revision.Should().NotBe(before.Revision);
+    }
+
+    [Fact]
+    public void RecoveredSaveCannotReplaceANewerServerAnswer()
+    {
+        EnsureLangInitialized();
+        var player = CreatePlayer();
+        var system = CreateSystem(player, CreateConfig(new CharacterSheetFieldDefinition { Id = "summary", Label = "Summary" }));
+        var original = system.BuildClientView(player, new CharacterSheetOpenRequest());
+        var request = CreateSaveRequest("summary", "draft");
+        request.ExpectedRevision = original.Revision;
+        system.SaveClientFields(player, CreateSaveRequest("summary", "newer")).Success.Should().BeTrue();
+        var rejection = system.SaveClientFields(player, request);
+        rejection.Success.Should().BeFalse();
+        rejection.ErrorCode.Should().Be(CharacterSheetViewMessage.ErrorCodeStale);
+        system.BuildClientView(player, new CharacterSheetOpenRequest()).Fields[0].Value.Should().Be("newer");
+    }
+
+    [Theory]
+    [InlineData("", "thebasics.nickname")]
+    [InlineData("thebasics.nickname", "")]
+    [InlineData("", "thebasics.fullName")]
+    public void A_rebound_field_cannot_restore_or_write_a_draft_for_the_previous_destination(string before, string after)
+    {
+        EnsureLangInitialized();
+        var player = CreatePlayer();
+        var field = new CharacterSheetFieldDefinition { Id = "text", Label = "Text", BindTo = before, MaxLength = 24 };
+        var system = CreateSystem(player, CreateConfig(field));
+        var open = new CharacterSheetOpenRequest();
+        var original = system.BuildClientView(player, open);
+        var save = CreateSaveRequest("text", "OldText");
+        save.ExpectedRevision = original.Revision;
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            SheetDraft Open(CharacterSheetViewMessage v) => new(directory.FullName, "server", player.PlayerUID, v);
+            var draft = Open(original);
+            draft.Stage(["OldText"]);
+            draft.Flush();
+            field.BindTo = after;
+            var current = system.BuildClientView(player, open);
+            current.Fields[0].Value.Should().Be(original.Fields[0].Value);
+            current.Fields[0].MaxLength.Should().Be(original.Fields[0].MaxLength);
+
+            current.Revision.Should().NotBe(original.Revision);
+            var recovery = Open(current);
+            recovery.CanRestore.Should().BeFalse();
+            recovery.CopyText().Should().Be("text: OldText");
+            system.SaveClientFields(player, save).ErrorCode.Should().Be(CharacterSheetViewMessage.ErrorCodeStale);
+            system.BuildClientView(player, open).Fields[0].Value.Should().BeEmpty();
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_display_label_cannot_redirect_an_editor_save_to_a_different_binding(bool concurrent)
+    {
+        EnsureLangInitialized();
+        var player = CreatePlayer();
+        var nickname = new CharacterSheetFieldDefinition { Id = "nickname", Label = "Name", BindTo = "thebasics.nickname" };
+        var system = CreateSystem(player, CreateConfig(nickname,
+            new CharacterSheetFieldDefinition { Id = "story", Label = "Background" }));
+        var open = new CharacterSheetOpenRequest();
+        var original = system.BuildClientView(player, open);
+        var save = CreateSaveRequest("story", "MyStory");
+        save.Fields.Insert(0, new() { FieldId = "nickname", Value = "", Unchanged = true });
+        save.ExpectedRevision = original.Revision;
+        nickname.Label = "Story";
+        if (concurrent) system.SaveClientFields(player, CreateSaveRequest("nickname", "Pip")).Success.Should().BeTrue();
+
+        var result = system.SaveClientFields(player, save);
+
+        result.Success.Should().BeTrue();
+        result.Fields[0].Value.Should().Be(concurrent ? "Pip" : "");
+        result.Fields[1].Value.Should().Be("MyStory");
+    }
+
+    [Fact]
+    public void A_binding_case_change_does_not_invalidate_the_revision()
+    {
+        EnsureLangInitialized();
+        var player = CreatePlayer();
+        var field = new CharacterSheetFieldDefinition { Id = "text", BindTo = "thebasics.nickname", MaxLength = 24 };
+        var system = CreateSystem(player, CreateConfig(field));
+        var open = new CharacterSheetOpenRequest();
+        var before = system.BuildClientView(player, open);
+        field.BindTo = "TheBasics.NickName";
+        system.BuildClientView(player, open).Revision.Should().Be(before.Revision);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Saving_a_bio_leaves_an_independent_nickname_change_alone(bool admin)
+    {
+        EnsureLangInitialized();
+        var editor = CreatePlayer();
+        var target = admin ? CreatePlayer("other", "Doug") : editor;
+        if (admin) editor.PrivilegeCheck = p => p == "commandplayer";
+        var config = CreateConfig(
+            new CharacterSheetFieldDefinition { Id = "summary", Label = "Bio" },
+            new CharacterSheetFieldDefinition { Id = "nickname", Label = "Nickname", BindTo = "thebasics.nickname" });
+        var system = CreateSystem(editor, target, config);
+        var view = system.BuildClientView(editor, new CharacterSheetOpenRequest
+        {
+            Mode = admin ? CharacterSheetOpenRequest.ModeAdmin : CharacterSheetOpenRequest.ModeOwn,
+            TargetPlayerUid = target.PlayerUID
+        });
+        var save = CreateSaveRequest("summary", "my story", target.PlayerUID, admin);
+        save.ExpectedRevision = view.Revision;
+        save.Fields.Add(new() { FieldId = "nickname", Value = view.Fields[1].Value, Unchanged = true });
+        system.SaveClientFields(target, CreateSaveRequest("nickname", "Bobby")).Success.Should().BeTrue();
+
+        var result = system.SaveClientFields(editor, SerializerUtil.Deserialize<CharacterSheetSaveRequest>(SerializerUtil.Serialize(save)));
+
+        result.Success.Should().BeTrue();
+        result.Fields[0].Value.Should().Be("my story");
+        result.Fields[1].Value.Should().Be("Bobby");
+        GetStoredSheetData(target).Fields.Should().Contain(f => f.FieldId == "nickname" && f.Value == "Bobby");
+    }
+
+    [Theory]
+    [InlineData("same-field")]
+    [InlineData("constraint")]
+    [InlineData("binding")]
+    [InlineData("wrong-id")]
+    [InlineData("old-client")]
+    [InlineData("wrong-original")]
+    [InlineData("incomplete")]
+    [InlineData("other-scope")]
+    public void A_partial_save_still_checks_the_sheet_and_all_edited_answers(string reason)
+    {
+        EnsureLangInitialized();
+        var player = CreatePlayer();
+        var note = new CharacterSheetFieldDefinition { Id = "note", Label = "Note", MaxLength = 80 };
+        var system = CreateSystem(player, CreateConfig(new CharacterSheetFieldDefinition { Id = "bio", Label = "Bio" }, note));
+        var view = system.BuildClientView(player, new CharacterSheetOpenRequest());
+        var save = CreateSaveRequest("bio", "player");
+        save.ExpectedRevision = view.Revision;
+        save.Fields.Add(new() { FieldId = "note", Value = view.Fields[1].Value, Unchanged = true });
+        system.SaveClientFields(player, CreateSaveRequest("note", "new note")).Success.Should().BeTrue();
+        switch (reason)
+        {
+            case "same-field": system.SaveClientFields(player, CreateSaveRequest("bio", "new bio")).Success.Should().BeTrue(); break;
+            case "constraint": note.MaxLength = 55; break;
+            case "binding": note.BindTo = "thebasics.fullName"; break;
+            case "wrong-id": save.Fields[1].FieldId = "bio"; break;
+            case "old-client": save.Fields[1].Unchanged = false; break;
+            case "wrong-original": save.Fields[1].Value = "other note"; break;
+            case "incomplete": save.Fields.RemoveAt(0); break;
+            case "other-scope": save.ExpectedRevision = "another revision"; break;
+        }
+        var response = system.SaveClientFields(player, save);
+        response.ErrorCode.Should().Be(CharacterSheetViewMessage.ErrorCodeStale);
+        var current = system.BuildClientView(player, new CharacterSheetOpenRequest());
+        current.Fields[0].Value.Should().Be(reason == "same-field" ? "new bio" : "");
+        current.Fields[1].Value.Should().Be("new note");
     }
 
     private static ModConfig CreateConfig(params CharacterSheetFieldDefinition[] fields)

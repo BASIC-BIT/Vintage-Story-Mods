@@ -27,6 +27,8 @@ public sealed class PreviewHost : IDisposable
     private readonly List<GuiDialog> loaded = [], opened = [];
     private readonly Dictionary<string, object> settingsValues = new() { ["guiScale"] = 1f, ["dialogTransparency"] = 0.8f, ["showBlockInteractionHelp"] = true, ["language"] = "en" };
     private int mouseX = -1, mouseY = -1;
+    private string clipboardText = string.Empty;
+    public bool ClipboardReadOnly { get; set; }
     private long elapsed;
     private bool disposed;
     private readonly float oldScale;
@@ -89,6 +91,7 @@ public sealed class PreviewHost : IDisposable
     private object? Unknown(MethodInfo m) { var call = m.DeclaringType!.Name + "." + m; UnsupportedCalls.Add(call); throw new NotSupportedException("Standalone GUI API operation not implemented: " + call); }
     private object? Core(MethodInfo m, object?[] a)
     {
+        if (m.Name == "TriggerIngameError") { RecordedEffects.Add("ingame-error:" + a[1]); return null; }
         if (m.Name.StartsWith("get_") && services.TryGetValue(m.Name[4..], out var s)) return s;
         return m.Name switch { "get_ElapsedMilliseconds" => elapsed, "get_IsShuttingDown" => disposed, "get_Side" => EnumAppSide.Client, _ => Unknown(m) };
     }
@@ -104,7 +107,26 @@ public sealed class PreviewHost : IDisposable
         if (m.Name is "Debug" or "VerboseDebug" or "Notification" or "Warning" or "Event" or "Audit") { RecordedEffects.Add("log:" + m.Name + ":" + string.Join(" ", a.Select(v => v?.ToString()))); return null; }
         return Unknown(m);
     }
-    private object? Input(MethodInfo m, object?[] a) => m.Name switch { "get_MouseX" => mouseX, "get_MouseY" => mouseY, "get_KeyboardKeyStateRaw" or "get_KeyboardKeyState" => new bool[512], "GetHotKeyByCode" => null, "get_MouseGrabbed" => false, _ => Unknown(m) };
+    private object? Input(MethodInfo m, object?[] a)
+    {
+        // Keep preview copy/paste local to this host, including on developer machines.
+        if (m.Name == "set_ClipboardText")
+        {
+            if (ClipboardReadOnly) throw new InvalidOperationException("Preview clipboard is read-only.");
+            clipboardText = (string)a[0]!;
+            return null;
+        }
+        return m.Name switch
+        {
+            "get_ClipboardText" => clipboardText,
+            "get_MouseX" => mouseX,
+            "get_MouseY" => mouseY,
+            "get_KeyboardKeyStateRaw" or "get_KeyboardKeyState" => new bool[512],
+            "GetHotKeyByCode" => null,
+            "get_MouseGrabbed" => false,
+            _ => Unknown(m)
+        };
+    }
     private object? Settings(MethodInfo m, object?[] a) => m.Name switch
     {
         "get_Bool" => Setting<bool>(),
