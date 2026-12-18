@@ -68,8 +68,8 @@ internal static class ClientInventory
                 matches[direct.OriginalPath] = (direct.ModId, direct.OriginalVersion, direct.OriginalHash);
             if (group is { Phase: TrialPhase.Armed })
                 foreach (var item in group.Members)
-                    if (item.OriginalPath is not null && !item.Downgrade
-                        && UpdaterService.Matches(profile, item.ModId, item.CandidateVersion, item.CandidatePath))
+                    if (item.OriginalPath is not null && !item.Downgrade && !item.Removal
+                        && UpdaterService.Matches(profile, item.ModId, item.CandidateVersion!, item.CandidatePath!))
                         matches[item.OriginalPath] = (item.ModId, item.OriginalVersion!, item.OriginalHash!);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException

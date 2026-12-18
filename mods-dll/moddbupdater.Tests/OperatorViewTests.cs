@@ -127,6 +127,19 @@ public sealed class OperatorViewTests
     }
 
     [Fact]
+    public void APlanCanCarryRemovalsAlongsideReleases()
+    {
+        UpdateRequest Plan(params ChangeTarget[] targets) => new() { Action = "plan", Targets = targets };
+        var update = new ChangeTarget { ModId = "alpha", ReleaseId = 32 };
+        var removal = new ChangeTarget { ModId = "beta", Kind = "remove", Version = "1.0.0" };
+        Assert.True(UpdaterSystem.ValidRequest(Plan(update, removal)));
+        Assert.True(UpdaterSystem.ValidRequest(Plan(removal)));
+        Assert.False(UpdaterSystem.ValidRequest(Plan(new ChangeTarget { ModId = "beta", Kind = "remove", ReleaseId = 5 })));
+        Assert.False(UpdaterSystem.ValidRequest(Plan(update, new ChangeTarget { ModId = "alpha", Kind = "remove" })));
+        Assert.False(UpdaterSystem.ValidRequest(Plan(new ChangeTarget { ModId = "beta", Kind = "delete" })));
+    }
+
+    [Fact]
     public void SingleConsoleDownloadAndGroupedSyntaxStayDistinct()
     {
         var request = UpdaterSystem.ConsoleRequest("download", "alpha", "32");

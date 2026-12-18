@@ -329,7 +329,8 @@ public sealed class UpdaterSystem : ModSystem
             "browse" => ModDb.ValidSearch(request),
             "plan" => request.Targets is { Length: > 0 and <= OperatorView.PlanLimit }
                 && request.Targets.All(target => target?.ModId is not null && ModDb.ValidId(target.ModId)
-                    && target.ReleaseId > 0 && target.Version is { Length: <= 80 } && target.Kind is "" or "update" or "install" or "downgrade")
+                    && target.Version is { Length: <= 80 } && (target.Kind == "remove" ? target.ReleaseId == 0
+                        : target.ReleaseId > 0 && target.Kind is "" or "update" or "install" or "downgrade"))
                 && request.Targets.Select(target => target.ModId).Distinct().Count() == request.Targets.Length,
             "review" => ModDb.ValidId(request.ModId) && request.ReleaseId >= 0,
             "download" or "install" => ModDb.ValidId(request.ModId) && request.ReleaseId > 0,

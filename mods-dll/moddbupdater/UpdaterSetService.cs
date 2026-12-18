@@ -24,6 +24,7 @@ internal sealed partial class UpdaterService
         var work = journal.TrialDirectory(id);
         var members = new List<ModSetMember>();
         var candidates = new List<VerifiedCandidate>();
+        var removed = new List<string>();
         var root = Path.Combine(inventory.DataPath, "Mods");
         if (!inventory.Roots.Contains(root, Paths.Comparer) || !Directory.Exists(root))
             return new("The active profile must load mods from its data Mods folder.");
@@ -39,10 +40,21 @@ internal sealed partial class UpdaterService
         {
             foreach (var target in targets)
             {
-                CheckPermittedMod(inventory, target.ModId);
+                var removal = target.Kind == "remove";
+                CheckPermittedMod(inventory, target.ModId, removal);
                 var original = inventory.Find(target.ModId);
                 if (original is not null && !Paths.Comparer.Equals(Path.GetDirectoryName(original.Path), root))
                     return new($"{original.Name} is outside the data Mods folder. Select mods from that folder only.");
+                if (removal)
+                {
+                    // Nothing to download. Record the exact ZIP that will move to backup.
+                    if (original is null || target.Version.Length > 0 && target.Version != original.Version)
+                        return new($"{target.ModId} is not installed here or changed since review. Refresh Installed and select it again.");
+                    removed.Add(target.ModId);
+                    members.Add(new ModSetMember(target.ModId, original.Version, original.Path,
+                        Archive.Hash(original.Path), null, null, null, 0));
+                    continue;
+                }
                 var release = await ResolveTarget(inventory, target, original?.Version, cancel);
                 var url = await modDb.Resolve(target.ModId, release, cancel);
                 var path = journal.Staged(id, target.ModId);
@@ -57,7 +69,7 @@ internal sealed partial class UpdaterService
                     ModSetJournal.CandidatePath(root, id, target.ModId), hash, release.Id, release.FileId));
             }
 
-            var plan = UpdatePlanner.Validate(inventory, candidates);
+            var plan = UpdatePlanner.Validate(inventory, candidates, removed);
             if (!plan.Accepted) return Compatibility.Blocked(inventory, plan);
 
             if (!await mayMutate()) return new(inventory.Denied);
@@ -163,12 +175,18 @@ internal sealed partial class UpdaterService
             CheckPlanDiskInventory(inventory);
             journal.RequireReady(trial);
             var verified = new List<VerifiedCandidate>();
+            var removed = new List<string>();
             foreach (var item in trial.Members)
             {
-                CheckPermittedMod(inventory, item.ModId);
+                CheckPermittedMod(inventory, item.ModId, item.Removal);
                 var original = inventory.Find(item.ModId);
                 if (!Paths.Comparer.Equals(original?.Path, item.OriginalPath) || original?.Version != item.OriginalVersion)
                     return new($"{item.ModId} changed since review. Discard the download and verify your changes again.");
+                if (item.Removal)
+                {
+                    removed.Add(item.ModId);
+                    continue;
+                }
                 var choices = await modDb.Releases(item.ModId, item.OriginalVersion, inventory.Game, cancel, inventory.Target);
                 var approved = choices.Exact.Concat(choices.Downgrades).SingleOrDefault(release => release.Id == item.ReleaseId);
                 if (approved is null || approved.Version != item.CandidateVersion
@@ -176,11 +194,11 @@ internal sealed partial class UpdaterService
                     return new($"{item.ModId} no longer offers the exact approved release.");
                 await modDb.Resolve(item.ModId, approved, cancel);
                 var path = journal.Staged(trial.Id, item.ModId);
-                TrialJournal.Expect(path, item.CandidateHash);
-                verified.Add(new VerifiedCandidate(item.ModId, item.CandidateVersion, item.ReleaseId,
-                    item.CandidateHash, Archive.Verify(path)));
+                TrialJournal.Expect(path, item.CandidateHash!);
+                verified.Add(new VerifiedCandidate(item.ModId, item.CandidateVersion!, item.ReleaseId,
+                    item.CandidateHash!, Archive.Verify(path)));
             }
-            var plan = UpdatePlanner.Validate(inventory, verified);
+            var plan = UpdatePlanner.Validate(inventory, verified, removed);
             if (!plan.Accepted) return Compatibility.Blocked(inventory, plan);
             if (action == "recheck") return SetStatus(inventory, journal, trial);
         }
@@ -206,8 +224,9 @@ internal sealed partial class UpdaterService
         return SetStatus(inventory, journal, trial);
     }
 
-    private static bool SetCandidateLoaded(Inventory inventory, ModSetTrial trial) => trial.Members.All(item =>
-        Matches(inventory, item.ModId, item.CandidateVersion, item.CandidatePath));
+    private static bool SetCandidateLoaded(Inventory inventory, ModSetTrial trial) => trial.Members.All(item => item.Removal
+        ? inventory.Ready && inventory.Mods.All(mod => mod.Id != item.ModId)
+        : Matches(inventory, item.ModId, item.CandidateVersion!, item.CandidatePath!));
 
     private static bool SetOriginalLoaded(Inventory inventory, ModSetTrial trial) => inventory.Ready && trial.Members.All(item =>
         item.OriginalPath is null ? inventory.Mods.All(mod => mod.Id != item.ModId)
@@ -217,9 +236,9 @@ internal sealed partial class UpdaterService
     {
         var (heading, summary, actions) = trial.Phase switch
         {
-            TrialPhase.Verified => (trial.Members.Length == 1 ? "Download verified" : "Downloads verified", "ZIP and dependency checks passed. The active Mods folder is unchanged.", new[] { "arm", "recheck", "discard" }),
-            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", inventory.Local ? "Restart Vintage Story and enter a world to load the selected ZIPs." : "The selected ZIPs are in place. Restart the server to load them.", ["cancel"]),
-            TrialPhase.Armed when SetCandidateLoaded(inventory, trial) => ("Changes loaded", "All selected ZIPs loaded and the world started.", ["accept", "rollback"]),
+            TrialPhase.Verified => (trial.Members.Any(m => m.Removal) ? "Changes verified" : trial.Members.Length == 1 ? "Download verified" : "Downloads verified", "ZIP and dependency checks passed. The active Mods folder is unchanged.", new[] { "arm", "recheck", "discard" }),
+            TrialPhase.Armed when trial.Boot == boot => ("Ready for next restart", inventory.Local ? "Restart Vintage Story and enter a world to apply the selected changes." : "The selected changes are in place. Restart the server to apply them.", ["cancel"]),
+            TrialPhase.Armed when SetCandidateLoaded(inventory, trial) => ("Changes loaded", "The world started with every selected change.", ["accept", "rollback"]),
             TrialPhase.Armed => ("Couldn’t confirm all changes", "Check the startup log to see which versions loaded.", ["rollback"]),
             TrialPhase.Accepted when inventory.Ready && !SetCandidateLoaded(inventory, trial) =>
                 ("Changes kept", $"The {inventory.Machine} couldn’t confirm every kept ZIP is running now. Check Installed and the startup log.", ["rollback"]),
@@ -239,16 +258,19 @@ internal sealed partial class UpdaterService
         }
         if (trial.Phase == TrialPhase.Verified && trial.Members.Any(m => m.Downgrade))
             summary += " Loading an older version moves the newer ZIP to backup before restart.";
+        if (trial.Phase == TrialPhase.Verified && trial.Members.Any(m => m.Removal))
+            summary += " Loading moves each removed ZIP to backup before restart.";
         if (trial.Phase == TrialPhase.Armed && trial.Boot != boot && !trial.Imported && trial.SchemaVersion != 1
-            && trial.Members.Any(m => m.OriginalPath is not null && !m.Downgrade))
+            && trial.Members.Any(m => m.OriginalPath is not null && !m.Downgrade && !m.Removal))
             summary += " Duplicate ID warnings are expected until you keep the updates.";
         var count = trial.Members.Length == 1 ? "1 change" : $"{trial.Members.Length} changes";
         var restoring = trial.Phase is TrialPhase.RollingBack or TrialPhase.Cancelling or TrialPhase.RollbackAwaitingRestart
             or TrialPhase.Restored or TrialPhase.RecoveryClosed;
         var rollbackChanges = string.Join('\n', trial.Members.Select(item =>
-            $"{item.ModId} · {item.CandidateVersion} → {item.OriginalVersion ?? "Not installed"}"));
-        var changes = restoring ? rollbackChanges : string.Join('\n', trial.Members.Select(item =>
-            $"{item.ModId} · {item.OriginalVersion ?? "Not installed"} → {item.CandidateVersion} · ModDB {item.ReleaseId}"));
+            $"{item.ModId} · {item.CandidateVersion ?? "Removed"} → {item.OriginalVersion ?? "Not installed"}"));
+        var changes = restoring ? rollbackChanges : string.Join('\n', trial.Members.Select(item => item.Removal
+            ? $"{item.ModId} · {item.OriginalVersion} → Removed"
+            : $"{item.ModId} · {item.OriginalVersion ?? "Not installed"} → {item.CandidateVersion} · ModDB {item.ReleaseId}"));
         var recovery = trial.Phase is TrialPhase.Restored or TrialPhase.RecoveryClosed or TrialPhase.Cancelled
             ? "" : SetRecovery(journal, trial, inventory.Local);
         if (trial.Phase == TrialPhase.Accepted && trial.Members.Any(item => item.OriginalPath is not null))
@@ -274,7 +296,7 @@ internal sealed partial class UpdaterService
             .Append(" Keep a backup of the world, configs and mod data.")
             .Append("\n\n2. Check each selected ZIP against the paths and SHA-256 hashes in\n").Append(journal.JournalPath)
             .Append("\n\nNever overwrite a file. If a ZIP is at both locations or its hash differs, do not restart.")
-            .Append("\n\n3. Restore any archived originals first. Then move each new ZIP out of Mods. Skip moves already completed.");
+            .Append("\n\n3. Restore any archived originals first, including removed mods. Then move each new ZIP out of Mods. Skip moves already completed.");
         foreach (var item in trial.Members)
         {
             steps.Append("\n\n").Append(item.ModId);
@@ -282,8 +304,10 @@ internal sealed partial class UpdaterService
             {
                 var source = oldLayout && trial.Evidence.ReplacementRoot is { } previous
                     ? Path.Combine(previous, Path.GetFileName(item.OriginalPath)) : journal.Archived(trial.Id, item.ModId);
-                steps.Append("\nRestore if missing\n").Append(source).Append("\n→ ").Append(item.OriginalPath);
+                steps.Append(item.Removal ? "\nRemoved mod. Restore if missing\n" : "\nRestore if missing\n")
+                    .Append(source).Append("\n→ ").Append(item.OriginalPath);
             }
+            if (item.Removal) continue;
             var destination = oldLayout
                 ? journal.Withdrawn(trial with { Imported = true }, item.ModId) : journal.Withdrawn(trial, item.ModId);
             steps.Append("\nWithdraw if present\n").Append(item.CandidatePath).Append("\n→ ").Append(destination);

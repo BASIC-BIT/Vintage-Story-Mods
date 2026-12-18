@@ -94,12 +94,13 @@ internal sealed partial class UpdaterService
         }
     }
 
-    private static void CheckPermittedMod(Inventory inventory, string id)
+    // A disabled mod may be removed, never updated.
+    private static void CheckPermittedMod(Inventory inventory, string id, bool removal = false)
     {
         if (inventory.OtherSources.Contains(id))
             throw new InvalidOperationException("This mod is supplied by a server or another folder. My Mods leaves it alone.");
         if (id is "game" or "creative" or "survival" or ModId || inventory.Pins.Contains(id)
-            || inventory.Disabled.Any(key => key == id || key.StartsWith(id + "@", StringComparison.Ordinal)))
+            || !removal && inventory.Disabled.Any(key => key == id || key.StartsWith(id + "@", StringComparison.Ordinal)))
             throw new InvalidOperationException("Built-in, pinned, updater, and version-disabled IDs are ineligible.");
     }
 

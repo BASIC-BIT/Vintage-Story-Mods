@@ -32,6 +32,92 @@ public sealed class ModSetActivationTests : IDisposable
         return Journal.Begin(id, members, Active, boot);
     }
 
+    // Each change is (name, installed version or null, selected version or null for a removal).
+    private ModSetTrial PrepareChanges(params (string Name, string? Before, string? After)[] changes)
+    {
+        var id = Guid.NewGuid();
+        Directory.CreateDirectory(Active);
+        Directory.CreateDirectory(Journal.TrialDirectory(id));
+        return Journal.Begin(id, changes.Select(change =>
+        {
+            var original = change.Before is null ? null : Path.Combine(Active, change.Name + ".zip");
+            if (original is not null) File.WriteAllText(original, $"{change.Name} {change.Before}");
+            var staged = change.After is null ? null : Journal.Staged(id, change.Name);
+            if (staged is not null) File.WriteAllText(staged, $"{change.Name} {change.After}");
+            return new ModSetMember(change.Name, change.Before, original, original is null ? null : Archive.Hash(original),
+                change.After, staged is null ? null : ModSetJournal.CandidatePath(Active, id, change.Name),
+                staged is null ? null : Archive.Hash(staged), staged is null ? 0 : 1);
+        }).ToArray(), Active, boot);
+    }
+
+    private ModSetTrial PrepareMixed() =>
+        PrepareChanges(("upgrade", "1.0.0", "2.0.0"), ("gone", "1.0.0", null), ("older", "2.0.0", "1.0.0"), ("fresh", null, "1.0.0"));
+
+    [Fact]
+    public void ARemovalLeavesModsAtArmTimeAndUndoPutsItBack()
+    {
+        var trial = PrepareChanges(("gone", "1.0.0", null));
+        var removed = trial.Members[0];
+        var armed = Journal.Transition(trial, TrialPhase.Arming, boot);
+        Assert.Equal(TrialPhase.Armed, armed.Phase);
+        Assert.False(File.Exists(removed.OriginalPath));
+        Assert.Equal(removed.OriginalHash, Archive.Hash(Journal.Archived(trial.Id, "gone")));
+        Assert.Empty(new ModSetActivation(Journal, armed).Remaining(TrialPhase.Accepting));
+        var undone = Journal.Transition(armed, TrialPhase.Cancelling, boot);
+        Assert.Equal(TrialPhase.Cancelled, undone.Phase);
+        Assert.Equal(removed.OriginalHash, Archive.Hash(removed.OriginalPath!));
+        Assert.False(File.Exists(Journal.Archived(trial.Id, "gone")));
+    }
+
+    [Fact]
+    public void AMixedSelectionPutsDownloadsInPlaceBeforeArchivingAndRestoresOriginalsFirst()
+    {
+        var trial = PrepareMixed();
+        string Candidate(string name) => ModSetJournal.CandidatePath(Active, trial.Id, name);
+        string Original(string name) => Path.Combine(Active, name + ".zip");
+        var arming = new ModSetActivation(Journal, trial).Remaining(TrialPhase.Arming);
+        // The upgrade's original stays in Mods until Keep. The downgrade's and the removal's leave now.
+        Assert.Equal([Candidate("upgrade"), Candidate("older"), Candidate("fresh"),
+            Journal.Archived(trial.Id, "gone"), Journal.Archived(trial.Id, "older")], arming.Select(move => move.After));
+        var armed = Journal.Transition(trial, TrialPhase.Arming, boot);
+        Assert.True(File.Exists(Original("upgrade")));
+        Assert.False(File.Exists(Original("gone")));
+        var reverse = new ModSetActivation(Journal, armed).Remaining(TrialPhase.Cancelling);
+        Assert.Equal([Original("older"), Original("gone"), Journal.Staged(trial.Id, "fresh"),
+            Journal.Staged(trial.Id, "older"), Journal.Staged(trial.Id, "upgrade")], reverse.Select(move => move.Before));
+        Assert.Equal(TrialPhase.Cancelled, Journal.Transition(armed, TrialPhase.Cancelling, boot).Phase);
+        Assert.True(Journal.OriginalRestored(trial));
+    }
+
+    [Fact]
+    public void AMixedSelectionWithARemovalKeepsAndRollsBackAfterRestart()
+    {
+        var armed = Journal.Transition(PrepareMixed(), TrialPhase.Arming, boot);
+        var running = Guid.NewGuid();
+        var kept = Journal.Transition(armed, TrialPhase.Accepted, running);
+        Assert.Equal(TrialPhase.Accepted, kept.Phase);
+        Assert.All(new[] { "gone", "older", "upgrade" }, id => Assert.True(File.Exists(Journal.Archived(kept.Id, id))));
+        var pending = Journal.Transition(kept, TrialPhase.RollingBack, running);
+        Assert.Equal(TrialPhase.RollbackAwaitingRestart, pending.Phase);
+        Assert.True(Journal.OriginalRestored(pending));
+        Assert.Equal("gone 1.0.0", File.ReadAllText(Path.Combine(Active, "gone.zip")));
+        Assert.Equal(TrialPhase.Restored, Journal.Transition(pending, TrialPhase.Restored, Guid.NewGuid()).Phase);
+    }
+
+    [Fact]
+    public void WindowsLockOnARemovalReversesTheEarlierMovesOfAMixedSelection()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows file sharing lock.");
+        var trial = PrepareMixed();
+        using var locked = File.OpenRead(Path.Combine(Active, "gone.zip"));
+        var error = Assert.Throws<IOException>(() => Journal.Transition(trial, TrialPhase.Arming, boot));
+        Assert.Contains("original ZIPs are in place", error.Message);
+        Assert.Equal(TrialPhase.Cancelled, Journal.Read()!.Phase);
+        Assert.True(Journal.OriginalRestored(trial));
+        foreach (var member in trial.Members.Where(member => !member.Removal))
+            Assert.Equal(member.CandidateHash, Archive.Hash(Journal.Staged(trial.Id, member.ModId)));
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
@@ -53,7 +139,7 @@ public sealed class ModSetActivationTests : IDisposable
         Assert.Equal(count * 2, Directory.GetFiles(Active).Length);
         foreach (var item in armed.Members)
         {
-            Assert.Equal(item.CandidateHash, Archive.Hash(item.CandidatePath));
+            Assert.Equal(item.CandidateHash, Archive.Hash(item.CandidatePath!));
             Assert.Equal(item.OriginalHash, Archive.Hash(item.OriginalPath!));
         }
         var activeBoot = Guid.NewGuid();
@@ -87,7 +173,7 @@ public sealed class ModSetActivationTests : IDisposable
         foreach (var item in kept.Members)
         {
             Assert.Equal(item.OriginalHash, Archive.Hash(Journal.Archived(armed.Id, item.ModId)));
-            Assert.Equal(item.CandidateHash, Archive.Hash(item.CandidatePath));
+            Assert.Equal(item.CandidateHash, Archive.Hash(item.CandidatePath!));
         }
         Assert.Equal("different mod", File.ReadAllText(extra));
     }
@@ -105,7 +191,7 @@ public sealed class ModSetActivationTests : IDisposable
         {
             "new" => Journal.Staged(selected.Id, last.ModId),
             "original" => last.OriginalPath!,
-            "destination" => last.CandidatePath,
+            "destination" => last.CandidatePath!,
             _ => Journal.Archived(selected.Id, last.ModId)
         };
         File.WriteAllText(conflict, "different content");
@@ -123,7 +209,7 @@ public sealed class ModSetActivationTests : IDisposable
         var armed = Journal.Transition(Prepare(), TrialPhase.Arming, boot);
         var next = Guid.NewGuid();
         var accepted = Journal.Transition(armed, TrialPhase.Accepted, next);
-        var changed = accepted.Members[0].CandidatePath;
+        var changed = accepted.Members[0].CandidatePath!;
         File.WriteAllText(changed, "manual edit");
         Assert.Throws<IOException>(() => Journal.Transition(accepted, TrialPhase.RollingBack, next));
         Assert.Equal(TrialPhase.Accepted, Journal.Read()!.Phase);
@@ -153,7 +239,7 @@ public sealed class ModSetActivationTests : IDisposable
         foreach (var member in trial.Members)
         {
             File.Move(member.OriginalPath!, Path.Combine(old, Path.GetFileName(member.OriginalPath!)));
-            File.Copy(Journal.Staged(trial.Id, member.ModId), member.CandidatePath);
+            File.Copy(Journal.Staged(trial.Id, member.ModId), member.CandidatePath!);
         }
         WriteLegacy(trial with { Phase = TrialPhase.Armed }, old);
         var restored = Journal.Transition(Journal.Read()!, TrialPhase.RollingBack, Guid.NewGuid());
@@ -220,7 +306,7 @@ public sealed class ModSetActivationTests : IDisposable
         Assert.Contains(Journal.Archived(trial.Id, "example0"), result.RecoveryInstructions);
         Assert.DoesNotContain(old, result.RecoveryInstructions);
         var armed = Journal.Transition(fromOldBuild, TrialPhase.Arming, boot);
-        Assert.Equal(2, armed.SchemaVersion);
+        Assert.Equal(3, armed.SchemaVersion);
         Assert.True(File.Exists(armed.Members[0].OriginalPath));
         Assert.True(File.Exists(armed.Members[0].CandidatePath));
         Assert.Equal("keep this", File.ReadAllText(unrelated));

@@ -42,6 +42,7 @@ internal static class Compatibility
         var mods = validation.FinalInventory.Count(mod => mod.Id is not ("game" or "survival" or "creative" or UpdaterService.ModId));
         var context = current ? $"{mods} enabled mod{(mods == 1 ? "" : "s")}  ·  {server}"
             : validation.Candidates is [var candidate] ? $"{candidate.ModId} {candidate.Version}  ·  {server}"
+            : validation.Candidates.Length == 0 ? $"Selected changes  ·  {server}"
             : $"{validation.Candidates.Length} releases checked  ·  {server}";
         var missing = inventory.SkippedEntries == 0 ? "" : $"  ·  Missing metadata for {inventory.SkippedEntries}";
         var summary = count == 0 ? "All declared version requirements are met."
@@ -68,6 +69,7 @@ internal static class Compatibility
             {
                 UpdatePlanIssueKind.Duplicate => "Multiple copies installed",
                 UpdatePlanIssueKind.Disabled => "Disabled",
+                UpdatePlanIssueKind.RemovedDependency => "Selected for removal",
                 UpdatePlanIssueKind.Pinned => "Pinned and unavailable",
                 UpdatePlanIssueKind.UnavailableDependency => inventory.Local ? "Not active in this profile" : "Not running on the server",
                 UpdatePlanIssueKind.MissingDependency => "Missing",

@@ -11,7 +11,8 @@ internal enum UpdatePlanIssueKind
     InvalidDependency,
     MissingDependency,
     IncompatibleDependency,
-    UnavailableDependency
+    UnavailableDependency,
+    RemovedDependency
 }
 
 internal sealed record UpdatePlanIssue(UpdatePlanIssueKind Kind, string ModId, string Message,
@@ -25,18 +26,24 @@ internal sealed record UpdatePlanValidation(VerifiedCandidate[] Candidates, Inst
 
 internal static class UpdatePlanner
 {
-    internal static UpdatePlanValidation Validate(Inventory inventory, IReadOnlyCollection<VerifiedCandidate> candidates)
+    // Removed IDs leave the final inventory. Mods that stay and still require one block the plan.
+    internal static UpdatePlanValidation Validate(Inventory inventory, IReadOnlyCollection<VerifiedCandidate> candidates,
+        IReadOnlyCollection<string>? removals = null)
     {
         var selected = candidates.OrderBy(candidate => candidate.ModId, StringComparer.Ordinal)
             .ThenBy(candidate => candidate.ReleaseId)
             .ThenBy(candidate => candidate.Version, StringComparer.Ordinal)
             .ThenBy(candidate => candidate.Sha256, StringComparer.Ordinal)
             .ToArray();
+        var removed = (removals ?? []).ToHashSet(StringComparer.Ordinal);
         var issues = new List<UpdatePlanIssue>();
-        if (selected.Length == 0)
+        if (selected.Length == 0 && removed.Count == 0)
             issues.Add(new(UpdatePlanIssueKind.InvalidCandidate, "", "Select at least one verified release."));
 
         var byId = inventory.Mods.ToLookup(mod => mod.Id, StringComparer.Ordinal);
+        foreach (var id in removed.Order(StringComparer.Ordinal))
+            if (CheckRemoval(inventory, byId[id].Count(), id, selected) is { } refused)
+                issues.Add(refused);
         var replacements = new Dictionary<string, Installed>(StringComparer.Ordinal);
         foreach (var choices in selected.GroupBy(candidate => candidate.ModId, StringComparer.Ordinal))
         {
@@ -63,15 +70,15 @@ internal static class UpdatePlanner
                 manifest.Dependencies.OrderBy(dependency => dependency.Key, StringComparer.Ordinal).ToArray(), Ready: false));
         }
 
-        var unchanged = inventory.Mods.Where(mod => !replacements.ContainsKey(mod.Id) && !IsDisabled(inventory, mod)
-                && (!inventory.Local || mod.Ready && inventory.CanLoad(mod.Side)))
+        var unchanged = inventory.Mods.Where(mod => !replacements.ContainsKey(mod.Id) && !removed.Contains(mod.Id)
+                && !IsDisabled(inventory, mod) && (!inventory.Local || mod.Ready && inventory.CanLoad(mod.Side)))
             .ToArray();
         var final = unchanged.Concat(replacements.Values)
             .OrderBy(mod => mod.Id, StringComparer.Ordinal)
             .ThenBy(mod => mod.Path, StringComparer.Ordinal)
             .ThenBy(mod => mod.Version, StringComparer.Ordinal)
             .ToArray();
-        issues.AddRange(DependencyIssues(inventory, final, replacements, audit: false));
+        issues.AddRange(DependencyIssues(inventory, final, replacements, removed, audit: false));
         return new(selected, final, issues.ToArray());
     }
 
@@ -81,11 +88,11 @@ internal static class UpdatePlanner
         var active = inventory.Mods.Where(mod => inventory.CanLoad(mod.Side) && !IsDisabled(inventory, mod)
                 && (!inventory.Local || mod.Ready))
             .OrderBy(mod => mod.Id, StringComparer.Ordinal).ToArray();
-        return new([], active, DependencyIssues(inventory, active, new(StringComparer.Ordinal), audit: true));
+        return new([], active, DependencyIssues(inventory, active, new(StringComparer.Ordinal), [], audit: true));
     }
 
     private static UpdatePlanIssue[] DependencyIssues(Inventory inventory, Installed[] final,
-        Dictionary<string, Installed> replacements, bool audit)
+        Dictionary<string, Installed> replacements, HashSet<string> removed, bool audit)
     {
         var issues = new List<UpdatePlanIssue>();
         var finalById = final.ToLookup(mod => mod.Id, StringComparer.Ordinal);
@@ -107,7 +114,7 @@ internal static class UpdatePlanner
 
         foreach (var mod in final.Where(mod => !replacements.ContainsKey(mod.Id)))
             foreach (var (dependency, requirement) in mod.Dependencies.OrderBy(entry => entry.Key, StringComparer.Ordinal))
-                if (replacements.ContainsKey(dependency))
+                if (replacements.ContainsKey(dependency) || removed.Contains(dependency))
                     CheckDependency(mod, dependency, requirement);
 
         return issues.ToArray();
@@ -131,7 +138,9 @@ internal static class UpdatePlanner
                 issues.Add(Failure(UpdatePlanIssueKind.Duplicate, $"Multiple installed copies use the ID {dependency}."));
             else if (providers.SingleOrDefault() is not { } provider)
             {
-                if (HasDisabledSelection(inventory, dependency))
+                if (removed.Contains(dependency))
+                    issues.Add(Failure(UpdatePlanIssueKind.RemovedDependency, $"You selected {dependency} for removal."));
+                else if (HasDisabledSelection(inventory, dependency))
                     issues.Add(Failure(UpdatePlanIssueKind.Disabled, $"{dependency} has a disabled ID or version."));
                 else if (inventory.Pins.Contains(dependency))
                     issues.Add(Failure(UpdatePlanIssueKind.Pinned, $"{dependency} is pinned."));
@@ -173,6 +182,21 @@ internal static class UpdatePlanner
         if (HasDisabledSelection(inventory, id))
             return new(UpdatePlanIssueKind.Disabled, id, $"{id} has a disabled ID or version.");
         return null;
+    }
+
+    // A disabled or inactive ZIP may be removed. Updating one stays refused in CheckCandidate.
+    private static UpdatePlanIssue? CheckRemoval(Inventory inventory, int installed, string id, VerifiedCandidate[] selected)
+    {
+        if (id is "game" or "creative" or "survival" or UpdaterService.ModId)
+            return new(UpdatePlanIssueKind.InvalidCandidate, id, $"{id} cannot be changed by this updater.");
+        if (inventory.OtherSources.Contains(id))
+            return new(UpdatePlanIssueKind.InvalidCandidate, id, $"{id} is not active from this profile’s Mods folder.");
+        if (inventory.Pins.Contains(id))
+            return new(UpdatePlanIssueKind.Pinned, id, $"{id} is pinned.");
+        if (installed > 1 || selected.Any(candidate => candidate.ModId == id))
+            return new(UpdatePlanIssueKind.Duplicate, id, installed > 1
+                ? $"More than one installed mod uses the ID {id}." : $"Select only one change for {id}.");
+        return installed == 0 ? new(UpdatePlanIssueKind.InvalidCandidate, id, $"{id} is not installed.") : null;
     }
 
     private static bool HasDisabledSelection(Inventory inventory, string id) =>

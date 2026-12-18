@@ -134,7 +134,7 @@ public sealed class UpdateFileFlowTests : IDisposable
 
         using var next = new UpdaterService(new Catalog());
         var loaded = selected.Members.Select(item =>
-            new Installed(item.ModId, item.ModId, item.CandidateVersion, side, item.CandidatePath, [], true)).ToArray();
+            new Installed(item.ModId, item.ModId, item.CandidateVersion!, side, item.CandidatePath!, [], true)).ToArray();
         var partial = before with { Mods = [loaded[0], before.Find("other")!] };
         Assert.DoesNotContain("accept", (await Run(next, partial, "observe", id)).Actions!);
         await Run(next, partial, "accept", id);
@@ -258,6 +258,138 @@ public sealed class UpdateFileFlowTests : IDisposable
         Assert.Equal(hash, Archive.Hash(disabled.Path));
     }
 
+    [Theory]
+    [InlineData("server")]
+    [InlineData("client")]
+    public async Task ARemovalDownloadsNothingAndWorksThroughVerifyArmAndKeep(string side)
+    {
+        var before = InstalledMods("1.0.0", side);
+        var removed = before.Find("probe")!;
+        var other = before.Find("other")!;
+        var hash = Archive.Hash(removed.Path);
+        var otherHash = Archive.Hash(other.Path);
+        using var server = new UpdaterService(new Offline());
+        var verified = await Run(server, before, new UpdateRequest
+        {
+            Action = "plan",
+            Targets = [new() { ModId = "probe", Kind = "remove", Version = "1.0.0" }]
+        });
+        Assert.Equal("Verified", verified.TrialState);
+        Assert.Contains("probe · 1.0.0 → Removed", verified.Text);
+        Assert.Contains("Removed mod. Restore if missing", verified.RecoveryInstructions);
+        Assert.Contains(removed.Path, verified.RecoveryInstructions);
+        Assert.Equal(hash, Archive.Hash(removed.Path));
+        var journal = new ModSetJournal(before.StatePath, [Root]);
+        var member = Assert.Single(journal.Read()!.Members);
+        Assert.Equal((removed.Path, hash, "1.0.0"), (member.OriginalPath, member.OriginalHash, member.OriginalVersion));
+        Assert.True(member.Removal);
+        Assert.Empty(Directory.GetFiles(journal.TrialDirectory(verified.TrialId)));
+
+        var id = verified.TrialId;
+        Assert.Equal("Verified", (await Run(server, before, "recheck", id)).TrialState);
+        Assert.Equal("Armed", (await Run(server, before, "arm", id)).TrialState);
+        Assert.False(File.Exists(removed.Path));
+        Assert.Equal(hash, Archive.Hash(journal.Archived(id, "probe")));
+
+        var after = before with { Mods = [other] };
+        using var next = new UpdaterService(new Offline());
+        Assert.Contains("accept", (await Run(next, after, "observe", id)).Actions!);
+        Assert.Equal("Accepted", (await Run(next, after, "accept", id)).TrialState);
+        Assert.False(File.Exists(removed.Path));
+        Assert.Equal(hash, Archive.Hash(journal.Archived(id, "probe")));
+        Assert.Equal(otherHash, Archive.Hash(other.Path));
+    }
+
+    [Fact]
+    public async Task AnUpdateAndARemovalRollBackTogetherAfterRestart()
+    {
+        var before = InstalledMods("1.0.0");
+        var previous = before.Find("probe")!;
+        var removed = before.Find("other")!;
+        var hash = Archive.Hash(removed.Path);
+        using var server = new UpdaterService(new Catalog());
+        var verified = await Run(server, before, new UpdateRequest
+        {
+            Action = "plan",
+            Targets = [new() { ModId = "probe", ReleaseId = 12 }, new() { ModId = "other", Kind = "remove" }]
+        });
+        Assert.Equal("Verified", verified.TrialState);
+        var id = verified.TrialId;
+        Assert.Equal("Armed", (await Run(server, before, "arm", id)).TrialState);
+        var candidate = Assert.Single(Directory.GetFiles(Root, "moddb-*.zip"));
+        Assert.True(File.Exists(previous.Path));
+        Assert.False(File.Exists(removed.Path));
+
+        var loaded = new Installed("probe", "Probe", "2.0.0", "server", candidate, [], true);
+        using var next = new UpdaterService(new Catalog());
+        var after = before with { Mods = [previous with { Ready = false }, loaded] };
+        var rollback = await Run(next, after, "rollback", id);
+        Assert.Equal("RollbackAwaitingRestart", rollback.TrialState);
+        Assert.Contains("other · Removed → 1.0.0", rollback.Text);
+        Assert.False(File.Exists(candidate));
+        Assert.Equal(hash, Archive.Hash(removed.Path));
+        Assert.Equal("1.0.0", Archive.Verify(previous.Path).Version);
+        using var restored = new UpdaterService(new Catalog());
+        Assert.Equal("Restored", (await Run(restored, before, "observe", id)).TrialState);
+    }
+
+    [Theory]
+    [InlineData("pinned")]
+    [InlineData(UpdaterService.ModId)]
+    [InlineData("game")]
+    public async Task ProtectedModsCannotBeRemoved(string id)
+    {
+        var before = InstalledMods("1.0.0") with { Pins = ["pinned"] };
+        using var service = new UpdaterService(new Offline());
+        var request = new UpdateRequest { Action = "plan", Targets = [new() { ModId = id, Kind = "remove" }] };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(service, before, request));
+        Assert.Null(new ModSetJournal(before.StatePath, [Root]).Read());
+    }
+
+    [Fact]
+    public async Task MyModsCanRemoveAnInactiveDisabledZipButStillRefusesToUpdateIt()
+    {
+        var inventory = InstalledMods("1.0.0", "client");
+        var disabled = inventory.Find("other")!;
+        var hash = Archive.Hash(disabled.Path);
+        var profile = ClientInventory.IncludeInactive(inventory with
+        {
+            Mods = [inventory.Find("probe")!],
+            Disabled = ["other@1.0.0"]
+        }, CancellationToken.None);
+        using var service = new UpdaterService(new Catalog(side: "client"));
+        var update = new UpdateRequest { Action = "plan", Targets = [new() { ModId = "other", ReleaseId = 12 }] };
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(service, profile, update));
+
+        var verified = await Run(service, profile, new UpdateRequest
+        {
+            Action = "plan",
+            Targets = [new() { ModId = "other", Kind = "remove", Version = "1.0.0" }]
+        });
+        Assert.Equal("Verified", verified.TrialState);
+        Assert.Equal("Armed", (await Run(service, profile, "arm", verified.TrialId)).TrialState);
+        Assert.False(File.Exists(disabled.Path));
+        var journal = new ModSetJournal(profile.StatePath, [Root]);
+        Assert.Equal(hash, Archive.Hash(journal.Archived(verified.TrialId, "other")));
+        Assert.Equal("Cancelled", (await Run(service, profile, "cancel", verified.TrialId)).TrialState);
+        Assert.Equal(hash, Archive.Hash(disabled.Path));
+    }
+
+    [Fact]
+    public async Task AStaleRemovalIsRefusedBeforeAnyRecordIsWritten()
+    {
+        var before = InstalledMods("1.0.0");
+        using var service = new UpdaterService(new Offline());
+        var stale = await Run(service, before, new UpdateRequest
+        {
+            Action = "plan",
+            Targets = [new() { ModId = "probe", Kind = "remove", Version = "0.9.0" }]
+        });
+        Assert.Contains("changed since review", stale.Text);
+        Assert.Null(new ModSetJournal(before.StatePath, [Root]).Read());
+        Assert.True(File.Exists(before.Find("probe")!.Path));
+    }
+
     private static Task<UpdaterResult> Run(UpdaterService service, Inventory inventory, string action, Guid id) =>
         Run(service, inventory, new UpdateRequest { Action = action }, id);
 
@@ -315,6 +447,13 @@ public sealed class UpdateFileFlowTests : IDisposable
             };
             return Task.FromResult(new HttpResponseMessage { Content = content });
         }
+    }
+
+    // A removal must not reach ModDB at all.
+    private sealed class Offline : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel) =>
+            throw new InvalidOperationException("Unexpected request " + request.RequestUri);
     }
 
     public void Dispose() => Directory.Delete(folder, recursive: true);

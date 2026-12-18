@@ -3,9 +3,11 @@ using System.Text.Json.Serialization;
 
 namespace ModDbUpdater;
 
+// A member with no original is an install. A member with no candidate is a removal.
 internal sealed record ModSetMember(string ModId, string? OriginalVersion, string? OriginalPath, string? OriginalHash,
-    string CandidateVersion, string CandidatePath, string CandidateHash, int ReleaseId, int FileId = 0)
+    string? CandidateVersion, string? CandidatePath, string? CandidateHash, int ReleaseId, int FileId = 0)
 {
+    internal bool Removal => CandidatePath is null;
     internal bool Downgrade => OriginalPath is not null && ModDb.Stable(OriginalVersion, out var before)
         && ModDb.Stable(CandidateVersion, out var after) && after.CompareTo(before) < 0;
 }
@@ -21,7 +23,8 @@ internal sealed record ModSetTrial(int SchemaVersion, Guid Id, ModSetMember[] Me
 
 internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string> effectiveRoots)
 {
-    private const int SchemaVersion = 2;
+    // Schema 3 adds removals. Schema 2 records stay readable and keep their version.
+    private const int SchemaVersion = 3;
     private const int RecordLimit = 256 * 1024;
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -88,7 +91,8 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
         RequireExpectedRoots(trial);
         foreach (var member in trial.Members)
         {
-            if (Paths.Exists(member.CandidatePath) || Paths.Exists(Archived(trial.Id, member.ModId))) return false;
+            if (member.CandidatePath is not null && Paths.Exists(member.CandidatePath)
+                || Paths.Exists(Archived(trial.Id, member.ModId))) return false;
             if (member.OriginalPath is not null)
                 TrialJournal.Expect(member.OriginalPath, member.OriginalHash!);
         }
@@ -194,15 +198,16 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
     {
         foreach (var item in trial.Members)
         {
-            TrialJournal.ExpectAbsent(item.CandidatePath);
             TrialJournal.ExpectAbsent(Archived(trial.Id, item.ModId));
-            TrialJournal.Expect(Staged(trial.Id, item.ModId), item.CandidateHash);
+            if (item.Removal) continue;
+            TrialJournal.ExpectAbsent(item.CandidatePath!);
+            TrialJournal.Expect(Staged(trial.Id, item.ModId), item.CandidateHash!);
         }
         var cancelled = Record(trial, TrialPhase.Cancelled, boot);
-        foreach (var item in trial.Members)
+        foreach (var item in trial.Members.Where(item => !item.Removal))
         {
             var path = Staged(trial.Id, item.ModId);
-            TrialJournal.Expect(path, item.CandidateHash);
+            TrialJournal.Expect(path, item.CandidateHash!);
             File.Delete(path);
         }
         Paths.SyncDirectory(TrialDirectory(trial.Id));
@@ -215,14 +220,14 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
         // A preview build kept an entire directory, plus a second copy of every
         // download. Leave both intact. Import only the selected originals needed
         // for future rollback, and use separate paths for withdrawn ZIPs.
-        var active = trial.Members.Any(item => Paths.Exists(item.CandidatePath));
+        var active = trial.Members.Any(item => Paths.Exists(item.CandidatePath!));
         var backup = trial.Evidence.ReplacementRoot!;
         if (active)
         {
             Paths.RequireUnlinked(backup);
             foreach (var item in trial.Members)
             {
-                TrialJournal.Expect(item.CandidatePath, item.CandidateHash);
+                TrialJournal.Expect(item.CandidatePath!, item.CandidateHash!);
                 if (item.OriginalPath is null) continue;
                 TrialJournal.ExpectAbsent(item.OriginalPath);
                 var source = Path.Combine(backup, Path.GetFileName(item.OriginalPath));
@@ -288,7 +293,7 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
     private void Validate(ModSetTrial trial)
     {
         var evidence = trial.Evidence;
-        if (trial.SchemaVersion is not (1 or SchemaVersion) || trial.Id == Guid.Empty || trial.Boot == Guid.Empty
+        if (trial.SchemaVersion is not (1 or 2 or SchemaVersion) || trial.Id == Guid.Empty || trial.Boot == Guid.Empty
             || !Enum.IsDefined(trial.Phase) || evidence is null || !Canonical(evidence.ActiveRoot)
             || trial.SchemaVersion == 1 && (trial.Imported
                 || evidence.ReplacementRoot != Path.Combine(TrialDirectory(trial.Id), "replacement")
@@ -296,15 +301,15 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
                 || evidence.Original?.Identity is null || evidence.Replacement?.Identity is null
                 || evidence.Original.Identity == evidence.Replacement.Identity
                 || !ValidHash(evidence.Original.Hash) || !ValidHash(evidence.Replacement.Hash))
-            || trial.SchemaVersion == SchemaVersion && (evidence != new ModSetEvidence(evidence.ActiveRoot)
+            || trial.SchemaVersion >= 2 && (evidence != new ModSetEvidence(evidence.ActiveRoot)
                 || trial.Imported && trial.Phase == TrialPhase.Verified)
             || trial.EffectiveRoots is null || trial.EffectiveRoots.Any(root => !Canonical(root))
             || !trial.EffectiveRoots.Contains(evidence.ActiveRoot, Paths.Comparer))
             throw new IOException($"Invalid update record. Check {JournalPath}.");
-        ValidateMembers(trial.Members, evidence.ActiveRoot, trial.Id);
+        ValidateMembers(trial.Members, evidence.ActiveRoot, trial.Id, removals: trial.SchemaVersion == SchemaVersion);
     }
 
-    private static void ValidateMembers(ModSetMember[]? members, string activeRoot, Guid id)
+    private static void ValidateMembers(ModSetMember[]? members, string activeRoot, Guid id, bool removals)
     {
         if (members is not { Length: > 0 and <= OperatorView.PlanLimit } || !Canonical(activeRoot))
             throw new IOException("Missing mods or an invalid Mods folder in the update record.");
@@ -312,14 +317,24 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
         var slots = new HashSet<string>(Paths.Comparer);
         foreach (var member in members)
         {
-            if (member is null || !ValidId(member.ModId) || !ids.Add(member.ModId) || member.ReleaseId <= 0
-                || !ModDb.Stable(member.CandidateVersion, out var target) || !ValidHash(member.CandidateHash)
-                || member.CandidatePath != CandidatePath(activeRoot, id, member.ModId) || !slots.Add(member.CandidatePath))
+            if (member is null || !ValidId(member.ModId) || !ids.Add(member.ModId))
                 throw new IOException("The update record contains an invalid or duplicate download.");
-            if (member.OriginalPath is null && member.OriginalHash is null && member.OriginalVersion is null)
+            var target = default(ProperVersion.SemVer);
+            if (member.Removal)
+            {
+                // A removal is an original with no download. Every candidate field stays empty.
+                if (!removals || member.CandidateVersion is not null || member.CandidateHash is not null
+                    || member.ReleaseId != 0 || member.FileId != 0)
+                    throw new IOException("The update record contains an invalid removal.");
+            }
+            else if (member.ReleaseId <= 0 || !ModDb.Stable(member.CandidateVersion, out target)
+                || !ValidHash(member.CandidateHash) || member.CandidatePath != CandidatePath(activeRoot, id, member.ModId)
+                || !slots.Add(member.CandidatePath))
+                throw new IOException("The update record contains an invalid or duplicate download.");
+            else if (member.OriginalPath is null && member.OriginalHash is null && member.OriginalVersion is null)
                 continue;
             if (!ValidSlot(member.OriginalPath, activeRoot) || !ValidHash(member.OriginalHash)
-                || !ModDb.Stable(member.OriginalVersion, out var current) || current.CompareTo(target) == 0
+                || !ModDb.Stable(member.OriginalVersion, out var current) || !member.Removal && current.CompareTo(target) == 0
                 || !slots.Add(member.OriginalPath!))
                 throw new IOException("The update record contains an invalid or duplicate original.");
         }
