@@ -259,13 +259,16 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
 
     // Compare the disabled list with what the loader actually loaded at startup.
     // The client reads its list on every world load. The server reads its own only at startup.
+    // A ZIP that was not disabled at load was skipped for another reason, such as a duplicate ID. Its status says why.
     internal static string State(Inventory inventory, Installed mod) =>
         (DisabledList.Disables(inventory.Disabled, mod.Id, mod.Version), mod.Loaded) switch
         {
             (false, true) => "Enabled",
             (true, false) => "Disabled",
             (true, true) => inventory.Local ? "Disabled on next world load" : "Disabled on next restart",
-            _ => inventory.Local ? "Enabled on next world load" : "Enabled on next restart"
+            _ when DisabledList.Disables(inventory.LoadDisabled, mod.Id, mod.Version) =>
+                inventory.Local ? "Enabled on next world load" : "Enabled on next restart",
+            _ => ""
         };
 
     private sealed record Row(CheckKey Key, Installed Mod, string? Status, string Detail, string State,

@@ -24,7 +24,7 @@ internal static class ClientInventory
     // ModLoader.Mods omits disabled and shadowed ZIPs. Read those manifests once off the game
     // thread so a disabled ZIP neither disappears from Installed nor counts as a running dependency.
     // A server lists only ZIPs disabled now or at boot. Any other unknown ZIP stays a refusal.
-    internal static Inventory IncludeInactive(Inventory inventory, CancellationToken cancel, string[]? bootDisabled = null)
+    internal static Inventory IncludeInactive(Inventory inventory, CancellationToken cancel)
     {
         inventory.RequireProfileRoot();
         if (inventory.Local) Paths.RequireUnlinked(inventory.Roots.Single());
@@ -52,7 +52,7 @@ internal static class ClientInventory
                 if (originals.TryGetValue(file, out var original) && original.Id == info.Id
                     && original.Version == info.Version && OriginalMatches(file, original.Hash)) continue;
                 if (!inventory.Local && !DisabledList.Disables(inventory.Disabled, info.Id, info.Version)
-                    && !DisabledList.Disables(bootDisabled ?? [], info.Id, info.Version)) continue;
+                    && !DisabledList.Disables(inventory.LoadDisabled, info.Id, info.Version)) continue;
                 entries.Add(new(info.Id, info.Id, info.Version, info.Side, file, info.Dependencies.ToArray(), false, Loaded: false));
             }
             catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException)

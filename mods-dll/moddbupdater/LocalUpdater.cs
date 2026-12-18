@@ -13,6 +13,8 @@ internal sealed class LocalUpdater : IDisposable
     private readonly UpdaterService service = new();
     private readonly CancellationTokenSource lifetime = new();
     private readonly ServerModsDialog dialog;
+    // This system starts with the world, after the loader read the list.
+    private readonly string[] loadDisabled = ClientSettings.DisabledMods.ToArray();
     private Task<Inventory>? inventory;
     private int sequence;
     private volatile bool closed;
@@ -54,7 +56,7 @@ internal sealed class LocalUpdater : IDisposable
             var (mods, skipped, version) = UpdaterSystem.ReadLoaded(api, loader);
             var options = api.LoadModConfig<ClientOptions>("moddbupdater-client.json");
             var current = ClientInventory.FromLoader(mods, loader.ModSearchPaths, ClientSettings.DisabledMods.ToArray(),
-                options?.PinnedMods ?? [], GamePaths.DataPath, version, skipped);
+                options?.PinnedMods ?? [], GamePaths.DataPath, version, skipped) with { LoadDisabled = loadDisabled };
             var token = lifetime.Token;
             return inventory = Task.Run(async () =>
             {

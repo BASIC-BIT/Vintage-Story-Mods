@@ -403,7 +403,7 @@ public sealed class UpdaterSystem : ModSystem
             try
             {
                 // The loader lists only enabled mods. Read the config-disabled ZIPs off the game thread.
-                var current = scan ? ClientInventory.IncludeInactive(inventory, CancellationToken.None, bootDisabled) : inventory;
+                var current = scan ? ClientInventory.IncludeInactive(inventory, CancellationToken.None) : inventory;
                 if (request.Action == "installed") installedSnapshot = current;
                 result = await updater.Execute(current, request, trialId, () => CheckOnServerThread(api, allowed),
                     ServerList.Editable ? edit => OnServerThread(api, () => DisabledList.Apply(() => !disposed && allowed(),
@@ -456,7 +456,7 @@ public sealed class UpdaterSystem : ModSystem
             .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).ToArray();
         return new Inventory(enabled, roots,
             disabled, options.PinnedMods ?? [],
-            Path.GetFullPath(GamePaths.DataPath), version, worldTicked, skipped);
+            Path.GetFullPath(GamePaths.DataPath), version, worldTicked, skipped) { LoadDisabled = bootDisabled };
     }
 
     // Capture game state only on the game thread. I/O and HTTP run on a worker.

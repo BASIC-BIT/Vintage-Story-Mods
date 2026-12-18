@@ -18,6 +18,8 @@ internal sealed record Inventory(Installed[] Mods, string[] Roots, string[] Disa
     internal string[] OtherSources { get; init; } = [];
     // IDs in an unfinished file change. Installed rows offer them no actions.
     internal string[] Pending { get; init; } = [];
+    // The disabled list the loader read at world load or server boot. Only its entries can be enabled pending a load.
+    internal string[] LoadDisabled { get; init; } = [];
     internal bool Local => Target == ModTarget.Client;
     internal string Machine => Local ? "game" : "server";
     internal string Denied => Local ? "The world closed. Reopen My Mods to check your files." : "Server control permission is required.";
