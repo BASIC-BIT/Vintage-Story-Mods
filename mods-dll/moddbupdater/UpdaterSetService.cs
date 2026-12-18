@@ -115,10 +115,6 @@ internal sealed partial class UpdaterService
                 var package = ReadArchiveMetadata(entry);
                 if (!seenIds.Add(package.Id))
                     throw new InvalidOperationException($"More than one ZIP provides {package.Id}. Review {entry}.");
-                // A server's loader lists only enabled mods. A config-disabled ZIP stays put, and CheckPermittedMod refuses its ID.
-                if (!tracked.Contains(entry) && (inventory.Disabled.Contains(package.Id)
-                    || inventory.Disabled.Contains($"{package.Id}@{package.Version}")))
-                    continue;
                 var original = tracked[entry].SingleOrDefault()
                     ?? throw new InvalidOperationException($"The ZIP does not match the running inventory. Review {entry} or restart the {inventory.Machine}.");
                 if (package.Id != original.Id || package.Version != original.Version || package.Side != original.Side
@@ -228,9 +224,12 @@ internal sealed partial class UpdaterService
         ? inventory.Ready && inventory.Mods.All(mod => mod.Id != item.ModId)
         : Matches(inventory, item.ModId, item.CandidateVersion!, item.CandidatePath!));
 
+    // A disabled original never loads. Back in place and still disabled, it is as it was.
     private static bool SetOriginalLoaded(Inventory inventory, ModSetTrial trial) => inventory.Ready && trial.Members.All(item =>
         item.OriginalPath is null ? inventory.Mods.All(mod => mod.Id != item.ModId)
-            : Matches(inventory, item.ModId, item.OriginalVersion!, item.OriginalPath));
+            : Matches(inventory, item.ModId, item.OriginalVersion!, item.OriginalPath)
+            || DisabledList.Disables(inventory.Disabled, item.ModId, item.OriginalVersion!) && inventory.Mods.Any(mod =>
+                mod.Id == item.ModId && mod.Version == item.OriginalVersion && !mod.Loaded && Paths.Comparer.Equals(mod.Path, item.OriginalPath)));
 
     private UpdaterResult SetStatus(Inventory inventory, ModSetJournal journal, ModSetTrial trial)
     {

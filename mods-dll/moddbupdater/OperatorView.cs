@@ -120,6 +120,10 @@ internal static class OperatorView
         action is "download" or "install" or "plan" or "arm" or "discard" or "cancel" or "accept"
             or "rollback" or "resume" or "close-recovery";
 
+    // My Mods caches its inventory. Keeping an upgrade archives a ZIP, and a list change alters every row state.
+    internal static bool RefreshesInventory(string action) =>
+        action is "accept" or "resume" or "close-recovery" or "disable" or "enable";
+
     internal static string FailureMessage(string action, string reason) => ChangesFiles(action)
         ? $"{reason}\nRefresh update status before you retry." : reason;
 

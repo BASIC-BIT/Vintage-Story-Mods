@@ -180,7 +180,7 @@ internal static class UpdatePlanner
         if (inventory.Pins.Contains(id))
             return new(UpdatePlanIssueKind.Pinned, id, $"{id} is pinned.");
         if (HasDisabledSelection(inventory, id))
-            return new(UpdatePlanIssueKind.Disabled, id, $"{id} has a disabled ID or version.");
+            return new(UpdatePlanIssueKind.Disabled, id, $"{id} is disabled. Enable it before updating.");
         return null;
     }
 
@@ -199,9 +199,7 @@ internal static class UpdatePlanner
         return installed == 0 ? new(UpdatePlanIssueKind.InvalidCandidate, id, $"{id} is not installed.") : null;
     }
 
-    private static bool HasDisabledSelection(Inventory inventory, string id) =>
-        inventory.Disabled.Any(key => key == id || key.StartsWith(id + "@", StringComparison.Ordinal));
+    private static bool HasDisabledSelection(Inventory inventory, string id) => DisabledList.Mentions(inventory.Disabled, id);
 
-    private static bool IsDisabled(Inventory inventory, Installed mod) =>
-        inventory.Disabled.Contains(mod.Id) || inventory.Disabled.Contains($"{mod.Id}@{mod.Version}");
+    private static bool IsDisabled(Inventory inventory, Installed mod) => DisabledList.Disables(inventory.Disabled, mod.Id, mod.Version);
 }

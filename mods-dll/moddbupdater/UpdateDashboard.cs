@@ -194,8 +194,8 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
     {
         var counts = inventory.Mods.CountBy(mod => mod.Id).ToDictionary(pair => pair.Key, pair => pair.Value);
         var pins = inventory.Pins.ToHashSet(StringComparer.Ordinal);
-        var disabled = inventory.Disabled.Select(key => key.Split('@', 2)[0]).ToHashSet(StringComparer.Ordinal);
         var roots = inventory.Roots.ToHashSet(Paths.Comparer);
+        var mods = Path.Combine(inventory.DataPath, "Mods");
         var stableGame = ModDb.Stable(inventory.Game, out _);
         return inventory.Mods.Where(mod => mod.Id is not ("game" or "survival" or "creative" or UpdaterService.ModId))
             .OrderBy(mod => mod.Name, StringComparer.OrdinalIgnoreCase)
@@ -206,7 +206,8 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
                     _ when !inventory.CanLoad(mod.Side) => ("Blocked", inventory.Local ? "Server only." : "Client only."),
                     _ when pins.Contains(mod.Id) => ("Pinned", "Pinned in the updater config."),
                     _ when counts[mod.Id] > 1 => ("Blocked", "Multiple installed sources have this mod ID."),
-                    _ when disabled.Contains(mod.Id) => ("Blocked", "This mod has a disabled version."),
+                    _ when DisabledList.Mentions(inventory.Disabled, mod.Id) =>
+                        ("Blocked", "This mod has a disabled entry. Enable it before updating."),
                     _ when inventory.Local && (!mod.Ready || inventory.OtherSources.Contains(mod.Id)) =>
                         ("Blocked", "This ZIP isn’t active in this world."),
                     _ when !mod.Path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
@@ -217,7 +218,13 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
                         ("Blocked", "The installed mod and game must both have stable version numbers."),
                     _ => ((string?)null, "")
                 };
-                return new Row(new(mod.Id, mod.Version, inventory.Game, mod.Path, inventory.Target), mod, status, detail);
+                // The service repeats every check before acting. These only decide which buttons to show.
+                var managed = !pins.Contains(mod.Id) && counts[mod.Id] == 1 && !inventory.OtherSources.Contains(mod.Id)
+                    && !inventory.Pending.Contains(mod.Id) && mod.Path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
+                    && Paths.Comparer.Equals(Path.GetDirectoryName(mod.Path), mods);
+                return new Row(new(mod.Id, mod.Version, inventory.Game, mod.Path, inventory.Target), mod, status, detail,
+                    State(inventory, mod), managed, managed && !DisabledList.Disables(inventory.Disabled, mod.Id, mod.Version),
+                    managed && DisabledList.Mentions(inventory.Disabled, mod.Id));
             }).ToArray();
     }
 
@@ -242,11 +249,26 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
             CheckedAt = result?.CheckedAt.ToString("O", CultureInfo.InvariantCulture) ?? "",
             Stale = result?.Stale ?? false,
             GameAdvisory = result is { Stale: false } ? result.Advisory : "",
-            ReusedCheck = result is not null && result.Revision < revision
+            ReusedCheck = result is not null && result.Revision < revision,
+            State = row.State,
+            CanRemove = row.CanRemove,
+            CanDisable = row.CanDisable,
+            CanEnable = row.CanEnable
         };
     }
 
-    private sealed record Row(CheckKey Key, Installed Mod, string? Status, string Detail);
+    // Compare the disabled list with what the loader actually loaded at startup.
+    internal static string State(Inventory inventory, Installed mod) =>
+        (DisabledList.Disables(inventory.Disabled, mod.Id, mod.Version), mod.Loaded) switch
+        {
+            (false, true) => "Enabled",
+            (true, false) => "Disabled",
+            (true, true) => "Disabled on next restart",
+            _ => "Enabled on next restart"
+        };
+
+    private sealed record Row(CheckKey Key, Installed Mod, string? Status, string Detail, string State,
+        bool CanRemove, bool CanDisable, bool CanEnable);
     private readonly record struct CheckKey(string Id, string Version, string Game, string Path, ModTarget Target);
     private sealed record CheckResult(string Status, string Version, string Detail,
         DateTimeOffset CheckedAt, DateTimeOffset LastAttempt, bool Stale, long Revision, int ReleaseId = 0, string Preview = "", string Advisory = "", Release? Installed = null);

@@ -19,7 +19,7 @@ After a new permission grant, open the pause menu for a few seconds to refresh a
 
 The shortcuts also work when the panel doesn’t fit. Rebind them in Controls. The updater starts with a world, so it isn’t available from the main menu. Open **?** for the walkthrough. **Mods by BASIC** opens Browse with the contributor filter set to BASIC across game versions. **Reset** returns to the normal search.
 
-**My Mods** manages client and universal ZIPs directly in the profile’s Mods folder. The game’s own files, extra search paths and per-server downloads are outside its scope. An inactive ZIP can appear in Installed without being eligible for changes. A universal mod may require a matching server version. Check the mod description before installing it. A server operator cannot use Server Mods to change a player’s local files.
+**My Mods** manages client and universal ZIPs directly in the profile’s Mods folder. The game’s own files, extra search paths and per-server downloads are outside its scope. A disabled or inactive ZIP still appears in Installed. It can be enabled or removed, not updated. A universal mod may require a matching server version. Check the mod description before installing it. A server operator cannot use Server Mods to change a player’s local files.
 
 If a dedicated server and your game run on the same PC with the same data folder, My Mods and Server Mods change one Mods folder while keeping separate records. Checks for duplicate IDs and unknown ZIPs catch most conflicting changes, but nothing guards the folder as a whole. Give the dedicated server its own data path, or use only one of the two windows.
 
@@ -68,9 +68,22 @@ The updater cannot detect undeclared incompatibilities, broken code, or changes 
 4. Confirm **Load on next restart** to put only the selected ZIPs in place. A normal update leaves the previous ZIP in Mods until you keep the new one. A downgrade archives the newer ZIP before restart. A removal archives its ZIP before restart too, so the mod no longer loads. A new install simply adds its ZIP.
 5. Restart the game or server and return to a world. **Keep changes** becomes available once the world starts with all selected versions. **Undo changes** before a restart or **Roll back** after one restores only the selected files. Mods you added later and edits to other files stay where they are.
 
-A removal downloads nothing. Verification records the ZIP’s path and SHA-256 and checks that no remaining mod requires it. If one does, the report lists it under **Required by**. Select those mods for removal too, or deselect the removal. The updater never adds them for you. My Mods can remove a disabled or inactive ZIP in its Mods folder. Server Mods can’t see a config-disabled ZIP yet, so it can’t remove one. Updating a disabled mod stays blocked.
+A removal downloads nothing. Verification records the ZIP’s path and SHA-256 and checks that no remaining mod requires it. If one does, the report lists it under **Required by**. Select those mods for removal too, or deselect the removal. The updater never adds them for you. Both windows can remove a disabled ZIP in the data Mods folder, and My Mods can also remove an inactive one. If you roll back the removal of a disabled mod, it comes back disabled. Updating a disabled mod stays blocked until you enable it.
 
 The updater checks the entire selection before moving anything. It moves one ZIP at a time, so a crash can leave a partial selection. Wait for **Ready for next restart** before restarting. The updater never finishes interrupted moves on its own, for a selection or a single mod. Once the world starts, it moves the new ZIPs back out of Mods and keeps the previous files. **Status** says whether another restart is needed. To try again, download and verify the changes again. If the files don’t match the record, follow the recovery instructions below.
+
+## Disable or enable a mod
+
+**Disable** and **Enable** use the game’s own disabled list, so the game’s Mods screen and the updater always agree. They change a setting, not a file. Nothing is downloaded or moved, and the change applies as soon as you confirm. Choose the opposite action to reverse it.
+
+- Disable adds `modid@version` for the installed ZIP. Enable removes every entry for that mod: the bare ID and each `modid@version`, including entries for versions no longer installed.
+- My Mods saves the list in `clientsettings.json`. The change takes effect the next time you load or join a world. You don’t need to restart the game.
+- Server Mods changes the running server’s list and lets the server save `serverconfig.json` itself. The change takes effect on the next server restart. If a later game version hides this list from mods, the updater refuses and changes nothing. Edit `DisabledMods` in `serverconfig.json` with the server stopped.
+- Until then, Installed shows **Disabled on next restart** or **Enabled on next restart**. A disabled mod that isn’t loaded shows as **Disabled**.
+- Disable is refused while an enabled mod still requires the mod. The message lists those mods. Disable or remove them first. Enable is refused while one of the mod’s own dependencies is missing or disabled, and the message names it.
+- Neither action works for the updater itself, the built-in mods, pinned IDs, mods from another folder or a server download, or a mod in an unfinished change. Finish or undo the change in **Status** first.
+
+In My Mods, joining a server that ships the same `modid@version` loads it for that session even when it’s disabled. A server download of a matching version can also clear its entry from the list. Check Installed after joining.
 
 ## Optional server console
 

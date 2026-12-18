@@ -32,6 +32,7 @@ public sealed class UpdateRequest
     [ProtoMember(18)] public string Cursor { get; set; } = "";
     [ProtoMember(19)] public string[] LookupIds { get; set; } = [];
     [ProtoMember(20)] public bool HasCatalogFilters { get; set; }
+    [ProtoMember(21)] public string Version { get; set; } = "";
 }
 
 [ProtoContract]
@@ -54,6 +55,11 @@ public sealed class InstalledModEntry
     [ProtoMember(15)] public int InstalledReleaseId { get; set; }
     [ProtoMember(16)] public string Published { get; set; } = "";
     [ProtoMember(17)] public string InstalledNotes { get; set; } = "";
+    // Enabled, Disabled, Disabled on next restart or Enabled on next restart.
+    [ProtoMember(18)] public string State { get; set; } = "";
+    [ProtoMember(19)] public bool CanRemove { get; set; }
+    [ProtoMember(20)] public bool CanDisable { get; set; }
+    [ProtoMember(21)] public bool CanEnable { get; set; }
 }
 
 [ProtoContract]
@@ -150,11 +156,12 @@ public sealed class UpdaterSystem : ModSystem
     private const string Permission = "controlserver";
     private static readonly string[] Actions = [
         "installed", "metadata", "checkall", "check", "browse", "details", "versions", "review", "download", "install",
-        "plan", "status", "arm", "recheck",
+        "plan", "status", "arm", "recheck", "disable", "enable",
         "cancel", "discard", "accept", "rollback", "resume", "close-recovery"
     ];
 
     private ICoreServerAPI? server;
+    private string[] bootDisabled = [];
     private IServerNetworkChannel? serverChannel;
     private UpdaterService? service;
     private Inventory? installedSnapshot;
@@ -167,6 +174,8 @@ public sealed class UpdaterSystem : ModSystem
         if (api.World is not ServerMain dedicated || dedicated.IsDedicatedServer == false) return;
         server = api;
         service = new UpdaterService();
+        // The loader read this list before mods started. A ZIP disabled at boot is not running even if enabled since.
+        bootDisabled = ServerList.Entries?.GetValue(dedicated.Config.WorldConfig) is IEnumerable<string> entries ? entries.ToArray() : [];
         serverChannel = api.Network.RegisterChannel(Channel)
             .RegisterMessageType<UpdateRequest>()
             .RegisterMessageType<UpdateResponse>()
@@ -334,6 +343,9 @@ public sealed class UpdaterSystem : ModSystem
                 && request.Targets.Select(target => target.ModId).Distinct().Count() == request.Targets.Length,
             "review" => ModDb.ValidId(request.ModId) && request.ReleaseId >= 0,
             "download" or "install" => ModDb.ValidId(request.ModId) && request.ReleaseId > 0,
+            "disable" => ModDb.ValidId(request.ModId) && request.ReleaseId == 0
+                && request.Version is { Length: > 0 and <= 80 } && !request.Version.Contains('@'),
+            "enable" => ModDb.ValidId(request.ModId) && request.ReleaseId == 0 && request.Version?.Length == 0,
             "installed" or "checkall" or "status" => true,
             _ => Guid.TryParseExact(request.TrialId, "N", out _)
         };
@@ -359,7 +371,7 @@ public sealed class UpdaterSystem : ModSystem
 
     private void Run(UpdateRequest request, Func<bool> allowed, Action<UpdaterResult> reply)
     {
-        if (server is not { } api || service is not { } updater) return;
+        if (server is not { } api || service is not { } updater || api.World is not ServerMain world) return;
         Inventory inventory;
         try
         {
@@ -380,7 +392,16 @@ public sealed class UpdaterSystem : ModSystem
             UpdaterResult result;
             try
             {
-                result = await updater.Execute(inventory, request, trialId, () => CheckOnServerThread(api, allowed));
+                // The loader lists only enabled mods. Read the config-disabled ZIPs off the game thread.
+                var current = ClientInventory.IncludeInactive(inventory, CancellationToken.None, bootDisabled);
+                result = await updater.Execute(current, request, trialId, () => CheckOnServerThread(api, allowed),
+                    ServerList.Editable ? edit => OnServerThread(api, () => DisabledList.Apply(() => !disposed && allowed(),
+                        () => (List<string>?)ServerList.Entries!.GetValue(world.Config.WorldConfig), list =>
+                        {
+                            // The game's own save path writes serverconfig.json on its next tick.
+                            ServerList.Entries!.SetValue(world.Config.WorldConfig, list);
+                            ServerList.SaveFlag!.SetValue(world, true);
+                        }, edit)) : null);
             }
             catch (Exception ex)
             {
@@ -398,10 +419,16 @@ public sealed class UpdaterSystem : ModSystem
         });
     }
 
-    private Task<bool> CheckOnServerThread(ICoreServerAPI api, Func<bool> allowed)
+    private Task<bool> CheckOnServerThread(ICoreServerAPI api, Func<bool> allowed) => OnServerThread(api, () => !disposed && allowed());
+
+    private static Task<T> OnServerThread<T>(ICoreServerAPI api, Func<T> work)
     {
-        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        api.Event.EnqueueMainThreadTask(() => completion.TrySetResult(!disposed && allowed()), "moddbupdater-authorize");
+        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.Event.EnqueueMainThreadTask(() =>
+        {
+            try { completion.TrySetResult(work()); }
+            catch (Exception error) { completion.TrySetException(error); }
+        }, "moddbupdater-authorize");
         return completion.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
@@ -411,7 +438,7 @@ public sealed class UpdaterSystem : ModSystem
             throw new InvalidOperationException("The server mod loader does not expose its active search paths.");
         var (enabled, skipped, version) = ReadLoaded(api, loader);
         var options = api.LoadModConfig<UpdaterOptions>("moddbupdater.json") ?? new();
-        var disabledField = typeof(StartServerArgs).GetField("DisabledMods", BindingFlags.Instance | BindingFlags.NonPublic)
+        var disabledField = ServerList.Entries
             ?? throw new InvalidOperationException("The server does not expose its effective disabled mod list.");
         var disabled = disabledField.GetValue(world.Config.WorldConfig) switch
         {
@@ -449,6 +476,16 @@ public sealed class UpdaterSystem : ModSystem
         disposed = true;
         service?.Dispose();
         client?.Dispose();
+    }
+
+    // The server's disabled list and its save flag are internal to the game. Resolve them once, on the server only.
+    private static class ServerList
+    {
+        internal static readonly FieldInfo? Entries = typeof(StartServerArgs).GetField("DisabledMods",
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        internal static readonly FieldInfo? SaveFlag = typeof(ServerMain).GetField("ConfigNeedsSaving",
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        internal static readonly bool Editable = Entries?.FieldType == typeof(List<string>) && SaveFlag?.FieldType == typeof(bool);
     }
 
     private sealed class UpdaterOptions

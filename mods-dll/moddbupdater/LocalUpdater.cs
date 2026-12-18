@@ -118,7 +118,7 @@ internal sealed class LocalUpdater : IDisposable
                 var current = await snapshot;
                 if (closed) return;
                 Guid.TryParseExact(request.TrialId, "N", out var trial);
-                result = await service.Execute(current, request, trial, MayChange);
+                result = await service.Execute(current, request, trial, MayChange, EditDisabledList);
             }
             catch (Exception ex)
             {
@@ -134,8 +134,7 @@ internal sealed class LocalUpdater : IDisposable
             api.Event.EnqueueMainThreadTask(() =>
             {
                 if (closed) return;
-                // Keeping a higher version archives its older, inactive fallback ZIP.
-                if (request.Action is "accept" or "resume" or "close-recovery") inventory = null;
+                if (OperatorView.RefreshesInventory(request.Action)) inventory = null;
                 var response = UpdaterSystem.Response(request, result);
                 if (request.Action == "metadata")
                 {
@@ -148,6 +147,27 @@ internal sealed class LocalUpdater : IDisposable
     }
 
     private Task<bool> MayChange() => Task.FromResult(!closed);
+
+    // Like the game's Mods screen: edit the live list, then force the save. Assigning the same
+    // list back doesn't mark settings dirty, so a plain save would skip it. In single-player the
+    // built-in server holds this same list instance, and Server Mods doesn't run there.
+    private Task<bool?> EditDisabledList(Func<List<string>, bool> edit)
+    {
+        var completion = new TaskCompletionSource<bool?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.Event.EnqueueMainThreadTask(() =>
+        {
+            try
+            {
+                completion.TrySetResult(DisabledList.Apply(() => !closed, () => ClientSettings.DisabledMods, list =>
+                {
+                    ClientSettings.DisabledMods = list;
+                    ClientSettings.Inst.Save(force: true);
+                }, edit));
+            }
+            catch (Exception error) { completion.TrySetException(error); }
+        }, "moddbupdater-my-mods-list");
+        return completion.Task.WaitAsync(lifetime.Token);
+    }
 
     public void Dispose()
     {

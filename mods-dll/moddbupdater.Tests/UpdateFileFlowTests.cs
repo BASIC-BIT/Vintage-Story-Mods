@@ -242,16 +242,18 @@ public sealed class UpdateFileFlowTests : IDisposable
     [Fact]
     public async Task ServerBatchLeavesAConfigDisabledZipAloneButStillRejectsAnUnknownOne()
     {
-        // The server loader lists only enabled mods, so a disabled ZIP is absent from its inventory.
+        // The server loader lists only enabled mods. Its disk scan adds the disabled ZIP, never an unknown one.
         var inventory = InstalledMods("1.0.0");
         var disabled = inventory.Find("other")!;
         var hash = Archive.Hash(disabled.Path);
         var running = inventory with { Mods = [inventory.Find("probe")!] };
         var plan = new UpdateRequest { Action = "plan", Targets = [new() { ModId = "probe", ReleaseId = 12 }] };
         using var service = new UpdaterService(new Catalog());
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(service, running, plan));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Run(service, ClientInventory.IncludeInactive(running, CancellationToken.None, []), plan));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(service, running with { Disabled = ["other@1.0.0"] }, plan));
 
-        var server = running with { Disabled = ["other@1.0.0"] };
+        var server = ClientInventory.IncludeInactive(running with { Disabled = ["other@1.0.0"] }, CancellationToken.None, []);
         var verified = await Run(service, server, plan);
         Assert.Equal("Verified", verified.TrialState);
         Assert.Equal("Armed", (await Run(service, server, "arm", verified.TrialId)).TrialState);
@@ -388,6 +390,300 @@ public sealed class UpdateFileFlowTests : IDisposable
         Assert.Contains("changed since review", stale.Text);
         Assert.Null(new ModSetJournal(before.StatePath, [Root]).Read());
         Assert.True(File.Exists(before.Find("probe")!.Path));
+    }
+
+    [Theory]
+    [InlineData("server", "next server restart")]
+    [InlineData("client", "next world load")]
+    public async Task DisableWritesTheVersionEntryAndEnableClearsEveryEntryForTheMod(string side, string timing)
+    {
+        var before = InstalledMods("1.0.0", side);
+        var hashes = before.Mods.Select(mod => Archive.Hash(mod.Path)).ToArray();
+        var settings = new Settings(["probe@0.9.0", "probeextra@1.0.0"]);
+        using var service = new UpdaterService(new Offline());
+        var disabled = await Switch(service, before, settings, "disable", "probe", "1.0.0");
+        Assert.Equal(["probe@0.9.0", "probeextra@1.0.0", "probe@1.0.0"], settings.Entries);
+        Assert.Equal(1, settings.Saves);
+        Assert.Contains(timing, disabled.Text);
+        Assert.Equal("Disabled on next restart", disabled.Presentation!.Heading);
+        var row = disabled.InstalledMods!.Single(mod => mod.Id == "probe");
+        Assert.Equal(("Disabled on next restart", false, true, true), (row.State, row.CanDisable, row.CanEnable, row.CanRemove));
+
+        var off = before with { Disabled = settings.Entries.ToArray() };
+        var enabled = await Switch(service, off, settings, "enable", "probe");
+        Assert.Equal(["probeextra@1.0.0"], settings.Entries);
+        Assert.Equal(2, settings.Saves);
+        Assert.Contains("No restart is needed", enabled.Text);
+        Assert.Equal("Enabled", enabled.InstalledMods!.Single(mod => mod.Id == "probe").State);
+        Assert.Equal(hashes, before.Mods.Select(mod => Archive.Hash(mod.Path)));
+        Assert.False(Directory.Exists(State) && Directory.EnumerateFileSystemEntries(State).Any());
+    }
+
+    [Fact]
+    public async Task RepeatingAChangeAnswersWithTheCurrentStateWithoutSaving()
+    {
+        var before = InstalledMods("1.0.0") with { Disabled = ["probe"] };
+        var settings = new Settings(["probe"]);
+        using var service = new UpdaterService(new Offline());
+        var again = await Switch(service, before, settings, "disable", "probe", "1.0.0");
+        Assert.Contains("already disabled", again.Text);
+        var other = await Switch(service, before, settings, "enable", "other");
+        Assert.Contains("isn’t disabled", other.Text);
+        Assert.Equal("Enabled", other.Presentation!.Heading);
+        Assert.Equal(0, settings.Saves);
+        Assert.Equal(["probe"], settings.Entries);
+    }
+
+    [Fact]
+    public async Task TheServerFailsClosedWhenTheGameHidesItsDisabledList()
+    {
+        var before = InstalledMods("1.0.0");
+        using var service = new UpdaterService(new Offline());
+        var result = await service.Execute(before, new UpdateRequest { Action = "disable", ModId = "probe", Version = "1.0.0" },
+            default, () => Task.FromResult(true));
+        Assert.Equal("This game version doesn’t let mods change the server’s disabled list. Edit DisabledMods in serverconfig.json with the server stopped.", result.Text);
+        Assert.True(File.Exists(before.Find("probe")!.Path));
+    }
+
+    [Fact]
+    public async Task AccessRevokedBeforeTheEditChangesNothing()
+    {
+        var before = InstalledMods("1.0.0");
+        var settings = new Settings([]) { Allowed = false };
+        using var service = new UpdaterService(new Offline());
+        var result = await Switch(service, before, settings, "disable", "probe", "1.0.0");
+        Assert.Equal(before.Denied, result.Text);
+        Assert.Empty(settings.Entries);
+        Assert.Equal(0, settings.Saves);
+    }
+
+    [Theory]
+    [InlineData(UpdaterService.ModId)]
+    [InlineData("game")]
+    [InlineData("pinned")]
+    [InlineData("remote")]
+    [InlineData("missing")]
+    [InlineData("stale")]
+    [InlineData("selected")]
+    [InlineData("single")]
+    public async Task ProtectedAbsentAndPendingModsCannotBeSwitched(string reason)
+    {
+        var before = InstalledMods("1.0.0", "client") with { Pins = ["pinned"], OtherSources = ["remote"] };
+        var id = reason switch { "stale" or "selected" or "single" => "probe", _ => reason };
+        if (reason is UpdaterService.ModId or "game")
+            before = before with { Mods = [.. before.Mods, new Installed(reason, reason, "1.0.0", "universal", Path.Combine(Root, reason + ".zip"), [], true)] };
+        using var service = new UpdaterService(new Catalog(side: "client"));
+        if (reason == "selected")
+        {
+            var plan = await Run(service, before, new UpdateRequest { Action = "plan", Targets = [new() { ModId = "probe", Kind = "remove" }] });
+            Assert.Equal("Verified", plan.TrialState);
+        }
+        if (reason == "single")
+            Assert.Equal("Verified", (await Run(service, before, new UpdateRequest { Action = "download", ModId = "probe", ReleaseId = 12 })).TrialState);
+        var settings = new Settings([]);
+        foreach (var action in reason == "stale" ? ["disable"] : new[] { "disable", "enable" })
+        {
+            var request = new UpdateRequest { Action = action, ModId = id, Version = action == "enable" ? "" : reason == "stale" ? "0.9.0" : "1.0.0" };
+            var result = await Run(service, before, request, settings);
+            Assert.True(result.Presentation?.Heading is "Can’t disable" or "Can’t enable", result.Text);
+        }
+        Assert.Empty(settings.Entries);
+        Assert.Equal(0, settings.Saves);
+    }
+
+    [Fact]
+    public async Task DisablingARequiredModNamesTheModsThatNeedIt()
+    {
+        var before = WithDependency(InstalledMods("1.0.0"), "other", "probe");
+        var settings = new Settings([]);
+        using var service = new UpdaterService(new Offline());
+        var result = await Switch(service, before, settings, "disable", "probe", "1.0.0");
+        Assert.Equal("Can’t disable", result.Presentation!.Heading);
+        Assert.Contains("Required by other", result.Text);
+        Assert.Empty(settings.Entries);
+
+        // A dependant that is itself disabled stays off, so it no longer blocks.
+        var off = before with { Disabled = ["other@1.0.0"] };
+        Assert.Contains("disabled", (await Switch(service, off, settings, "disable", "probe", "1.0.0")).Text);
+        Assert.Equal(["probe@1.0.0"], settings.Entries);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EnablingAModNamesItsMissingOrDisabledDependencies(bool present)
+    {
+        var before = WithDependency(InstalledMods("1.0.0", "client"), "other", "probe");
+        if (!present) before = before with { Mods = [before.Find("other")!] };
+        before = before with { Disabled = present ? ["other@1.0.0", "probe@1.0.0"] : ["other@1.0.0"] };
+        var settings = new Settings(before.Disabled.ToList());
+        using var service = new UpdaterService(new Offline());
+        var result = await Switch(service, before, settings, "enable", "other");
+        Assert.Equal("Can’t enable", result.Presentation!.Heading);
+        Assert.Contains("other requires probe", result.Text);
+        Assert.Contains(present ? "probe has a disabled ID or version" : "Select a compatible version of probe", result.Text);
+        Assert.Equal(0, settings.Saves);
+    }
+
+    [Fact]
+    public async Task InstalledRowsShowTheFourLoadStatesAndTheActionsEachAllows()
+    {
+        var before = InstalledMods("1.0.0");
+        var path = (string id) => Path.Combine(Root, id + ".zip");
+        foreach (var id in new[] { "third", "fourth" }) File.WriteAllBytes(path(id), Package(id, "1.0.0"));
+        var inventory = before with
+        {
+            Mods = [
+                before.Find("probe")!,
+                before.Find("other")!,
+                new Installed("third", "third", "1.0.0", "server", path("third"), [], false, Loaded: false),
+                new Installed("fourth", "fourth", "1.0.0", "server", path("fourth"), [], false, Loaded: false)
+            ],
+            Disabled = ["other@1.0.0", "third"]
+        };
+        using var service = new UpdaterService(new Offline());
+        var rows = (await Run(service, inventory, new UpdateRequest { Action = "installed" })).InstalledMods!.ToDictionary(row => row.Id);
+        Assert.Equal(("Enabled", true, false, true), Flags(rows["probe"]));
+        Assert.Equal(("Disabled on next restart", false, true, true), Flags(rows["other"]));
+        Assert.Equal(("Disabled", false, true, true), Flags(rows["third"]));
+        Assert.Equal(("Enabled on next restart", true, false, true), Flags(rows["fourth"]));
+        Assert.Equal("Blocked", rows["other"].Status);
+        Assert.Contains("Enable it before updating", rows["third"].CheckDetail);
+
+        static (string, bool, bool, bool) Flags(InstalledModEntry row) => (row.State, row.CanDisable, row.CanEnable, row.CanRemove);
+    }
+
+    [Fact]
+    public async Task RowsOfferNothingForAModInAPendingChange()
+    {
+        var before = InstalledMods("1.0.0");
+        using var service = new UpdaterService(new Offline());
+        await Run(service, before, new UpdateRequest { Action = "plan", Targets = [new() { ModId = "probe", Kind = "remove" }] });
+        var rows = (await Run(service, before, new UpdateRequest { Action = "installed" })).InstalledMods!.ToDictionary(row => row.Id);
+        Assert.False(rows["probe"].CanDisable || rows["probe"].CanEnable || rows["probe"].CanRemove);
+        Assert.True(rows["other"].CanDisable && rows["other"].CanRemove);
+    }
+
+    [Fact]
+    public async Task UpdatingADisabledModStillPointsAtEnable()
+    {
+        var before = InstalledMods("1.0.0") with { Disabled = ["probe@1.0.0"] };
+        using var service = new UpdaterService(new Catalog());
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Run(service, before, new UpdateRequest { Action = "download", ModId = "probe", ReleaseId = 12 }));
+        Assert.Contains("Enable it before updating", error.Message);
+    }
+
+    [Fact]
+    public async Task TheServerSeesAConfigDisabledZipAndCanRemoveIt()
+    {
+        var before = InstalledMods("1.0.0");
+        var disabled = before.Find("other")!;
+        var hash = Archive.Hash(disabled.Path);
+        var running = before with { Mods = [before.Find("probe")!], Disabled = ["other@1.0.0"] };
+        var server = ClientInventory.IncludeInactive(running, CancellationToken.None, []);
+        var listed = server.Find("other")!;
+        Assert.Equal((disabled.Path, false, false), (listed.Path, listed.Ready, listed.Loaded));
+        using var service = new UpdaterService(new Offline());
+        Assert.Equal("Disabled", (await Run(service, server, new UpdateRequest { Action = "installed" }))
+            .InstalledMods!.Single(row => row.Id == "other").State);
+
+        var verified = await Run(service, server, new UpdateRequest
+        {
+            Action = "plan",
+            Targets = [new() { ModId = "other", Kind = "remove", Version = "1.0.0" }]
+        });
+        Assert.Equal("Verified", verified.TrialState);
+        Assert.Equal("Armed", (await Run(service, server, "arm", verified.TrialId)).TrialState);
+        Assert.False(File.Exists(disabled.Path));
+        using var next = new UpdaterService(new Offline());
+        var after = ClientInventory.IncludeInactive(running, CancellationToken.None, []);
+        Assert.Equal("Accepted", (await Run(next, after, "accept", verified.TrialId)).TrialState);
+        Assert.Equal(hash, Archive.Hash(new ModSetJournal(before.StatePath, [Root]).Archived(verified.TrialId, "other")));
+    }
+
+    [Fact]
+    public async Task TheServerScanKeepsAZipEnabledSinceStartupButStillSkipsAnUnknownOne()
+    {
+        var before = InstalledMods("1.0.0");
+        var running = before with { Mods = [before.Find("probe")!] };
+        var unknown = ClientInventory.IncludeInactive(running, CancellationToken.None, []);
+        Assert.Null(unknown.Find("other"));
+        var enabled = ClientInventory.IncludeInactive(running, CancellationToken.None, ["other@1.0.0"]);
+        using var service = new UpdaterService(new Offline());
+        Assert.Equal("Enabled on next restart", (await Run(service, enabled, new UpdateRequest { Action = "installed" }))
+            .InstalledMods!.Single(row => row.Id == "other").State);
+    }
+
+    [Fact]
+    public async Task RollingBackTheRemovalOfADisabledModEndsRestored()
+    {
+        var inventory = InstalledMods("1.0.0", "client");
+        var disabled = inventory.Find("other")!;
+        var profile = ClientInventory.IncludeInactive(inventory with
+        {
+            Mods = [inventory.Find("probe")!],
+            Disabled = ["other@1.0.0"]
+        }, CancellationToken.None);
+        using var service = new UpdaterService(new Offline());
+        var verified = await Run(service, profile, new UpdateRequest
+        {
+            Action = "plan",
+            Targets = [new() { ModId = "other", Kind = "remove", Version = "1.0.0" }]
+        });
+        var id = verified.TrialId;
+        Assert.Equal("Armed", (await Run(service, profile, "arm", id)).TrialState);
+        using var next = new UpdaterService(new Offline());
+        var removed = ClientInventory.IncludeInactive(inventory with { Mods = [inventory.Find("probe")!], Disabled = ["other@1.0.0"] },
+            CancellationToken.None);
+        Assert.Equal("RollbackAwaitingRestart", (await Run(next, removed, "rollback", id)).TrialState);
+        Assert.True(File.Exists(disabled.Path));
+        using var restarted = new UpdaterService(new Offline());
+        var back = ClientInventory.IncludeInactive(inventory with { Mods = [inventory.Find("probe")!], Disabled = ["other@1.0.0"] },
+            CancellationToken.None);
+        Assert.Equal("Restored", (await Run(restarted, back, "observe", id)).TrialState);
+    }
+
+    [Fact]
+    public async Task SinglePlayerSharesOneListSoAChangeAppliesOnce()
+    {
+        // The built-in server holds the client's list instance. Only My Mods runs there, but a
+        // second editor on the same list must see the first change and leave it alone.
+        var before = InstalledMods("1.0.0", "client");
+        var shared = new Settings([]);
+        var server = new Settings(shared.Entries);
+        using var service = new UpdaterService(new Offline());
+        await Switch(service, before, shared, "disable", "probe", "1.0.0");
+        var again = await Switch(service, before, server, "disable", "probe", "1.0.0");
+        Assert.Contains("already disabled", again.Text);
+        Assert.Equal(["probe@1.0.0"], shared.Entries);
+        Assert.Equal((1, 0), (shared.Saves, server.Saves));
+    }
+
+    private static Inventory WithDependency(Inventory inventory, string owner, string dependency) => inventory with
+    {
+        Mods = inventory.Mods.Select(mod => mod.Id == owner
+            ? mod with { Dependencies = [new(dependency, "")] } : mod).ToArray()
+    };
+
+    private static Task<UpdaterResult> Switch(UpdaterService service, Inventory inventory, Settings settings,
+        string action, string id, string version = "") =>
+        Run(service, inventory, new UpdateRequest { Action = action, ModId = id, Version = version }, settings);
+
+    private static Task<UpdaterResult> Run(UpdaterService service, Inventory inventory, UpdateRequest request, Settings settings) =>
+        service.Execute(inventory, request, default, () => Task.FromResult(true), settings.Editor);
+
+    // Stands in for the game's live list and its forced save.
+    private sealed class Settings(List<string> entries)
+    {
+        internal List<string> Entries = entries;
+        internal int Saves;
+        internal bool Allowed = true;
+        internal DisabledListEditor Editor => edit => Task.FromResult(DisabledList.Apply(() => Allowed, () => Entries, list =>
+        {
+            Entries = list;
+            Saves++;
+        }, edit));
     }
 
     private static Task<UpdaterResult> Run(UpdaterService service, Inventory inventory, string action, Guid id) =>

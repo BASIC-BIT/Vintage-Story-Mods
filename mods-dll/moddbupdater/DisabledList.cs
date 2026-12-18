@@ -1,0 +1,38 @@
+namespace ModDbUpdater;
+
+// Edits the game's live disabled list on its main thread and saves it once if it changed.
+// Null means access ended before the edit. A missing editor means this game hides the list.
+internal delegate Task<bool?> DisabledListEditor(Func<List<string>, bool> edit);
+
+// The game's own entries: "id@version" disables one ZIP, a bare "id" every copy. Matching is ordinal, like the loader.
+internal static class DisabledList
+{
+    internal static bool Disables(IEnumerable<string> entries, string id, string version) =>
+        entries.Any(key => key == id || key == $"{id}@{version}");
+
+    internal static bool Mentions(IEnumerable<string> entries, string id) => entries.Any(key => Matches(key, id));
+
+    internal static bool Disable(List<string> entries, string id, string version)
+    {
+        if (Disables(entries, id, version)) return false;
+        entries.Add($"{id}@{version}");
+        return true;
+    }
+
+    // Stale entries for versions no longer installed go too.
+    internal static bool Enable(List<string> entries, string id) => entries.RemoveAll(key => Matches(key, id)) > 0;
+
+    // Runs on the game's main thread, right after the access check.
+    internal static bool? Apply(Func<bool> allowed, Func<List<string>?> read, Action<List<string>> save,
+        Func<List<string>, bool> edit)
+    {
+        if (!allowed()) return null;
+        var entries = read() ?? [];
+        if (!edit(entries)) return false;
+        save(entries);
+        return true;
+    }
+
+    private static bool Matches(string? key, string id) =>
+        key is not null && (key == id || key.StartsWith(id + "@", StringComparison.Ordinal));
+}

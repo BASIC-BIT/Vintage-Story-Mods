@@ -94,14 +94,15 @@ internal sealed partial class UpdaterService
         }
     }
 
-    // A disabled mod may be removed, never updated.
+    // A disabled mod may be removed or switched on and off, never updated.
     private static void CheckPermittedMod(Inventory inventory, string id, bool removal = false)
     {
         if (inventory.OtherSources.Contains(id))
             throw new InvalidOperationException("This mod is supplied by a server or another folder. My Mods leaves it alone.");
-        if (id is "game" or "creative" or "survival" or ModId || inventory.Pins.Contains(id)
-            || !removal && inventory.Disabled.Any(key => key == id || key.StartsWith(id + "@", StringComparison.Ordinal)))
-            throw new InvalidOperationException("Built-in, pinned, updater, and version-disabled IDs are ineligible.");
+        if (id is "game" or "creative" or "survival" or ModId || inventory.Pins.Contains(id))
+            throw new InvalidOperationException("Built-in, pinned and updater IDs are ineligible.");
+        if (!removal && DisabledList.Mentions(inventory.Disabled, id))
+            throw new InvalidOperationException("This mod is disabled. Enable it before updating.");
     }
 
     private static string CheckAbsent(Inventory inventory, string id, string? armedCandidate = null)
@@ -128,6 +129,31 @@ internal sealed partial class UpdaterService
             if (current.Id != provider.Id || current.Version != provider.Version || current.Side != provider.Side)
                 throw new InvalidOperationException($"The dependency ZIP changed since startup. Restart or review {provider.Path}.");
             ScanForDuplicates(inventory, provider.Id, provider.Path, null);
+        }
+    }
+
+    // Mods in an unfinished file change: verified, armed, awaiting keep or rollback, or mid-move.
+    private static string[] Pending(Trial? single, ModSetTrial? set) =>
+    [
+        .. single is not null && !Closed(single) ? [single.ModId] : Array.Empty<string>(),
+        .. set is not null && !ModSetJournal.IsTerminal(set) ? set.Members.Select(item => item.ModId) : []
+    ];
+
+    private static Inventory WithPending(Inventory inventory)
+    {
+        try
+        {
+            return inventory with
+            {
+                Pending = Pending(new TrialJournal(inventory.StatePath, inventory.InRoots).Read(),
+                    new ModSetJournal(inventory.StatePath, inventory.Roots).Read())
+            };
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
+            or System.Text.Json.JsonException)
+        {
+            // An unreadable record could cover any mod. Status explains the problem.
+            return inventory with { Pending = inventory.Mods.Select(mod => mod.Id).ToArray() };
         }
     }
 

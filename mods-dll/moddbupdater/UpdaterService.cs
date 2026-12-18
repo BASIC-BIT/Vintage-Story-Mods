@@ -4,8 +4,9 @@ using ProperVersion;
 
 namespace ModDbUpdater;
 
+// Loaded is false for a ZIP found on disk that the running loader skipped, such as a disabled one.
 internal sealed record Installed(string Id, string Name, string Version, string Side, string Path,
-    KeyValuePair<string, string>[] Dependencies, bool Ready);
+    KeyValuePair<string, string>[] Dependencies, bool Ready, bool Loaded = true);
 
 // The owning process chooses the target. It is never a field in the network protocol.
 internal enum ModTarget { Server, Client }
@@ -15,6 +16,8 @@ internal sealed record Inventory(Installed[] Mods, string[] Roots, string[] Disa
 {
     // IDs active only in a server download or another search root must not be installed over.
     internal string[] OtherSources { get; init; } = [];
+    // IDs in an unfinished file change. Installed rows offer them no actions.
+    internal string[] Pending { get; init; } = [];
     internal bool Local => Target == ModTarget.Client;
     internal string Machine => Local ? "game" : "server";
     internal string Denied => Local ? "The world closed. Reopen My Mods to check your files." : "Server control permission is required.";
@@ -63,8 +66,9 @@ internal sealed partial class UpdaterService : IDisposable
         dashboard = new UpdateDashboard(modDb);
     }
 
+    // The editor changes the game's own disabled list. Null means this game hides it.
     internal async Task<UpdaterResult> Execute(Inventory inventory, UpdateRequest request,
-        Guid trialId, Func<Task<bool>> mayMutate)
+        Guid trialId, Func<Task<bool>> mayMutate, DisabledListEditor? editor = null)
     {
         var (action, id, releaseId) = (request.Action, request.ModId, request.ReleaseId);
         inventory.RequireProfileRoot();
@@ -73,11 +77,12 @@ internal sealed partial class UpdaterService : IDisposable
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(36));
-            var details = await dashboard.Lookup(inventory, request.LookupIds, timeout.Token, retry: id.Length > 0);
+            var details = await dashboard.Lookup(WithPending(inventory), request.LookupIds, timeout.Token, retry: id.Length > 0);
             return new("", InstalledMods: details);
         }
         if (action is "installed" or "checkall" or "check")
         {
+            inventory = WithPending(inventory);
             using var check = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             check.CancelAfter(TimeSpan.FromMinutes(2));
             var rows = action == "installed" ? dashboard.Snapshot(inventory, queueDetails: true)
@@ -203,6 +208,8 @@ internal sealed partial class UpdaterService : IDisposable
             var setPending = set is not null && !ModSetJournal.IsTerminal(set);
             if (singlePending && setPending)
                 return new("Two updates are unfinished. Review both saved records before changing files.");
+            if (action is "disable" or "enable")
+                return await Switch(inventory, request, Pending(trial, set), editor);
             if (action == "plan")
                 return singlePending || setPending
                     ? new("Finish the pending changes before verifying more mods.")

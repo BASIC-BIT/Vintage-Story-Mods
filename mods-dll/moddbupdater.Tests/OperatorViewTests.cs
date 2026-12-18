@@ -140,6 +140,34 @@ public sealed class OperatorViewTests
     }
 
     [Fact]
+    public void DisableNamesAnInstalledVersionAndEnableOnlyAnId()
+    {
+        UpdateRequest Switch(string action, string id, string version = "", int release = 0) =>
+            new() { Action = action, ModId = id, Version = version, ReleaseId = release };
+        Assert.True(UpdaterSystem.ValidRequest(Switch("disable", "alpha", "1.0.0")));
+        Assert.True(UpdaterSystem.ValidRequest(Switch("enable", "alpha")));
+        Assert.False(UpdaterSystem.ValidRequest(Switch("disable", "alpha")));
+        Assert.False(UpdaterSystem.ValidRequest(Switch("disable", "alpha", "1.0.0@2")));
+        Assert.False(UpdaterSystem.ValidRequest(Switch("disable", "alpha", new string('1', 81))));
+        Assert.False(UpdaterSystem.ValidRequest(Switch("disable", "Alpha", "1.0.0")));
+        Assert.False(UpdaterSystem.ValidRequest(Switch("disable", "alpha", "1.0.0", 5)));
+        Assert.False(UpdaterSystem.ValidRequest(Switch("enable", "alpha", "1.0.0")));
+        Assert.False(UpdaterSystem.ValidRequest(Switch("enable", "")));
+        Assert.False(UpdaterSystem.ValidRequest(new() { Action = "disable", ModId = "alpha", Version = null! }));
+    }
+
+    [Theory]
+    [InlineData("disable", true)]
+    [InlineData("enable", true)]
+    [InlineData("accept", true)]
+    [InlineData("installed", false)]
+    [InlineData("arm", false)]
+    public void MyModsRereadsItsInventoryAfterAListChangeOrKeep(string action, bool refresh)
+    {
+        Assert.Equal(refresh, OperatorView.RefreshesInventory(action));
+    }
+
+    [Fact]
     public void SingleConsoleDownloadAndGroupedSyntaxStayDistinct()
     {
         var request = UpdaterSystem.ConsoleRequest("download", "alpha", "32");
