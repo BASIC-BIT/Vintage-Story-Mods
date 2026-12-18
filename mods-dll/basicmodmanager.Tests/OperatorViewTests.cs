@@ -5,6 +5,26 @@ namespace BasicModManager.Tests;
 public sealed class OperatorViewTests
 {
     [Fact]
+    public void AnOldPreviewFolderCountsAsUnfinishedOnlyWithARecord()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "bmm-legacy-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Assert.False(UpdaterSystem.HasUnfinishedChange(folder));
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, "history.json"), "[]");
+            Assert.False(UpdaterSystem.HasUnfinishedChange(folder));
+            foreach (var record in new[] { "pending.json", "pending-set.json" })
+            {
+                File.WriteAllText(Path.Combine(folder, record), "");
+                Assert.True(UpdaterSystem.HasUnfinishedChange(folder));
+                File.Delete(Path.Combine(folder, record));
+            }
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    [Fact]
     public void LongDiscussionPostsWrapWithoutDroppingTextOrSplittingCharacters()
     {
         var measured = new List<string>();
