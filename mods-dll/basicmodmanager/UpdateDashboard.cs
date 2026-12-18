@@ -197,14 +197,14 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
         var roots = inventory.Roots.ToHashSet(Paths.Comparer);
         var mods = Path.Combine(inventory.DataPath, "Mods");
         var stableGame = ModDb.Stable(inventory.Game, out _);
-        return inventory.Mods.Where(mod => mod.Id is not ("game" or "survival" or "creative" or UpdaterService.ModId))
+        return inventory.Mods.Where(mod => mod.Id is not ("game" or "survival" or "creative" or UpdaterService.ModId or UpdaterService.LegacyModId))
             .OrderBy(mod => mod.Name, StringComparer.OrdinalIgnoreCase)
             .Select(mod =>
             {
                 var (status, detail) = mod switch
                 {
                     _ when !inventory.CanLoad(mod.Side) => ("Blocked", inventory.Local ? "Server only." : "Client only."),
-                    _ when pins.Contains(mod.Id) => ("Pinned", "Pinned in the updater config."),
+                    _ when pins.Contains(mod.Id) => ("Pinned", "Pinned in the BASIC Mod Manager config."),
                     _ when counts[mod.Id] > 1 => ("Blocked", "Multiple installed sources have this mod ID."),
                     _ when DisabledList.Mentions(inventory.Disabled, mod.Id) =>
                         ("Blocked", "This mod has a disabled entry. Enable it before updating."),

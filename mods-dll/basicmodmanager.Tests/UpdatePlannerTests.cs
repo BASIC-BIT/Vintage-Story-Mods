@@ -88,6 +88,7 @@ public sealed class UpdatePlannerTests
     [InlineData("creative", nameof(UpdatePlanIssueKind.InvalidCandidate))]
     [InlineData("survival", nameof(UpdatePlanIssueKind.InvalidCandidate))]
     [InlineData("basicmodmanager", nameof(UpdatePlanIssueKind.InvalidCandidate))]
+    [InlineData("moddbupdater", nameof(UpdatePlanIssueKind.InvalidCandidate))]
     [InlineData("pinned", nameof(UpdatePlanIssueKind.Pinned))]
     [InlineData("disabled", nameof(UpdatePlanIssueKind.Disabled))]
     [InlineData("duplicate", nameof(UpdatePlanIssueKind.Duplicate))]
@@ -230,6 +231,7 @@ public sealed class UpdatePlannerTests
     [InlineData("creative", nameof(UpdatePlanIssueKind.InvalidCandidate))]
     [InlineData("survival", nameof(UpdatePlanIssueKind.InvalidCandidate))]
     [InlineData("basicmodmanager", nameof(UpdatePlanIssueKind.InvalidCandidate))]
+    [InlineData("moddbupdater", nameof(UpdatePlanIssueKind.InvalidCandidate))]
     [InlineData("remote", nameof(UpdatePlanIssueKind.InvalidCandidate))]
     [InlineData("absent", nameof(UpdatePlanIssueKind.InvalidCandidate))]
     [InlineData("pinned", nameof(UpdatePlanIssueKind.Pinned))]
@@ -238,7 +240,7 @@ public sealed class UpdatePlannerTests
     public void IneligibleRemovalsAreBlocked(string id, string kind)
     {
         var inventory = Server(Local("duplicate", "1.0.0"), Local("duplicate", "2.0.0"), Local("pinned", "1.0.0"),
-            Local("basicmodmanager", "1.0.0"), Local("selected", "1.0.0")) with
+            Local("basicmodmanager", "1.0.0"), Local("moddbupdater", "1.0.0"), Local("selected", "1.0.0")) with
         { Pins = ["pinned"], OtherSources = ["remote"] };
 
         var result = UpdatePlanner.Validate(inventory, id == "selected" ? [Candidate(id, "2.0.0")] : [], [id]);

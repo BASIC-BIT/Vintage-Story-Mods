@@ -173,8 +173,8 @@ internal static class UpdatePlanner
             || (original is not null && original.Side != manifest.Side))
             return new(UpdatePlanIssueKind.InvalidCandidate, id, $"The verified ZIP for {id} does not match an eligible exact release.");
 
-        if (id is "game" or "creative" or "survival" or UpdaterService.ModId)
-            return new(UpdatePlanIssueKind.InvalidCandidate, id, $"{id} cannot be changed by this updater.");
+        if (id is "game" or "creative" or "survival" or UpdaterService.ModId or UpdaterService.LegacyModId)
+            return new(UpdatePlanIssueKind.InvalidCandidate, id, $"{id} cannot be changed by BASIC Mod Manager.");
         if (inventory.OtherSources.Contains(id) || inventory.Local && original is { Ready: false })
             return new(UpdatePlanIssueKind.InvalidCandidate, id, $"{id} is not active from this profile’s Mods folder.");
         if (inventory.Pins.Contains(id))
@@ -187,8 +187,8 @@ internal static class UpdatePlanner
     // A disabled or inactive ZIP may be removed. Updating one stays refused in CheckCandidate.
     private static UpdatePlanIssue? CheckRemoval(Inventory inventory, int installed, string id, VerifiedCandidate[] selected)
     {
-        if (id is "game" or "creative" or "survival" or UpdaterService.ModId)
-            return new(UpdatePlanIssueKind.InvalidCandidate, id, $"{id} cannot be changed by this updater.");
+        if (id is "game" or "creative" or "survival" or UpdaterService.ModId or UpdaterService.LegacyModId)
+            return new(UpdatePlanIssueKind.InvalidCandidate, id, $"{id} cannot be changed by BASIC Mod Manager.");
         if (inventory.OtherSources.Contains(id))
             return new(UpdatePlanIssueKind.InvalidCandidate, id, $"{id} is not active from this profile’s Mods folder.");
         if (inventory.Pins.Contains(id))

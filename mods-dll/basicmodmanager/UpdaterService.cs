@@ -54,6 +54,8 @@ internal sealed record UpdaterResult(string Text, string[]? Actions = null, int 
 internal sealed partial class UpdaterService : IDisposable
 {
     internal const string ModId = "basicmodmanager";
+    // The unpublished ModDB Updater preview used this ID. Never change it, as with ModId.
+    internal const string LegacyModId = "moddbupdater";
     private readonly Guid boot = Guid.NewGuid();
     private readonly ModDb modDb;
     private readonly CancellationTokenSource lifetime = new();
@@ -195,7 +197,7 @@ internal sealed partial class UpdaterService : IDisposable
                 }
                 if (kind == "downgrade")
                     presentation.Summary += "\nOlder versions may not read newer save data.";
-                return new($"{summary}\n\nThe updater checks ZIP metadata and dependencies after download.",
+                return new($"{summary}\n\nBASIC Mod Manager checks ZIP metadata and dependencies after download.",
                     kind == "downgrade" ? [] : [kind == "install" ? "install" : "download"], release.Id, Presentation: presentation,
                     ReviewedTarget: new ChangeTarget { ModId = id, ReleaseId = release.Id, Kind = kind, Label = change, Version = release.Version });
             }
@@ -204,7 +206,7 @@ internal sealed partial class UpdaterService : IDisposable
             var sets = new ModSetJournal(directory, inventory.Roots);
             var set = sets.Read();
             if (inventory.InRoots(directory))
-                return new($"The updater state directory is inside a mod search path. Check {directory}");
+                return new($"The BASIC Mod Manager state directory is inside a mod search path. Check {directory}");
             var singlePending = trial is not null && !Closed(trial);
             var setPending = set is not null && !ModSetJournal.IsTerminal(set);
             if (singlePending && setPending)

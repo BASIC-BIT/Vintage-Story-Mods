@@ -35,7 +35,7 @@ internal sealed partial class ModDb : IDisposable
         {
             Timeout = Timeout.InfiniteTimeSpan
         };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("VintageStory-BasicModManager/0.2");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("VintageStory-BasicModManager/0.3");
     }
 
     internal static bool Stable(string? version, out SemVer parsed)

@@ -170,6 +170,13 @@ public sealed class UpdaterSystem : ModSystem
     private bool worldTicked;
     private bool disposed;
 
+    public override void Start(ICoreAPI api)
+    {
+        if (api.ModLoader.IsModEnabled(UpdaterService.LegacyModId))
+            api.Logger.Warning("[BASIC Mod Manager] The old ModDB Updater preview ({0}) is also loaded. BASIC Mod Manager replaces it "
+                + "and won’t change or remove it. Remove the ModDB Updater ZIP from the Mods folder by hand, then restart.", UpdaterService.LegacyModId);
+    }
+
     public override void StartServerSide(ICoreServerAPI api)
     {
         if (api.World is not ServerMain dedicated || dedicated.IsDedicatedServer == false) return;
@@ -193,7 +200,7 @@ public sealed class UpdaterSystem : ModSystem
 
         var parsers = api.ChatCommands.Parsers;
         api.ChatCommands.Create("servermods")
-            .WithDescription("Install, update and roll back server mods.")
+            .WithDescription("Install, update, remove, disable, enable and roll back server mods.")
             .RequiresPrivilege(Permission)
             .WithArgs(parsers.OptionalWord("action"), parsers.OptionalWord("id"), parsers.OptionalWord("release"))
             .HandleWith(OnCommand);
@@ -297,7 +304,7 @@ public sealed class UpdaterSystem : ModSystem
             if (player is null) server?.Logger.Notification("[BASIC Mod Manager] {0}", message);
             else player.SendMessage(GlobalConstants.GeneralChatGroup, System.Net.WebUtility.HtmlEncode(message), EnumChatType.CommandSuccess);
         });
-        return TextCommandResult.Success("ModDB Updater is checking the request.");
+        return TextCommandResult.Success("BASIC Mod Manager is checking the request.");
     }
 
     private static readonly Dictionary<string, string> ConsoleNames = new(StringComparer.Ordinal)

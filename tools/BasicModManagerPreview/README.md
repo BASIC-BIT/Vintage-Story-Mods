@@ -9,11 +9,11 @@ dotnet run --project tools/BasicModManagerPreview/BasicModManagerPreview.csproj 
 
 The two optional arguments are the output folder and the number of installed mods (8 to 2,000). The defaults are `.tmp/basicmodmanager-preview` and 500 rows. Repeating the command replaces the named PNGs in the output folder.
 
-The tool renders the actual updater controls with a local set of sample mods. It advances replies by hand so you can inspect a slow load at the same point every time. It needs no account, running game, server or ModDB connection. The neighboring pause menu buttons are stand-ins. The live game still needs a check for camera movement, focus, menu positioning and clicks.
+The tool renders the actual BASIC Mod Manager controls with a local set of sample mods. It advances replies by hand so you can inspect a slow load at the same point every time. It needs no account, running game, server or ModDB connection. The neighboring pause menu buttons are stand-ins. The live game still needs a check for camera movement, focus, menu positioning and clicks.
 
 | Image suffix | What to inspect |
 | --- | --- |
-| `pause` | The updater has its own panel beside or above the game menu. |
+| `pause` | BASIC Mod Manager has its own panel beside or above the game menu. |
 | `opening` | The installed list hasn’t arrived yet. |
 | `loading` | Local versions are visible before ModDB answers. |
 | `partial` | Four replies have arrived. The selected mod shows its published date and changelog while the rest load. |

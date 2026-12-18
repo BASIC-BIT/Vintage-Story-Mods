@@ -6,7 +6,7 @@ using Vintagestory.Common;
 namespace BasicModManager;
 
 // This dialog has no network channel. Its only input is the player's own UI, even on a server
-// that supplies a copy of the updater. Never dispatch an incoming packet to this instance.
+// that supplies a copy of this mod. Never dispatch an incoming packet to this instance.
 internal sealed class LocalUpdater : IDisposable
 {
     private readonly ICoreClientAPI api;

@@ -39,7 +39,7 @@ internal static class Compatibility
             .OrderBy(group => group.Key != "game").ThenBy(group => group.Key, StringComparer.Ordinal).ToArray();
         var count = groups.Length;
         var server = $"Vintage Story {inventory.Game}";
-        var mods = validation.FinalInventory.Count(mod => mod.Id is not ("game" or "survival" or "creative" or UpdaterService.ModId));
+        var mods = validation.FinalInventory.Count(mod => mod.Id is not ("game" or "survival" or "creative" or UpdaterService.ModId or UpdaterService.LegacyModId));
         var context = current ? $"{mods} enabled mod{(mods == 1 ? "" : "s")}  ·  {server}"
             : validation.Candidates is [var candidate] ? $"{candidate.ModId} {candidate.Version}  ·  {server}"
             : validation.Candidates.Length == 0 ? $"Selected changes  ·  {server}"
@@ -76,7 +76,7 @@ internal static class Compatibility
                 _ when id == "game" => $"Running {inventory.Game}",
                 _ => selected ? $"Selected {version}" : $"Installed {version}"
             };
-            if (lookup.Length == 0 && id is not ("game" or "creative" or "survival" or UpdaterService.ModId)
+            if (lookup.Length == 0 && id is not ("game" or "creative" or "survival" or UpdaterService.ModId or UpdaterService.LegacyModId)
                 && first.Kind is UpdatePlanIssueKind.MissingDependency or UpdatePlanIssueKind.IncompatibleDependency
                 && !inventory.Pins.Contains(id)) lookup = id;
 

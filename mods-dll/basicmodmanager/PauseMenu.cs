@@ -126,7 +126,7 @@ internal sealed class PauseMenu : IDisposable
         var root = ElementBounds.Fixed(panel.X, panel.Y, panel.Width, panel.Height);
         var composer = api.Gui.CreateCompo(PanelKey, root);
         composer.AddShadedDialogBG(ElementBounds.Fixed(0, 0, panel.Width, panel.Height), withTitleBar: false)
-            .AddStaticText("ModDB Updater", CairoFont.WhiteSmallText().WithFontSize(tight ? 13 : 16).WithColor([1, .84, .56, 1]),
+            .AddStaticText("BASIC Mod Manager", CairoFont.WhiteSmallText().WithFontSize(tight ? 13 : 16).WithColor([1, .84, .56, 1]),
                 EnumTextOrientation.Center, title);
         if (local is not null)
             composer.AddButton("My Mods", local, Button(0), CairoFont.ButtonText().WithFontSize(tight ? 14 : 18),

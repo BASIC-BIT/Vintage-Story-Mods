@@ -99,8 +99,8 @@ internal sealed partial class UpdaterService
     {
         if (inventory.OtherSources.Contains(id))
             throw new InvalidOperationException("This mod is supplied by a server or another folder. My Mods leaves it alone.");
-        if (id is "game" or "creative" or "survival" or ModId || inventory.Pins.Contains(id))
-            throw new InvalidOperationException("Built-in, pinned and updater IDs are ineligible.");
+        if (id is "game" or "creative" or "survival" or ModId or LegacyModId || inventory.Pins.Contains(id))
+            throw new InvalidOperationException("Built-in mods, pinned mods and BASIC Mod Manager itself can’t be changed.");
         if (!removal && DisabledList.Mentions(inventory.Disabled, id))
             throw new InvalidOperationException("This mod is disabled. Enable it before updating.");
     }

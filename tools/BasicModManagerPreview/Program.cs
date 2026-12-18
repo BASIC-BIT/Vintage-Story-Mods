@@ -70,7 +70,7 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
         host.FlushMainThreadTasks();
     }
 
-    // Only the neighbouring game buttons are fixtures. The updater panel and placement are production code.
+    // Only the neighbouring game buttons are fixtures. The BASIC Mod Manager panel and placement are production code.
     using (var menu = api.Gui.CreateCompo("escape-fixture", ElementStdBounds.AutosizedMainDialog)
         .AddShadedDialogBG(ElementStdBounds.DialogBackground().WithFixedPadding(GuiStyle.ElementToDialogPadding), false)
         .BeginChildElements()
