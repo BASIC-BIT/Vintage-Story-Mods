@@ -1,5 +1,6 @@
 # Pre-existing complex functions that exceed Lizard thresholds.
 # These should be refactored over time (see issue #115).
+# New entries are a last resort: refactor first, and whitelist only with a stated reason and owner agreement (see AGENTS.md).
 # Format: function_name at file_path
 
 # CCN=52, 205 lines - needs Phase 5 refactor to extract local functions
