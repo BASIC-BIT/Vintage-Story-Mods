@@ -230,7 +230,7 @@ public static class DiceEvaluator
             // Conditions matching every possible face cannot terminate. Reject before drawing.
             if (!explode && selection != null && selectionCount > count) throw Error("dimensions", "Keep/drop count exceeds the available dice.");
             if ((explode && sides == 1) || (recursive && MatchesAll(reroll, sides))) throw Limit();
-            return context => RollPool(context, count, sides, explode, reroll, recursive, selection, selectionCount, success);
+            return context => RollPool(context, count, sides, new PoolModifiers(explode, reroll, recursive, selection, selectionCount, success));
         }
         private (int Count, int Sides) ValidateDiceDimensions(decimal countValue, decimal sidesValue)
         {
@@ -270,6 +270,9 @@ public static class DiceEvaluator
         }
         private static bool MatchesAll(Func<int, bool> condition, int sides) => condition(1) && condition(sides);
 
+        // Keep this above Face, not RollPool: Lizard reads the next braces as this record's body and stops measuring that function.
+        private sealed record PoolModifiers(bool Explode, Func<int, bool> Reroll, bool Recursive,
+            string Selection, int SelectionCount, Func<int, bool> Success);
         private sealed class Face(int number, bool generated = false)
         {
             public int Number { get; } = number;
@@ -277,9 +280,9 @@ public static class DiceEvaluator
             public bool Replaced { get; set; }
             public bool Dropped { get; set; }
         }
-        private static Value RollPool(Evaluation context, int count, int sides, bool explode,
-            Func<int, bool> reroll, bool recursive, string selection, int selectionCount, Func<int, bool> success)
+        private static Value RollPool(Evaluation context, int count, int sides, PoolModifiers modifiers)
         {
+            var (explode, reroll, recursive, selection, selectionCount, success) = modifiers;
             var faces = Enumerable.Range(0, count).Select(_ => new Face(context.Draw(sides))).ToList();
             if (explode)
             {
