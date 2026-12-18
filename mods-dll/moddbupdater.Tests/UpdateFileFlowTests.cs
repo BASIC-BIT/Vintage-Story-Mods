@@ -530,7 +530,7 @@ public sealed class UpdateFileFlowTests : IDisposable
         var settings = new Settings([]);
         var queued = new List<Action>();
         DisabledListEditor busy = edit => DisabledList.OnGameThread(queued.Add,
-            () => settings.Editor(edit).Result, TimeSpan.FromMilliseconds(10));
+            () => settings.Editor(edit).Result, TimeSpan.FromMilliseconds(10), DisabledList.EditBusy);
         using var service = new UpdaterService(new Offline());
         var result = await service.Execute(before, new UpdateRequest { Action = "disable", ModId = "probe", Version = "1.0.0" },
             default, () => Task.FromResult(true), busy);
@@ -551,7 +551,7 @@ public sealed class UpdateFileFlowTests : IDisposable
         {
             gate.Wait();
             return settings.Editor(edit).Result;
-        }, TimeSpan.FromMilliseconds(10));
+        }, TimeSpan.FromMilliseconds(10), DisabledList.EditBusy);
         using var service = new UpdaterService(new Offline());
         var pending = service.Execute(before, new UpdateRequest { Action = "disable", ModId = "probe", Version = "1.0.0" },
             default, () => Task.FromResult(true), slow);

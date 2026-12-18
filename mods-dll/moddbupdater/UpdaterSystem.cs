@@ -411,7 +411,7 @@ public sealed class UpdaterSystem : ModSystem
                             // The game's own save path writes serverconfig.json on its next tick.
                             ServerList.Entries!.SetValue(world.Config.WorldConfig, list);
                             ServerList.SaveFlag!.SetValue(world, true);
-                        }, edit)) : null);
+                        }, edit), DisabledList.EditBusy) : null);
             }
             catch (Exception ex)
             {
@@ -431,11 +431,12 @@ public sealed class UpdaterSystem : ModSystem
         });
     }
 
-    private Task<bool> CheckOnServerThread(ICoreServerAPI api, Func<bool> allowed) => OnServerThread(api, () => !disposed && allowed());
+    private Task<bool> CheckOnServerThread(ICoreServerAPI api, Func<bool> allowed) =>
+        OnServerThread(api, () => !disposed && allowed(), DisabledList.PermissionBusy);
 
     // A wait that gives up also withdraws the queued work, so a late list edit can't apply.
-    private static Task<T> OnServerThread<T>(ICoreServerAPI api, Func<T> work) => DisabledList.OnGameThread(
-        task => api.Event.EnqueueMainThreadTask(task, "moddbupdater-authorize"), work, TimeSpan.FromSeconds(5));
+    private static Task<T> OnServerThread<T>(ICoreServerAPI api, Func<T> work, string busy) => DisabledList.OnGameThread(
+        task => api.Event.EnqueueMainThreadTask(task, "moddbupdater-authorize"), work, TimeSpan.FromSeconds(5), busy);
 
     private Inventory Snapshot(ICoreServerAPI api)
     {
