@@ -114,6 +114,11 @@ internal static class OperatorView
         new[] { (row.CanDisable, "disable"), (row.CanEnable, "enable"), (row.CanRemove, "remove") }
             .Where(action => action.Item1).Select(action => action.Item2).ToArray();
 
+    // Disable and Enable together mean the list names only another version: the installed ZIP loads, and Enable just clears that entry.
+    internal static bool StaleEntry(InstalledModEntry row) => row is { CanDisable: true, CanEnable: true };
+
+    internal static string EnableLabel(InstalledModEntry row) => StaleEntry(row) ? "Unblock" : "Enable";
+
     internal static ChangeTarget Removal(InstalledModEntry row) => new()
     {
         ModId = row.Id,
@@ -148,6 +153,9 @@ internal static class OperatorView
     internal static (string Title, string Body, string Confirm) SwitchPrompt(InstalledModEntry row, bool enable, bool local)
     {
         var name = Name(row);
+        if (enable && StaleEntry(row))
+            return ($"Unblock {name}?", $"{name} {row.Version} isn’t disabled, but the disabled list still has an entry for another version of it, which blocks updates. "
+                + "Unblocking removes that entry. Which version loads doesn’t change.", "Unblock");
         // Reversing a change that hasn't loaded yet only restores what is running now.
         // "… on next restart" in Server Mods, "… on next world load" in My Mods.
         var reverts = row.State.StartsWith(enable ? "Disabled on next " : "Enabled on next ", StringComparison.Ordinal);

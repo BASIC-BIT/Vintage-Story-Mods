@@ -228,6 +228,20 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
             throw new InvalidOperationException("Wrong row actions for " + id);
         Frame(name);
     }
+    // Installed 1.2.0 loads, but the list still names another version. Disable, Unblock and Remove share the row.
+    var stale = initial.InstalledMods[1];
+    stale.CanEnable = true;
+    if (compact) Click("installed-back");
+    Click("installed:example1");
+    if (new[] { "mod-disable", "mod-enable", "mod-remove" }.Any(key => dialog.SingleComposer.GetElement(key) is null))
+        throw new InvalidOperationException("A stale entry needs Disable, Unblock and Remove.");
+    Frame("row-stale-entry");
+    Click("mod-enable");
+    Frame("confirm-unblock");
+    Click("decision-cancel");
+    stale.CanEnable = false;
+    if (compact) Click("installed-back");
+    Click("installed:example6");
     Click("mod-disable");
     Frame("confirm-disable-pending");
     Click("decision-cancel");

@@ -399,6 +399,35 @@ public sealed class OperatorViewTests
         Assert.Equal(status, OperatorView.InstalledStatus(row));
     }
 
+    [Fact]
+    public void AnEntryForAnotherVersionIsOfferedAsUnblockBesideDisable()
+    {
+        // Installed 1.0.0 loads, but "alpha@2.0.0" in the disabled list blocks updates. Enable would clear that entry.
+        var row = new InstalledModEntry
+        {
+            Id = "alpha",
+            Name = "Alpha",
+            Version = "1.0.0",
+            State = "Enabled",
+            Status = "Blocked",
+            CanDisable = true,
+            CanEnable = true,
+            CanRemove = true
+        };
+        Assert.Equal(["disable", "enable", "remove"], OperatorView.RowActions(row));
+        Assert.Equal("Unblock", OperatorView.EnableLabel(row));
+        var (title, body, confirm) = OperatorView.SwitchPrompt(row, true, false);
+        Assert.Equal(("Unblock Alpha?", "Unblock"), (title, confirm));
+        Assert.Equal("Alpha 1.0.0 isn’t disabled, but the disabled list still has an entry for another version of it, which blocks updates. "
+            + "Unblocking removes that entry. Which version loads doesn’t change.", body);
+        Assert.Equal(("Disable Alpha?", "Disable"), (OperatorView.SwitchPrompt(row, false, false).Title, OperatorView.SwitchPrompt(row, false, false).Confirm));
+
+        row.CanDisable = false;
+        Assert.Equal(["enable", "remove"], OperatorView.RowActions(row));
+        Assert.Equal("Enable", OperatorView.EnableLabel(row));
+        Assert.Equal("Enable Alpha?", OperatorView.SwitchPrompt(row, true, false).Title);
+    }
+
     [Theory]
     [InlineData("Enabled", false, true, "on the next world load")]
     [InlineData("Enabled", false, false, "on the next server restart")]

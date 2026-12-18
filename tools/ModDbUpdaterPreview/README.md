@@ -34,6 +34,7 @@ The tool renders the actual updater controls with a local set of sample mods. It
 | `basic` | The contributor shortcut uses a visible BASIC filter with a working Reset. |
 | `verified`, `recovery`, `confirm` | My Mods explains the local restart and recovery steps. |
 | `row-enabled`, `row-disabled`, `row-disabled-next`, `row-enabled-next` | Each load state is named in the list and the header. Server Mods says “on next restart” and My Mods “on next world load”, unclipped at both sizes. The row offers Remove and only the one of Disable or Enable its flags allow. |
+| `row-stale-entry`, `confirm-unblock` | An enabled mod whose disabled list names only another version offers Disable, Unblock and Remove in one row without clipping. Unblock says it removes that entry and changes nothing that loads. |
 | `confirm-disable`, `confirm-enable`, `confirm-disable-pending` | The confirmation names the mod and version and says when the change takes effect. Reversing a pending change needs no restart. |
 | `refused` | A refused disable names the mods that still require it, in place of the changelog. |
 | `updates-disabled` | A mod disabled from Updates leaves the list. The footer reports the result and the next update is selected and focused. |

@@ -403,7 +403,7 @@ internal sealed partial class ServerModsDialog
                 "remove" when removing => ("Deselect", Icon.Undo, Style.Secondary),
                 "remove" => ("Remove", Icon.Minus, Style.Caution),
                 "disable" => ("Disable", Icon.Off, Style.Secondary),
-                _ => ("Enable", Icon.Check, Style.Secondary)
+                _ => (OperatorView.EnableLabel(item), Icon.Check, Style.Secondary)
             };
             Button(composer, title, () => action switch
             {
