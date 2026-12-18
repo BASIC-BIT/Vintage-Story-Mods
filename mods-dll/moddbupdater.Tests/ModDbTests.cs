@@ -240,7 +240,10 @@ public sealed class ModDbTests
     {
         var rows = Enumerable.Range(1, 241).Select(i => new
         {
-            modid = i, assetid = i, name = $"Probe {i}", modidstrs = new[] { $"probe{i}" }
+            modid = i,
+            assetid = i,
+            name = $"Probe {i}",
+            modidstrs = new[] { $"probe{i}" }
         }).ToArray();
         using var handler = new Handler(request =>
         {
@@ -413,8 +416,18 @@ public sealed class ModDbTests
             "/list/mod" => Cards([]),
             "/api/gameversions" => Json("""{"statuscode":200,"gameversions":[{"name":"1.22.7"}]}"""),
             "/api/mods" => Json("""{"statuscode":200,"mods":[]}"""),
-            "/api/mod/alias" => Json(JsonSerializer.Serialize(new { mod = new { modid = 1, assetid = 11, name = "Alias Mod",
-                text = "<p>First sentence.</p><p>More detail.</p>", side, releases = new[] { new { modidstr = alias, tags = new[] { game } } } } })),
+            "/api/mod/alias" => Json(JsonSerializer.Serialize(new
+            {
+                mod = new
+                {
+                    modid = 1,
+                    assetid = 11,
+                    name = "Alias Mod",
+                    text = "<p>First sentence.</p><p>More detail.</p>",
+                    side,
+                    releases = new[] { new { modidstr = alias, tags = new[] { game } } }
+                }
+            })),
             "/api/authors" => Json("""{"statuscode":200,"authors":[]}"""),
             "/api/tags" => Json("""{"statuscode":200,"tags":[]}"""),
             _ => throw new InvalidOperationException("Unexpected lookup.")
@@ -764,8 +777,13 @@ public sealed class ModDbTests
     [Fact]
     public async Task MissingThreadMarkupStillShowsEveryCommentForTheChosenAsset()
     {
-        var rows = Enumerable.Range(1, 151).Select(i => new { commentid = i, assetid = i == 150 ? 55 : 45,
-            userid = 7, text = i == 10 ? new string('a', 15000) : "Comment" });
+        var rows = Enumerable.Range(1, 151).Select(i => new
+        {
+            commentid = i,
+            assetid = i == 150 ? 55 : 45,
+            userid = 7,
+            text = i == 10 ? new string('a', 15000) : "Comment"
+        });
         var handler = new Handler(request => request.RequestUri!.AbsolutePath == "/api/comments/45"
             ? Json(JsonSerializer.Serialize(new { statuscode = 200, comments = rows }))
             : new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));

@@ -242,7 +242,7 @@ public sealed class UpdateDashboardTests
         Assert.All(list.Catalog, item => Assert.Empty(item.Release.Published));
         Assert.Equal("A", UpdateDashboard.InstalledRelease(list.Catalog, "v1.0.0")?.Changelog);
         Assert.Null(UpdateDashboard.InstalledRelease(list.Catalog, "1.0.0+other"));
-        Assert.Null(UpdateDashboard.InstalledRelease([..list.Catalog, ..list.Catalog], "1.0.0"));
+        Assert.Null(UpdateDashboard.InstalledRelease([.. list.Catalog, .. list.Catalog], "1.0.0"));
     }
 
     [Fact]

@@ -32,7 +32,9 @@ public sealed class UpdateFileFlowTests : IDisposable
         using var server = new UpdaterService(new Catalog(side: side));
         var result = await Run(server, before, new UpdateRequest
         {
-            Action = action, ModId = "probe", ReleaseId = 12,
+            Action = action,
+            ModId = "probe",
+            ReleaseId = 12,
             Targets = [new ChangeTarget { ModId = "probe", Version = "2.0.0", ReleaseId = 12,
                 Kind = version switch { "3.0.0" => "downgrade", null => "install", _ => "update" } }]
         });
@@ -64,8 +66,11 @@ public sealed class UpdateFileFlowTests : IDisposable
         }
         Assert.DoesNotContain(unselected.Path, armed.RecoveryInstructions);
         var loaded = new Installed("probe", "Probe", "2.0.0", side, candidate, [], true);
-        var after = before with { Mods = version == "1.0.0"
-            ? [previous! with { Ready = false }, loaded, unselected] : [loaded, unselected] };
+        var after = before with
+        {
+            Mods = version == "1.0.0"
+            ? [previous! with { Ready = false }, loaded, unselected] : [loaded, unselected]
+        };
         using var next = new UpdaterService(new Catalog());
         if (before.Local)
         {
@@ -115,7 +120,8 @@ public sealed class UpdateFileFlowTests : IDisposable
         using var server = new UpdaterService(new Catalog(side: side));
         var verified = await Run(server, before, new UpdateRequest
         {
-            Action = "plan", Targets = [new() { ModId = "probe", ReleaseId = 12 }, new() { ModId = "other", ReleaseId = 12 }]
+            Action = "plan",
+            Targets = [new() { ModId = "probe", ReleaseId = 12 }, new() { ModId = "other", ReleaseId = 12 }]
         });
         var id = verified.TrialId;
         var journal = new ModSetJournal(before.StatePath, [Root]);
@@ -146,7 +152,8 @@ public sealed class UpdateFileFlowTests : IDisposable
         using var server = new UpdaterService(new Catalog(badDownload: "other"));
         var request = new UpdateRequest
         {
-            Action = "plan", Targets = [new() { ModId = "probe", ReleaseId = 12 }, new() { ModId = "other", ReleaseId = 12 }]
+            Action = "plan",
+            Targets = [new() { ModId = "probe", ReleaseId = 12 }, new() { ModId = "other", ReleaseId = 12 }]
         };
         await Assert.ThrowsAsync<InvalidDataException>(() => Run(server, before, request));
         Assert.Empty(Directory.GetFileSystemEntries(State));
@@ -215,14 +222,16 @@ public sealed class UpdateFileFlowTests : IDisposable
         var hash = Archive.Hash(disabled.Path);
         var profile = ClientInventory.IncludeInactive(inventory with
         {
-            Mods = [inventory.Find("probe")!], Disabled = ["other@1.0.0"]
+            Mods = [inventory.Find("probe")!],
+            Disabled = ["other@1.0.0"]
         }, CancellationToken.None);
         var serverRecord = Path.Combine(Directory.CreateDirectory(State).FullName, "pending.json");
         File.WriteAllText(serverRecord, "Separate server record");
         using var service = new UpdaterService(new Catalog(side: "client"));
         var verified = await Run(service, profile, new UpdateRequest
         {
-            Action = "plan", Targets = [new() { ModId = "probe", ReleaseId = 12 }]
+            Action = "plan",
+            Targets = [new() { ModId = "probe", ReleaseId = 12 }]
         });
         Assert.Equal("Verified", verified.TrialState);
         Assert.Equal("Armed", (await Run(service, profile, "arm", verified.TrialId)).TrialState);
@@ -271,8 +280,12 @@ public sealed class UpdateFileFlowTests : IDisposable
             {
                 "/api/mod/probe" or "/api/mod/other" => new StringContent(JsonSerializer.Serialize(new
                 {
-                    mod = new { side = listing ?? side, releases = new[] { new { modidstr = id, modversion = "2.0.0", releaseid = 12,
-                        fileid = 120, filename = id + ".zip", tags = new[] { "1.22.7" } } } }
+                    mod = new
+                    {
+                        side = listing ?? side,
+                        releases = new[] { new { modidstr = id, modversion = "2.0.0", releaseid = 12,
+                        fileid = 120, filename = id + ".zip", tags = new[] { "1.22.7" } } }
+                    }
                 })),
                 "/api/v2/mods/install-information" => new StringContent(JsonSerializer.Serialize(new
                 {
