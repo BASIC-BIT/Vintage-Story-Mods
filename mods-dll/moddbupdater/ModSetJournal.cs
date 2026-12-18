@@ -23,8 +23,9 @@ internal sealed record ModSetTrial(int SchemaVersion, Guid Id, ModSetMember[] Me
 
 internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string> effectiveRoots)
 {
-    // Schema 3 adds removals. Schema 2 records stay readable and keep their version.
+    // Schema 3 adds removals. Only a record with one is written as 3, so an earlier build can still read the rest.
     private const int SchemaVersion = 3;
+    private const int RemovalSchema = 3;
     private const int RecordLimit = 256 * 1024;
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -54,7 +55,8 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
         var previous = Read();
         if (previous is not null && (!IsTerminal(previous) || previous.Id == id))
             throw new InvalidOperationException("Finish the pending changes and use a new change ID.");
-        var trial = new ModSetTrial(SchemaVersion, id, members.ToArray(), new(activeRoot), TrialPhase.Verified,
+        var schema = members.Any(member => member.Removal) ? RemovalSchema : 2;
+        var trial = new ModSetTrial(schema, id, members.ToArray(), new(activeRoot), TrialPhase.Verified,
             boot, effectiveRoots.ToArray());
         RequireReady(trial);
         Paths.SyncDirectory(Path.GetDirectoryName(directory)!);
@@ -257,7 +259,8 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
         var previous = Path.Combine(TrialDirectory(trial.Id), "legacy.json");
         if (!Paths.Exists(previous)) WriteAt(trial, previous, overwrite: false);
         else if (!SameRecord(trial, ReadAt(previous))) throw new IOException($"Review the earlier update record at {previous}.");
-        var current = trial with { SchemaVersion = SchemaVersion, Imported = active,
+        // Schema 1 had no removals.
+        var current = trial with { SchemaVersion = 2, Imported = active,
             Evidence = new(trial.Evidence.ActiveRoot), PreserveDisplaced = false };
         Save(current, trial);
         return current;
@@ -293,7 +296,7 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
     private void Validate(ModSetTrial trial)
     {
         var evidence = trial.Evidence;
-        if (trial.SchemaVersion is not (1 or 2 or SchemaVersion) || trial.Id == Guid.Empty || trial.Boot == Guid.Empty
+        if (trial.SchemaVersion is < 1 or > SchemaVersion || trial.Id == Guid.Empty || trial.Boot == Guid.Empty
             || !Enum.IsDefined(trial.Phase) || evidence is null || !Canonical(evidence.ActiveRoot)
             || trial.SchemaVersion == 1 && (trial.Imported
                 || evidence.ReplacementRoot != Path.Combine(TrialDirectory(trial.Id), "replacement")
@@ -306,7 +309,7 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
             || trial.EffectiveRoots is null || trial.EffectiveRoots.Any(root => !Canonical(root))
             || !trial.EffectiveRoots.Contains(evidence.ActiveRoot, Paths.Comparer))
             throw new IOException($"Invalid update record. Check {JournalPath}.");
-        ValidateMembers(trial.Members, evidence.ActiveRoot, trial.Id, removals: trial.SchemaVersion == SchemaVersion);
+        ValidateMembers(trial.Members, evidence.ActiveRoot, trial.Id, removals: trial.SchemaVersion >= RemovalSchema);
     }
 
     private static void ValidateMembers(ModSetMember[]? members, string activeRoot, Guid id, bool removals)
