@@ -34,8 +34,13 @@ internal static class ClientInventory
         var skipped = inventory.SkippedEntries;
         foreach (var file in inventory.Roots.SelectMany(root =>
         {
-            // A root that vanished or can't be listed is skipped like a malformed ZIP. File operations check it again.
-            try { return Directory.Exists(root) ? Directory.GetFiles(root) : []; }
+            // A root that vanished, is linked or can't be listed is skipped like a malformed ZIP. File operations check it again.
+            try
+            {
+                if (!Directory.Exists(root)) return [];
+                Paths.RequireUnlinked(root);
+                return Directory.GetFiles(root);
+            }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 skipped++;

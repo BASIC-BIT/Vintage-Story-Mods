@@ -827,6 +827,30 @@ public sealed class UpdateFileFlowTests : IDisposable
     }
 
     [Fact]
+    public void ALinkedServerSearchRootIsSkippedWithoutReadingItsZips()
+    {
+        var before = InstalledMods("1.0.0");
+        var real = Directory.CreateDirectory(Path.Combine(folder, "Elsewhere")).FullName;
+        File.Move(before.Find("other")!.Path, Path.Combine(real, "other.zip"));
+        File.WriteAllBytes(Path.Combine(real, "third.zip"), Package("third", "1.0.0"));
+        var linked = Path.Combine(folder, "Linked");
+        // A directory junction needs no elevation on Windows.
+        if (OperatingSystem.IsWindows())
+            System.Diagnostics.Process.Start("cmd", ["/c", "mklink", "/J", linked, real])!.WaitForExit();
+        else Directory.CreateSymbolicLink(linked, real);
+        try
+        {
+            Assert.True(File.Exists(Path.Combine(linked, "other.zip")));
+            var running = before with { Mods = [before.Find("probe")!], Roots = [Root, linked], Disabled = ["other@1.0.0"] };
+            var scanned = ClientInventory.IncludeInactive(running, CancellationToken.None);
+            // The root is refused once, before its ZIPs are listed.
+            Assert.Null(scanned.Find("other"));
+            Assert.Equal(1, scanned.SkippedEntries);
+        }
+        finally { Directory.Delete(linked); }
+    }
+
+    [Fact]
     public void AnUnreadableSearchRootCountsAsSkippedInsteadOfFailingTheScan()
     {
         var before = InstalledMods("1.0.0");
