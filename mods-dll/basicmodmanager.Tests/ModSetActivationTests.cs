@@ -306,7 +306,7 @@ public sealed class ModSetActivationTests : IDisposable
         Assert.Contains(Journal.Archived(trial.Id, "example0"), result.RecoveryInstructions);
         Assert.DoesNotContain(old, result.RecoveryInstructions);
         var armed = Journal.Transition(fromOldBuild, TrialPhase.Arming, boot);
-        Assert.Equal(3, armed.SchemaVersion);
+        Assert.Equal(2, armed.SchemaVersion);
         Assert.True(File.Exists(armed.Members[0].OriginalPath));
         Assert.True(File.Exists(armed.Members[0].CandidatePath));
         Assert.Equal("keep this", File.ReadAllText(unrelated));

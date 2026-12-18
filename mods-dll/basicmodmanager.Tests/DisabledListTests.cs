@@ -86,4 +86,15 @@ public sealed class DisabledListTests
             _ => throw new InvalidOperationException()));
         Assert.False(read);
     }
+
+    [Theory]
+    [InlineData(DisabledList.EditBusy, "The server was busy, so nothing was changed. Try again.")]
+    [InlineData(DisabledList.PermissionBusy, "The server didn’t confirm permission in time.")]
+    public async Task AWaitThatGivesUpReportsItsCallersMessage(string busy, string expected)
+    {
+        var queued = new List<Action>();
+        var error = await Assert.ThrowsAsync<TimeoutException>(() =>
+            DisabledList.OnGameThread(queued.Add, () => true, TimeSpan.FromMilliseconds(10), busy));
+        Assert.Equal(expected, error.Message);
+    }
 }

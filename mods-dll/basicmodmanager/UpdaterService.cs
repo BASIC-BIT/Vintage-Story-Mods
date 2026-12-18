@@ -18,6 +18,8 @@ internal sealed record Inventory(Installed[] Mods, string[] Roots, string[] Disa
     internal string[] OtherSources { get; init; } = [];
     // IDs in an unfinished file change. Installed rows offer them no actions.
     internal string[] Pending { get; init; } = [];
+    // The disabled list the loader read at world load or server boot. Only its entries can be enabled pending a load.
+    internal string[] LoadDisabled { get; init; } = [];
     internal bool Local => Target == ModTarget.Client;
     internal string Machine => Local ? "game" : "server";
     internal string Denied => Local ? "The world closed. Reopen My Mods to check your files." : "Server control permission is required.";
@@ -41,6 +43,30 @@ internal sealed record Inventory(Installed[] Mods, string[] Roots, string[] Disa
     internal bool InRoots(string path) => Roots.Any(root =>
         Paths.Comparer.Equals(path, root) || path.StartsWith(Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar,
             Paths.Comparison));
+}
+
+// The last scanned inventory, shared by workers. Read the generation before reading the server,
+// and a store is dropped if a list or file change invalidated the cache since.
+internal sealed class InventoryCache
+{
+    private readonly Lock gate = new();
+    private Inventory? value;
+    private long generation;
+
+    internal (Inventory? Value, long Generation) Read()
+    {
+        lock (gate) return (value, generation);
+    }
+
+    internal void Store(long readAt, Inventory inventory)
+    {
+        lock (gate) if (readAt == generation) value = inventory;
+    }
+
+    internal void Invalidate()
+    {
+        lock (gate) (value, generation) = (null, generation + 1);
+    }
 }
 
 internal sealed record UpdaterResult(string Text, string[]? Actions = null, int ReleaseId = 0,
@@ -518,7 +544,8 @@ internal sealed partial class UpdaterService : IDisposable
         var rollbackChanges = $"{name}  ·  {trial.CandidateVersion} → {original}";
         var restoring = trial.Phase is TrialPhase.RollingBack or TrialPhase.Cancelling or TrialPhase.RollbackAwaitingRestart;
         (string, string?, string?)[] restores = [(trial.ModId, trial.CandidateVersion, trial.IsInstall ? null : trial.OriginalVersion)];
-        var reenabled = OperatorView.RestoredWhileDisabled(inventory.Disabled, restores, restoring: true);
+        var reenabled = trial.Phase is TrialPhase.Restored or TrialPhase.RecoveryClosed ? ""
+            : OperatorView.RestoredWhileDisabled(inventory.Disabled, restores, restoring: true);
         if ((restoring || actions.Contains("rollback") || actions.Contains("cancel"))
             && OperatorView.RestoredWhileDisabled(inventory.Disabled, restores, restoring) is { Length: > 0 } warning)
             state += $" {warning}";

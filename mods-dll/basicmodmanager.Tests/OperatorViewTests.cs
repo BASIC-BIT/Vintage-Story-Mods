@@ -139,6 +139,32 @@ public sealed class OperatorViewTests
         Assert.False(UpdaterSystem.ValidRequest(Plan(new ChangeTarget { ModId = "beta", Kind = "delete" })));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("1.0.0")]
+    [InlineData("1.0.0-rc.1")]
+    [InlineData("v2 beta")]
+    [InlineData("1.0\n")]
+    [InlineData("12345678901234567890123456789012345678901234567890123456789012345678901234567890")]
+    [InlineData("123456789012345678901234567890123456789012345678901234567890123456789012345678901")]
+    public void ARemovalNamesAVersionTheJournalAccepts(string version)
+    {
+        // Without a version the server could not tell whether the ZIP changed since review.
+        var removal = new ChangeTarget { ModId = "beta", Kind = "remove", Version = version };
+        Assert.Equal(ModSetJournal.RemovableVersion(version),
+            UpdaterSystem.ValidRequest(new UpdateRequest { Action = "plan", Targets = [removal] }));
+    }
+
+    [Fact]
+    public void OnlyActionsThatReadSkippedZipsScanForThem()
+    {
+        string[] scans = ["installed", "metadata", "checkall", "check", "versions", "review", "download", "install", "plan",
+            "status", "arm", "recheck", "accept", "resume", "observe", "disable", "enable"];
+        string[] skips = ["browse", "details", "cancel", "discard", "rollback", "close-recovery"];
+        Assert.All(scans, action => Assert.True(OperatorView.ReadsInactive(action), action));
+        Assert.All(skips, action => Assert.False(OperatorView.ReadsInactive(action), action));
+    }
+
     [Fact]
     public void DisableNamesAnInstalledVersionAndEnableOnlyAnId()
     {
@@ -165,6 +191,22 @@ public sealed class OperatorViewTests
     public void MyModsRereadsItsInventoryAfterAListChangeOrKeep(string action, bool refresh)
     {
         Assert.Equal(refresh, OperatorView.RefreshesInventory(action));
+    }
+
+    [Theory]
+    [InlineData("disable", true)]
+    [InlineData("enable", true)]
+    [InlineData("arm", true)]
+    [InlineData("cancel", true)]
+    [InlineData("rollback", true)]
+    [InlineData("accept", true)]
+    [InlineData("metadata", false)]
+    [InlineData("installed", false)]
+    [InlineData("recheck", false)]
+    [InlineData("browse", false)]
+    public void ServerModsDropsItsMetadataInventoryAfterAListOrFileChange(string action, bool drop)
+    {
+        Assert.Equal(drop, OperatorView.InvalidatesSnapshot(action));
     }
 
     [Fact]
@@ -383,6 +425,35 @@ public sealed class OperatorViewTests
         Assert.Equal(status, OperatorView.InstalledStatus(row));
     }
 
+    [Fact]
+    public void AnEntryForAnotherVersionIsOfferedAsUnblockBesideDisable()
+    {
+        // Installed 1.0.0 loads, but "alpha@2.0.0" in the disabled list blocks updates. Enable would clear that entry.
+        var row = new InstalledModEntry
+        {
+            Id = "alpha",
+            Name = "Alpha",
+            Version = "1.0.0",
+            State = "Enabled",
+            Status = "Blocked",
+            CanDisable = true,
+            CanEnable = true,
+            CanRemove = true
+        };
+        Assert.Equal(["disable", "enable", "remove"], OperatorView.RowActions(row));
+        Assert.Equal("Unblock", OperatorView.EnableLabel(row));
+        var (title, body, confirm) = OperatorView.SwitchPrompt(row, true, false);
+        Assert.Equal(("Unblock Alpha?", "Unblock"), (title, confirm));
+        Assert.Equal("Alpha 1.0.0 isn’t disabled, but the disabled list still has an entry for another version of it, which blocks updates. "
+            + "Unblocking removes that entry. Which version loads doesn’t change.", body);
+        Assert.Equal(("Disable Alpha?", "Disable"), (OperatorView.SwitchPrompt(row, false, false).Title, OperatorView.SwitchPrompt(row, false, false).Confirm));
+
+        row.CanDisable = false;
+        Assert.Equal(["enable", "remove"], OperatorView.RowActions(row));
+        Assert.Equal("Enable", OperatorView.EnableLabel(row));
+        Assert.Equal("Enable Alpha?", OperatorView.SwitchPrompt(row, true, false).Title);
+    }
+
     [Theory]
     [InlineData("Enabled", false, true, "on the next world load")]
     [InlineData("Enabled", false, false, "on the next server restart")]
@@ -414,6 +485,37 @@ public sealed class OperatorViewTests
         string? restored, bool restoring, string note)
     {
         Assert.Equal(note, OperatorView.RestoredWhileDisabled(disabled.Split(','), [("x", withdrawn, restored)], restoring));
+    }
+
+    [Theory]
+    [InlineData("alpha,beta", false, "", "installed:alpha")]
+    [InlineData("alpha,beta", true, "", "installed-back")]
+    [InlineData("beta,gamma", false, "Mod alpha 1.0.0 disabled.", "installed:beta")]
+    [InlineData("beta,gamma", true, "Mod alpha 1.0.0 disabled.", "installed:beta")]
+    [InlineData("", true, "Mod alpha 1.0.0 disabled.", "empty-action")]
+    public void ASwitchedModHiddenByTheFilterReportsItsResultInTheFooter(string visible, bool detail, string footer, string focus)
+    {
+        var shown = visible.Split(',', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal((footer, focus), OperatorView.AfterSwitch("alpha", shown, "Mod alpha 1.0.0 disabled.", detail));
+    }
+
+    [Fact]
+    public void AModDisabledFromUpdatesOrHiddenByASearchLeavesTheShownRows()
+    {
+        var alpha = new InstalledModEntry { Id = "alpha", Name = "Alpha", Version = "1.0.0", Status = "Blocked", State = "Disabled on next restart" };
+        var beta = new InstalledModEntry
+        {
+            Id = "beta",
+            Name = "Beta",
+            Version = "1.0.0",
+            Status = "Update available",
+            AvailableVersion = "2.0.0",
+            AvailableReleaseId = 9
+        };
+        Assert.Equal(["beta"], OperatorView.Filter([alpha, beta], "", true).Select(row => row.Id));
+        Assert.Equal(["beta"], OperatorView.Filter([alpha, beta], "bet", false).Select(row => row.Id));
+        Assert.Equal(("Alpha 1.0.0 disabled.", "installed:beta"), OperatorView.AfterSwitch("alpha", ["beta"], "Alpha 1.0.0 disabled.", false));
+        Assert.Equal(("Alpha 1.0.0 disabled.", "empty-action"), OperatorView.AfterSwitch("alpha", [], "Alpha 1.0.0 disabled.", false));
     }
 
     [Fact]
@@ -452,6 +554,21 @@ public sealed class OperatorViewTests
         Assert.Null(UpdaterSystem.ConsoleRequest("remove", "alpha@3", ""));
         Assert.Null(UpdaterSystem.ConsoleRequest("remove", "alpha", "3"));
         Assert.Null(UpdaterSystem.ConsoleRequest("remove", "Alpha", ""));
+        // A packet in that shape is refused. The console pins it first.
+        Assert.False(UpdaterSystem.ValidRequest(single));
+    }
+
+    [Fact]
+    public void ConsoleRemovalCarriesTheInstalledVersionAndRefusesAMissingMod()
+    {
+        var inventory = new Inventory([new Installed("alpha", "Alpha", "1.0.0-rc.1", "server", "alpha.zip", [], true)],
+            [], [], [], "", "1.22.7", true, 0);
+        var pinned = UpdaterSystem.PinRemovals(inventory, UpdaterSystem.ConsoleRequest("remove", "alpha", "")!);
+        Assert.Equal("1.0.0-rc.1", Assert.Single(pinned.Targets).Version);
+        Assert.True(UpdaterSystem.ValidRequest(pinned));
+        var missing = Assert.Throws<InvalidOperationException>(() =>
+            UpdaterSystem.PinRemovals(inventory, UpdaterSystem.ConsoleRequest("remove", "alpha,beta", "")!));
+        Assert.Contains("beta is not installed on this server", missing.Message);
     }
 
     [Fact]

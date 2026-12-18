@@ -250,10 +250,10 @@ public sealed class UpdateFileFlowTests : IDisposable
         var plan = new UpdateRequest { Action = "plan", Targets = [new() { ModId = "probe", ReleaseId = 12 }] };
         using var service = new UpdaterService(new Catalog());
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            Run(service, ClientInventory.IncludeInactive(running, CancellationToken.None, []), plan));
+            Run(service, ClientInventory.IncludeInactive(running, CancellationToken.None), plan));
         await Assert.ThrowsAsync<InvalidOperationException>(() => Run(service, running with { Disabled = ["other@1.0.0"] }, plan));
 
-        var server = ClientInventory.IncludeInactive(running with { Disabled = ["other@1.0.0"] }, CancellationToken.None, []);
+        var server = ClientInventory.IncludeInactive(running with { Disabled = ["other@1.0.0"] }, CancellationToken.None);
         var verified = await Run(service, server, plan);
         Assert.Equal("Verified", verified.TrialState);
         Assert.Equal("Armed", (await Run(service, server, "arm", verified.TrialId)).TrialState);
@@ -377,7 +377,7 @@ public sealed class UpdateFileFlowTests : IDisposable
         var verified = await Run(server, before, new UpdateRequest
         {
             Action = "plan",
-            Targets = [new() { ModId = "probe", ReleaseId = 12 }, new() { ModId = "other", Kind = "remove" }]
+            Targets = [new() { ModId = "probe", ReleaseId = 12 }, new() { ModId = "other", Kind = "remove", Version = "1.0.0" }]
         });
         Assert.Equal("Verified", verified.TrialState);
         var id = verified.TrialId;
@@ -407,7 +407,7 @@ public sealed class UpdateFileFlowTests : IDisposable
     {
         var before = InstalledMods("1.0.0") with { Pins = ["pinned"] };
         using var service = new UpdaterService(new Offline());
-        var request = new UpdateRequest { Action = "plan", Targets = [new() { ModId = id, Kind = "remove" }] };
+        var request = new UpdateRequest { Action = "plan", Targets = [new() { ModId = id, Kind = "remove", Version = "1.0.0" }] };
         await Assert.ThrowsAsync<InvalidOperationException>(() => Run(service, before, request));
         Assert.Null(new ModSetJournal(before.StatePath, [Root]).Read());
     }
@@ -441,15 +441,18 @@ public sealed class UpdateFileFlowTests : IDisposable
         Assert.Equal(hash, Archive.Hash(disabled.Path));
     }
 
-    [Fact]
-    public async Task AStaleRemovalIsRefusedBeforeAnyRecordIsWritten()
+    [Theory]
+    [InlineData("0.9.0")]
+    [InlineData("")]
+    public async Task AStaleRemovalIsRefusedBeforeAnyRecordIsWritten(string reviewed)
     {
         var before = InstalledMods("1.0.0");
         using var service = new UpdaterService(new Offline());
+        // A removal without a version is never taken on trust.
         var stale = await Run(service, before, new UpdateRequest
         {
             Action = "plan",
-            Targets = [new() { ModId = "probe", Kind = "remove", Version = "0.9.0" }]
+            Targets = [new() { ModId = "probe", Kind = "remove", Version = reviewed }]
         });
         Assert.Contains("changed since review", stale.Text);
         Assert.Null(new ModSetJournal(before.StatePath, [Root]).Read());
@@ -530,7 +533,7 @@ public sealed class UpdateFileFlowTests : IDisposable
         var settings = new Settings([]);
         var queued = new List<Action>();
         DisabledListEditor busy = edit => DisabledList.OnGameThread(queued.Add,
-            () => settings.Editor(edit).Result, TimeSpan.FromMilliseconds(10));
+            () => settings.Editor(edit).Result, TimeSpan.FromMilliseconds(10), DisabledList.EditBusy);
         using var service = new UpdaterService(new Offline());
         var result = await service.Execute(before, new UpdateRequest { Action = "disable", ModId = "probe", Version = "1.0.0" },
             default, () => Task.FromResult(true), busy);
@@ -551,7 +554,7 @@ public sealed class UpdateFileFlowTests : IDisposable
         {
             gate.Wait();
             return settings.Editor(edit).Result;
-        }, TimeSpan.FromMilliseconds(10));
+        }, TimeSpan.FromMilliseconds(10), DisabledList.EditBusy);
         using var service = new UpdaterService(new Offline());
         var pending = service.Execute(before, new UpdateRequest { Action = "disable", ModId = "probe", Version = "1.0.0" },
             default, () => Task.FromResult(true), slow);
@@ -579,7 +582,7 @@ public sealed class UpdateFileFlowTests : IDisposable
         using var service = new UpdaterService(new Catalog(side: "client"));
         if (reason == "selected")
         {
-            var plan = await Run(service, before, new UpdateRequest { Action = "plan", Targets = [new() { ModId = "probe", Kind = "remove" }] });
+            var plan = await Run(service, before, new UpdateRequest { Action = "plan", Targets = [new() { ModId = "probe", Kind = "remove", Version = "1.0.0" }] });
             Assert.Equal("Verified", plan.TrialState);
         }
         if (reason == "single")
@@ -609,7 +612,7 @@ public sealed class UpdateFileFlowTests : IDisposable
         var result = await Switch(service, before, settings, "disable", "probe", "1.0.0");
         Assert.Equal($"More than one installed mod uses the ID probe. {stop} and move the extra copy out of its mod folder by hand.",
             result.Text);
-        var removal = new UpdateRequest { Action = "plan", Targets = [new() { ModId = "probe", Kind = "remove" }] };
+        var removal = new UpdateRequest { Action = "plan", Targets = [new() { ModId = "probe", Kind = "remove", Version = "1.0.0" }] };
         // The disk check refuses before the planner would.
         Assert.Contains("More than one ZIP provides probe",
             (await Assert.ThrowsAsync<InvalidOperationException>(() => Run(service, before, removal))).Message);
@@ -658,7 +661,7 @@ public sealed class UpdateFileFlowTests : IDisposable
         File.WriteAllBytes(before.Find("other")!.Path, Package("other", "1.0.0", requires: "probe"));
         var settings = new Settings(before.Disabled.ToList());
         using var service = new UpdaterService(new Offline());
-        var verified = await Run(service, before, new UpdateRequest { Action = "plan", Targets = [new() { ModId = "probe", Kind = "remove" }] });
+        var verified = await Run(service, before, new UpdateRequest { Action = "plan", Targets = [new() { ModId = "probe", Kind = "remove", Version = "1.0.0" }] });
         Assert.Equal("Armed", (await Run(service, before, "arm", verified.TrialId)).TrialState);
         var result = await Switch(service, before, settings, "enable", "other");
         Assert.Equal("Can’t enable", result.Presentation!.Heading);
@@ -697,7 +700,8 @@ public sealed class UpdateFileFlowTests : IDisposable
                 new Installed("third", "third", "1.0.0", "server", path("third"), [], false, Loaded: false),
                 new Installed("fourth", "fourth", "1.0.0", "server", path("fourth"), [], false, Loaded: false)
             ],
-            Disabled = ["other@1.0.0", "third"]
+            Disabled = ["other@1.0.0", "third"],
+            LoadDisabled = ["fourth"]
         };
         using var service = new UpdaterService(new Offline());
         var rows = (await Run(service, inventory, new UpdateRequest { Action = "installed" })).InstalledMods!.ToDictionary(row => row.Id);
@@ -711,15 +715,71 @@ public sealed class UpdateFileFlowTests : IDisposable
         static (string, bool, bool, bool) Flags(InstalledModEntry row) => (row.State, row.CanDisable, row.CanEnable, row.CanRemove);
     }
 
+    [Theory]
+    [InlineData("server", "Enabled on next restart")]
+    [InlineData("client", "Enabled on next world load")]
+    public async Task OnlyAZipDisabledAtLoadShowsAPendingEnable(string side, string pending)
+    {
+        var before = InstalledMods("1.0.0", side);
+        var path = (string id) => Path.Combine(Root, id + ".zip");
+        File.WriteAllBytes(path("shadow"), Package("probe", "0.9.0", side));
+        foreach (var id in new[] { "rejected", "enabled" }) File.WriteAllBytes(path(id), Package(id, "1.0.0", side));
+        // A copy the loader shadowed, a ZIP it refused, and one enabled since it last read the list.
+        var inventory = before with
+        {
+            Mods = [
+                .. before.Mods,
+                new Installed("probe", "probe", "0.9.0", side, path("shadow"), [], false, Loaded: false),
+                new Installed("rejected", "rejected", "1.0.0", side, path("rejected"), [], false, Loaded: false),
+                new Installed("enabled", "enabled", "1.0.0", side, path("enabled"), [], false, Loaded: false)
+            ],
+            LoadDisabled = ["enabled@1.0.0"]
+        };
+        using var service = new UpdaterService(new Offline());
+        var rows = (await Run(service, inventory, new UpdateRequest { Action = "installed" })).InstalledMods!;
+        var shadow = rows.Single(row => row.Version == "0.9.0");
+        Assert.Equal(("", "Blocked"), (shadow.State, shadow.Status));
+        Assert.Contains("Multiple installed sources", shadow.CheckDetail);
+        Assert.False(OperatorView.Switched(rows.Single(row => row.Id == "rejected")));
+        Assert.Equal(pending, rows.Single(row => row.Id == "enabled").State);
+        // Disable only stops a ZIP that loads, or cancels a pending enable. (CanDisable, CanEnable, CanRemove)
+        Assert.Equal((false, false, true), Flags(rows.Single(row => row.Id == "rejected")));
+        Assert.Equal((false, false, false), Flags(shadow));
+        Assert.Equal((true, false, true), Flags(rows.Single(row => row.Id == "enabled")));
+        Assert.Equal((true, false, true), Flags(rows.Single(row => row.Id == "other")));
+
+        static (bool, bool, bool) Flags(InstalledModEntry row) => (row.CanDisable, row.CanEnable, row.CanRemove);
+    }
+
     [Fact]
     public async Task RowsOfferNothingForAModInAPendingChange()
     {
         var before = InstalledMods("1.0.0");
         using var service = new UpdaterService(new Offline());
-        await Run(service, before, new UpdateRequest { Action = "plan", Targets = [new() { ModId = "probe", Kind = "remove" }] });
+        await Run(service, before, new UpdateRequest { Action = "plan", Targets = [new() { ModId = "probe", Kind = "remove", Version = "1.0.0" }] });
         var rows = (await Run(service, before, new UpdateRequest { Action = "installed" })).InstalledMods!.ToDictionary(row => row.Id);
         Assert.False(rows["probe"].CanDisable || rows["probe"].CanEnable || rows["probe"].CanRemove);
         Assert.True(rows["other"].CanDisable && rows["other"].CanRemove);
+    }
+
+    [Theory]
+    [InlineData("probe", "1.0.0", true)]
+    [InlineData("probe", "", false)]
+    [InlineData("probe", "1.0.0@2", false)]
+    [InlineData("probe", "111111111111111111111111111111111111111111111111111111111111111111111111111111111", false)]
+    [InlineData("Probe_Mod", "1.0.0", false)]
+    public async Task ARowOffersDisableOnlyForARequestTheServerAccepts(string id, string version, bool valid)
+    {
+        var before = InstalledMods("1.0.0");
+        var mod = before.Find("probe")! with { Id = id, Name = id, Version = version };
+        using var service = new UpdaterService(new Offline());
+        var row = Assert.Single((await Run(service, before with { Mods = [mod] }, new UpdateRequest { Action = "installed" })).InstalledMods!);
+        Assert.Equal(valid, row.CanDisable);
+        Assert.Equal(valid, UpdaterSystem.ValidRequest(new UpdateRequest { Action = "disable", ModId = row.Id, Version = row.Version }));
+        var listed = before with { Mods = [mod], Disabled = [id] };
+        row = Assert.Single((await Run(service, listed, new UpdateRequest { Action = "installed" })).InstalledMods!);
+        Assert.Equal(id == "probe", row.CanEnable);
+        Assert.Equal(id == "probe", UpdaterSystem.ValidRequest(new UpdateRequest { Action = "enable", ModId = row.Id }));
     }
 
     [Fact]
@@ -739,7 +799,7 @@ public sealed class UpdateFileFlowTests : IDisposable
         var disabled = before.Find("other")!;
         var hash = Archive.Hash(disabled.Path);
         var running = before with { Mods = [before.Find("probe")!], Disabled = ["other@1.0.0"] };
-        var server = ClientInventory.IncludeInactive(running, CancellationToken.None, []);
+        var server = ClientInventory.IncludeInactive(running, CancellationToken.None);
         var listed = server.Find("other")!;
         Assert.Equal((disabled.Path, false, false), (listed.Path, listed.Ready, listed.Loaded));
         using var service = new UpdaterService(new Offline());
@@ -755,7 +815,7 @@ public sealed class UpdateFileFlowTests : IDisposable
         Assert.Equal("Armed", (await Run(service, server, "arm", verified.TrialId)).TrialState);
         Assert.False(File.Exists(disabled.Path));
         using var next = new UpdaterService(new Offline());
-        var after = ClientInventory.IncludeInactive(running, CancellationToken.None, []);
+        var after = ClientInventory.IncludeInactive(running, CancellationToken.None);
         Assert.Equal("Accepted", (await Run(next, after, "accept", verified.TrialId)).TrialState);
         Assert.Equal(hash, Archive.Hash(new ModSetJournal(before.StatePath, [Root]).Archived(verified.TrialId, "other")));
     }
@@ -765,12 +825,36 @@ public sealed class UpdateFileFlowTests : IDisposable
     {
         var before = InstalledMods("1.0.0");
         var running = before with { Mods = [before.Find("probe")!] };
-        var unknown = ClientInventory.IncludeInactive(running, CancellationToken.None, []);
+        var unknown = ClientInventory.IncludeInactive(running, CancellationToken.None);
         Assert.Null(unknown.Find("other"));
-        var enabled = ClientInventory.IncludeInactive(running, CancellationToken.None, ["other@1.0.0"]);
+        var enabled = ClientInventory.IncludeInactive(running with { LoadDisabled = ["other@1.0.0"] }, CancellationToken.None);
         using var service = new UpdaterService(new Offline());
         Assert.Equal("Enabled on next restart", (await Run(service, enabled, new UpdateRequest { Action = "installed" }))
             .InstalledMods!.Single(row => row.Id == "other").State);
+    }
+
+    [Fact]
+    public void ALinkedServerSearchRootIsSkippedWithoutReadingItsZips()
+    {
+        var before = InstalledMods("1.0.0");
+        var real = Directory.CreateDirectory(Path.Combine(folder, "Elsewhere")).FullName;
+        File.Move(before.Find("other")!.Path, Path.Combine(real, "other.zip"));
+        File.WriteAllBytes(Path.Combine(real, "third.zip"), Package("third", "1.0.0"));
+        var linked = Path.Combine(folder, "Linked");
+        // A directory junction needs no elevation on Windows.
+        if (OperatingSystem.IsWindows())
+            System.Diagnostics.Process.Start("cmd", ["/c", "mklink", "/J", linked, real])!.WaitForExit();
+        else Directory.CreateSymbolicLink(linked, real);
+        try
+        {
+            Assert.True(File.Exists(Path.Combine(linked, "other.zip")));
+            var running = before with { Mods = [before.Find("probe")!], Roots = [Root, linked], Disabled = ["other@1.0.0"] };
+            var scanned = ClientInventory.IncludeInactive(running, CancellationToken.None);
+            // The root is refused once, before its ZIPs are listed.
+            Assert.Null(scanned.Find("other"));
+            Assert.Equal(1, scanned.SkippedEntries);
+        }
+        finally { Directory.Delete(linked); }
     }
 
     [Fact]
@@ -788,7 +872,7 @@ public sealed class UpdateFileFlowTests : IDisposable
                 return; // This account can read any folder, so there is nothing to simulate.
             }
             catch (UnauthorizedAccessException) { }
-            var scanned = ClientInventory.IncludeInactive(running, CancellationToken.None, []);
+            var scanned = ClientInventory.IncludeInactive(running, CancellationToken.None);
             Assert.Equal(1, scanned.SkippedEntries);
             Assert.False(scanned.Find("other")!.Loaded);
         }

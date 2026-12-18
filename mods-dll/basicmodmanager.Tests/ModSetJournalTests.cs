@@ -389,12 +389,15 @@ public sealed class ModSetJournalTests : IDisposable
     }
 
     [Fact]
-    public void ASchemaTwoRecordStillLoadsAndActivates()
+    public void ASelectionWithoutRemovalsIsWrittenAsSchemaTwoForEarlierBuilds()
     {
         Prepare();
-        var record = JsonNode.Parse(File.ReadAllText(Journal.JournalPath))!.AsObject();
-        record["SchemaVersion"] = 2;
-        File.WriteAllText(Journal.JournalPath, record.ToJsonString());
+        var json = File.ReadAllText(Journal.JournalPath);
+        Assert.Contains("\"SchemaVersion\": 2", json);
+        // A schema 3 record without a removal, from an earlier build of this one, still loads.
+        File.WriteAllText(Journal.JournalPath, json.Replace("\"SchemaVersion\": 2", "\"SchemaVersion\": 3"));
+        Assert.Equal(3, Journal.Read()!.SchemaVersion);
+        File.WriteAllText(Journal.JournalPath, json);
         var armed = Journal.Transition(Journal.Read()!, TrialPhase.Arming, boot);
         Assert.Equal((2, TrialPhase.Armed), (armed.SchemaVersion, armed.Phase));
         Assert.Equal(2, Journal.Read()!.SchemaVersion);

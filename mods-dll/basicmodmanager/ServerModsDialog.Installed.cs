@@ -403,7 +403,7 @@ internal sealed partial class ServerModsDialog
                 "remove" when removing => ("Deselect", Icon.Undo, Style.Secondary),
                 "remove" => ("Remove", Icon.Minus, Style.Caution),
                 "disable" => ("Disable", Icon.Off, Style.Secondary),
-                _ => ("Enable", Icon.Check, Style.Secondary)
+                _ => (OperatorView.EnableLabel(item), Icon.Check, Style.Secondary)
             };
             Button(composer, title, () => action switch
             {
@@ -463,7 +463,8 @@ internal sealed partial class ServerModsDialog
         if (packet.Presentation is { } outcome)
         {
             (switchFor, switchResult) = (switching, outcome);
-            focusAfterCompose = compactDetail ? "installed-back" : "installed:" + switching;
+            (feedback, focusAfterCompose) = OperatorView.AfterSwitch(switching,
+                VisibleInventory().Select(row => row.Id).ToArray(), packet.Text, compactDetail);
         }
         else message = packet.Text;
     }

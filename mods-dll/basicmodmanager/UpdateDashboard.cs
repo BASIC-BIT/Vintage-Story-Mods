@@ -219,11 +219,14 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
                     _ => ((string?)null, "")
                 };
                 // The service repeats every check before acting. These only decide which buttons to show.
-                var managed = !pins.Contains(mod.Id) && counts[mod.Id] == 1 && !inventory.OtherSources.Contains(mod.Id)
+                var managed = ModDb.ValidId(mod.Id) && !pins.Contains(mod.Id) && counts[mod.Id] == 1 && !inventory.OtherSources.Contains(mod.Id)
                     && !inventory.Pending.Contains(mod.Id) && mod.Path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
                     && Paths.Comparer.Equals(Path.GetDirectoryName(mod.Path), mods);
                 return new Row(new(mod.Id, mod.Version, inventory.Game, mod.Path, inventory.Target), mod, status, detail,
-                    State(inventory, mod), managed && ModSetJournal.RemovableVersion(mod.Version), managed && !DisabledList.Disables(inventory.Disabled, mod.Id, mod.Version),
+                    State(inventory, mod), managed && ModSetJournal.RemovableVersion(mod.Version),
+                    // Disable stops a loaded ZIP or cancels a pending enable. A ZIP the loader refused has nothing to stop.
+                    managed && (mod.Loaded || DisabledList.Disables(inventory.LoadDisabled, mod.Id, mod.Version))
+                        && DisabledList.Nameable(mod.Version) && !DisabledList.Disables(inventory.Disabled, mod.Id, mod.Version),
                     managed && DisabledList.Mentions(inventory.Disabled, mod.Id));
             }).ToArray();
     }
@@ -259,13 +262,16 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
 
     // Compare the disabled list with what the loader actually loaded at startup.
     // The client reads its list on every world load. The server reads its own only at startup.
+    // A ZIP that was not disabled at load was skipped for another reason, such as a duplicate ID. Its status says why.
     internal static string State(Inventory inventory, Installed mod) =>
         (DisabledList.Disables(inventory.Disabled, mod.Id, mod.Version), mod.Loaded) switch
         {
             (false, true) => "Enabled",
             (true, false) => "Disabled",
             (true, true) => inventory.Local ? "Disabled on next world load" : "Disabled on next restart",
-            _ => inventory.Local ? "Enabled on next world load" : "Enabled on next restart"
+            _ when DisabledList.Disables(inventory.LoadDisabled, mod.Id, mod.Version) =>
+                inventory.Local ? "Enabled on next world load" : "Enabled on next restart",
+            _ => ""
         };
 
     private sealed record Row(CheckKey Key, Installed Mod, string? Status, string Detail, string State,

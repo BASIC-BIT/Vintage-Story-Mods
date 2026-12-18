@@ -98,4 +98,27 @@ public sealed class InventoryLookupTests
         Assert.Equal("A requires B.", original.Details);
         Assert.Equal(rendered.Details, Compatibility.WithAdvisories(original, [row]).Details);
     }
+
+    private static Inventory Scanned() => new([], [], [], [], "data", "1.22.7", true, 0);
+
+    [Fact]
+    public void AScanThatStartedBeforeAnInvalidationIsNotCached()
+    {
+        var cache = new InventoryCache();
+        var (_, started) = cache.Read();
+        cache.Invalidate();
+        cache.Store(started, Scanned());
+        Assert.Null(cache.Read().Value);
+    }
+
+    [Fact]
+    public void AScanWithNoInvalidationSinceIsCachedUntilTheNextOne()
+    {
+        var cache = new InventoryCache();
+        var scanned = Scanned();
+        cache.Store(cache.Read().Generation, scanned);
+        Assert.Same(scanned, cache.Read().Value);
+        cache.Invalidate();
+        Assert.Null(cache.Read().Value);
+    }
 }

@@ -12,6 +12,9 @@ internal static class DisabledList
     internal static bool Disables(IEnumerable<string> entries, string id, string version) =>
         entries.Any(key => key == id || key == $"{id}@{version}");
 
+    // A version a disable request may name. Rows offer Disable only for one.
+    internal static bool Nameable(string? version) => version is { Length: > 0 and <= 80 } && !version.Contains('@');
+
     internal static bool Mentions(IEnumerable<string> entries, string id) => entries.Any(key => Matches(key, id));
 
     internal static bool Disable(List<string> entries, string id, string version)
@@ -35,9 +38,14 @@ internal static class DisabledList
         return true;
     }
 
+    // What a wait that gave up reports. A list edit withdrew its only change. A permission check
+    // inside a file change can't say that, because downloads and journal writes may have happened.
+    internal const string EditBusy = "The server was busy, so nothing was changed. Try again.";
+    internal const string PermissionBusy = "The server didn’t confirm permission in time.";
+
     // Queues work for the game thread and waits a bounded time. Exactly one side claims the work:
     // once the wait gives up, the queued work never runs, and work that has started is always awaited.
-    internal static async Task<T> OnGameThread<T>(Action<Action> enqueue, Func<T> work, TimeSpan wait)
+    internal static async Task<T> OnGameThread<T>(Action<Action> enqueue, Func<T> work, TimeSpan wait, string busy)
     {
         var claim = new StrongBox<int>(); // 0 queued, 1 started, 2 abandoned
         var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -50,7 +58,7 @@ internal static class DisabledList
         using var timer = new CancellationTokenSource(wait);
         if (await Task.WhenAny(completion.Task, Task.Delay(Timeout.Infinite, timer.Token)) != completion.Task
             && Interlocked.CompareExchange(ref claim.Value, 2, 0) == 0)
-            throw new TimeoutException("The server was busy, so nothing was changed. Try again.");
+            throw new TimeoutException(busy);
         return await completion.Task;
     }
 
