@@ -457,9 +457,9 @@ public sealed class UpdateFileFlowTests : IDisposable
     }
 
     [Theory]
-    [InlineData("server", "next server restart")]
-    [InlineData("client", "next world load")]
-    public async Task DisableWritesTheVersionEntryAndEnableClearsEveryEntryForTheMod(string side, string timing)
+    [InlineData("server", "next server restart", "Disabled on next restart")]
+    [InlineData("client", "next world load", "Disabled on next world load")]
+    public async Task DisableWritesTheVersionEntryAndEnableClearsEveryEntryForTheMod(string side, string timing, string state)
     {
         var before = InstalledMods("1.0.0", side);
         var hashes = before.Mods.Select(mod => Archive.Hash(mod.Path)).ToArray();
@@ -469,11 +469,13 @@ public sealed class UpdateFileFlowTests : IDisposable
         Assert.Equal(["probe@0.9.0", "probeextra@1.0.0", "probe@1.0.0"], settings.Entries);
         Assert.Equal(1, settings.Saves);
         Assert.Contains(timing, disabled.Text);
-        Assert.Equal("Disabled on next restart", disabled.Presentation!.Heading);
+        Assert.Equal(state, disabled.Presentation!.Heading);
         var row = disabled.InstalledMods!.Single(mod => mod.Id == "probe");
-        Assert.Equal(("Disabled on next restart", false, true, true), (row.State, row.CanDisable, row.CanEnable, row.CanRemove));
+        Assert.Equal((state, false, true, true), (row.State, row.CanDisable, row.CanEnable, row.CanRemove));
 
         var off = before with { Disabled = settings.Entries.ToArray() };
+        // The console's installed list uses the same label.
+        Assert.Contains($"probe [probe] 1.0.0 · Blocked · {state}", (await Run(service, off, new UpdateRequest { Action = "installed" })).Text);
         var enabled = await Switch(service, off, settings, "enable", "probe");
         Assert.Equal(["probeextra@1.0.0"], settings.Entries);
         Assert.Equal(2, settings.Saves);

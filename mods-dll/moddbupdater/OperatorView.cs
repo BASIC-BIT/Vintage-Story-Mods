@@ -149,7 +149,8 @@ internal static class OperatorView
     {
         var name = Name(row);
         // Reversing a change that hasn't loaded yet only restores what is running now.
-        var reverts = row.State == (enable ? "Disabled on next restart" : "Enabled on next restart");
+        // "… on next restart" in Server Mods, "… on next world load" in My Mods.
+        var reverts = row.State.StartsWith(enable ? "Disabled on next " : "Enabled on next ", StringComparison.Ordinal);
         var timing = reverts ? "This cancels the pending change, so no restart is needed."
             : local ? "The change takes effect on the next world load." : "The change takes effect on the next server restart.";
         var body = enable

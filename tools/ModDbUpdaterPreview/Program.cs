@@ -116,7 +116,7 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     if (compact) Click("installed:example0");
     dialog.PollMetadata(100);
     var pending = queue.Dequeue();
-    var first = rows.Take(4).Select((row, i) => Loaded(row, i)).ToArray();
+    var first = rows.Take(4).Select((row, i) => Loaded(row, i, local)).ToArray();
     dialog.ReceiveMetadata(new UpdateResponse { Action = "metadata", Allowed = true,
         Sequence = pending.Sequence, InstalledMods = first });
     dialog.PollMetadata(500);
@@ -126,7 +126,7 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     if (dialog.SingleComposer.GetElement("update-all") is not null) throw new InvalidOperationException("Partial update-all.");
     Frame("finding-updates");
     Click("section-Installed");
-    initial.InstalledMods = rows.Select(Loaded).ToArray();
+    initial.InstalledMods = rows.Select((row, i) => Loaded(row, i, local)).ToArray();
     dialog.Receive(initial);
     if (compact) Click("installed:example0");
     Frame("installed");
@@ -296,11 +296,13 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     dialog.TryClose();
 }
 
-static InstalledModEntry Loaded(InstalledModEntry original, int index)
+// The same labels as UpdateDashboard.State: My Mods reads its list on every world load.
+static InstalledModEntry Loaded(InstalledModEntry original, int index, bool local)
 {
     var update = index is 0 or 3 or 7;
     var failed = index == 2;
-    var state = index switch { 4 => "Disabled", 5 => "Disabled on next restart", 6 => "Enabled on next restart", _ => "Enabled" };
+    var next = local ? "on next world load" : "on next restart";
+    var state = index switch { 4 => "Disabled", 5 => $"Disabled {next}", 6 => $"Enabled {next}", _ => "Enabled" };
     var disabled = index is 4 or 5;
     return new InstalledModEntry
     {

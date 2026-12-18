@@ -360,6 +360,8 @@ public sealed class OperatorViewTests
     [InlineData("Disabled", false, true, true, "enable,remove", "1.0.0  ·  Disabled")]
     [InlineData("Disabled on next restart", false, true, true, "enable,remove", "1.0.0  ·  Disabled on next restart")]
     [InlineData("Enabled on next restart", true, false, true, "disable,remove", "1.0.0  ·  Enabled on next restart")]
+    [InlineData("Disabled on next world load", false, true, true, "enable,remove", "1.0.0  ·  Disabled on next world load")]
+    [InlineData("Enabled on next world load", true, false, true, "disable,remove", "1.0.0  ·  Enabled on next world load")]
     [InlineData("Enabled", true, true, true, "disable,enable,remove", "1.0.0")]
     [InlineData("Enabled", false, false, false, "", "1.0.0")]
     [InlineData("", false, false, false, "", "1.0.0")]
@@ -387,6 +389,9 @@ public sealed class OperatorViewTests
     [InlineData("Disabled", true, false, "on the next server restart")]
     [InlineData("Disabled on next restart", true, false, "no restart is needed")]
     [InlineData("Enabled on next restart", false, true, "no restart is needed")]
+    [InlineData("Disabled on next world load", true, true, "no restart is needed")]
+    [InlineData("Enabled on next world load", false, true, "no restart is needed")]
+    [InlineData("Disabled on next world load", false, true, "on the next world load")]
     public void SwitchConfirmationSaysWhenTheChangeTakesEffect(string state, bool enable, bool local, string timing)
     {
         var (title, body, confirm) = OperatorView.SwitchPrompt(Managed("alpha", state), enable, local);
@@ -416,6 +421,7 @@ public sealed class OperatorViewTests
     {
         Assert.True(OperatorView.Refused(new UpdatePresentation { Heading = "Can’t disable", Summary = "Required by beta, gamma." }));
         Assert.False(OperatorView.Refused(new UpdatePresentation { Heading = "Disabled on next restart" }));
+        Assert.False(OperatorView.Refused(new UpdatePresentation { Heading = "Disabled on next world load" }));
     }
 
     [Theory]

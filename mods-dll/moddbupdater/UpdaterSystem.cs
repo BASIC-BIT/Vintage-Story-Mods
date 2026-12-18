@@ -55,7 +55,7 @@ public sealed class InstalledModEntry
     [ProtoMember(15)] public int InstalledReleaseId { get; set; }
     [ProtoMember(16)] public string Published { get; set; } = "";
     [ProtoMember(17)] public string InstalledNotes { get; set; } = "";
-    // Enabled, Disabled, Disabled on next restart or Enabled on next restart.
+    // Enabled, Disabled, or Disabled/Enabled on next restart (server) or on next world load (client).
     [ProtoMember(18)] public string State { get; set; } = "";
     [ProtoMember(19)] public bool CanRemove { get; set; }
     [ProtoMember(20)] public bool CanDisable { get; set; }
