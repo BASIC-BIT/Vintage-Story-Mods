@@ -22,8 +22,8 @@ public sealed class ModSetJournalTests : IDisposable
         var original = trial.Members[0];
         var install = trial.Members[1];
         var armed = Journal.Transition(Journal.Read()!, TrialPhase.Arming, boot);
-        Assert.Equal(original.CandidateHash, Archive.Hash(original.CandidatePath));
-        Assert.Equal(install.CandidateHash, Archive.Hash(install.CandidatePath));
+        Assert.Equal(original.CandidateHash, Archive.Hash(original.CandidatePath!));
+        Assert.Equal(install.CandidateHash, Archive.Hash(install.CandidatePath!));
         Assert.False(File.Exists(original.OriginalPath));
         Assert.Throws<InvalidOperationException>(() => Journal.Transition(armed, TrialPhase.Accepted, boot));
 
@@ -46,9 +46,13 @@ public sealed class ModSetJournalTests : IDisposable
     [InlineData(1)]
     [InlineData(2)]
     [InlineData(3)]
-    public void InterruptedActivationRequiresTheEntireSelectionBeforeAccepting(int completed)
+    [InlineData(0, true)]
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    [InlineData(4, true)]
+    public void InterruptedActivationRequiresTheEntireSelectionBeforeAccepting(int completed, bool removal = false)
     {
-        var trial = Prepare();
+        var trial = Prepare(removal: removal);
         WriteIntent(TrialPhase.Arming);
         var moves = new ModSetActivation(Journal, trial).Remaining(TrialPhase.Arming);
         foreach (var move in moves.Take(completed)) move.Apply(reverse: false);
@@ -125,7 +129,7 @@ public sealed class ModSetJournalTests : IDisposable
         Assert.Throws<IOException>(() => Journal.Transition(trial, TrialPhase.Cancelled, boot));
         Assert.Equal("host replacement", File.ReadAllText(path));
         Assert.True(File.Exists(Journal.Staged(trial.Id, "existing")));
-        File.Move(path, trial.Members[1].CandidatePath);
+        File.Move(path, trial.Members[1].CandidatePath!);
         Assert.Throws<IOException>(() => Journal.Transition(trial, TrialPhase.Cancelled, boot));
         Assert.Equal(TrialPhase.Verified, Journal.Read()!.Phase);
     }
@@ -165,8 +169,8 @@ public sealed class ModSetJournalTests : IDisposable
         Assert.Throws<IOException>(() => Journal.Reconcile(Journal.Read()!, Guid.NewGuid()));
         Assert.Equal(TrialPhase.RollingBack, Journal.Read()!.Phase);
         Assert.Equal("changed by host operator", File.ReadAllText(saved));
-        Assert.Equal("older version", File.ReadAllText(trial.Members[0].CandidatePath));
-        Assert.Equal("fresh install", File.ReadAllText(trial.Members[1].CandidatePath));
+        Assert.Equal("older version", File.ReadAllText(trial.Members[0].CandidatePath!));
+        Assert.Equal("fresh install", File.ReadAllText(trial.Members[1].CandidatePath!));
     }
 
     [Fact]
@@ -174,7 +178,7 @@ public sealed class ModSetJournalTests : IDisposable
     {
         var armed = Journal.Transition(Prepare(), TrialPhase.Arming, boot);
         foreach (var member in armed.Members)
-            File.Move(member.CandidatePath, Journal.Staged(armed.Id, member.ModId));
+            File.Move(member.CandidatePath!, Journal.Staged(armed.Id, member.ModId));
         File.Move(Journal.Archived(armed.Id, "existing"), armed.Members[0].OriginalPath!);
         var recoveryBoot = Guid.NewGuid();
         var pending = Journal.Transition(armed, TrialPhase.RollingBack, recoveryBoot);
@@ -199,7 +203,7 @@ public sealed class ModSetJournalTests : IDisposable
 
         var single = new TrialJournal(State, inventory.InRoots);
         var id = Guid.NewGuid();
-        var original = armed.Members[0].CandidatePath;
+        var original = armed.Members[0].CandidatePath!;
         var candidate = Path.Combine(Active, $"moddb-trial-{id:N}.zip");
         var staged = Path.Combine(Directory.CreateDirectory(single.TrialDirectory(id)).FullName, "candidate.zip");
         File.WriteAllText(staged, "a newer release");
@@ -310,10 +314,99 @@ public sealed class ModSetJournalTests : IDisposable
         Journal.RequireReady(trial);
     }
 
-    private ModSetTrial Prepare(bool hasInstalledDependency = false, bool candidateChanged = false)
+    [Fact]
+    public void ARemovalRoundTripsWithoutCandidateFieldsAndRollsBackAfterRestart()
+    {
+        var trial = Prepare(removal: true);
+        var json = File.ReadAllText(Journal.JournalPath);
+        Assert.Contains("\"SchemaVersion\": 3", json);
+        Assert.Equal(trial.Members, Journal.Read()!.Members);
+        var gone = Assert.Single(trial.Members, member => member.Removal);
+        Assert.True(gone is { CandidateVersion: null, CandidatePath: null, CandidateHash: null, ReleaseId: 0 });
+        Assert.DoesNotContain("\"CandidatePath\": null", json);
+
+        var armed = Journal.Transition(trial, TrialPhase.Arming, boot);
+        Assert.False(File.Exists(gone.OriginalPath));
+        var running = Guid.NewGuid();
+        var kept = Journal.Transition(armed, TrialPhase.Accepted, running);
+        Assert.Equal("removed mod", File.ReadAllText(Journal.Archived(kept.Id, "gone")));
+        var pending = Journal.Transition(kept, TrialPhase.RollingBack, running);
+        Assert.Equal(TrialPhase.RollbackAwaitingRestart, pending.Phase);
+        Assert.Equal("removed mod", File.ReadAllText(gone.OriginalPath!));
+        Assert.Equal(TrialPhase.Restored, Journal.Transition(pending, TrialPhase.Restored, Guid.NewGuid()).Phase);
+    }
+
+    [Theory]
+    [InlineData("CandidateHash")]
+    [InlineData("CandidateVersion")]
+    [InlineData("ReleaseId")]
+    [InlineData("FileId")]
+    [InlineData("OriginalPath")]
+    [InlineData("OriginalHash")]
+    [InlineData("OriginalVersion")]
+    [InlineData("ModId")]
+    [InlineData("Neither")]
+    [InlineData("SchemaVersion")]
+    [InlineData("EmptyVersion")]
+    [InlineData("LongVersion")]
+    [InlineData("PrereleaseUpdate")]
+    public void MalformedRemovalsFailClosed(string field)
+    {
+        Prepare(removal: true);
+        var record = JsonNode.Parse(File.ReadAllText(Journal.JournalPath))!.AsObject();
+        var gone = record["Members"]![2]!.AsObject();
+        switch (field)
+        {
+            case "EmptyVersion": gone["OriginalVersion"] = ""; break;
+            case "LongVersion": gone["OriginalVersion"] = new string('1', 81); break;
+            // Only a removal may carry an unstable original. An update still compares versions.
+            case "PrereleaseUpdate": record["Members"]![0]!["OriginalVersion"] = "2.0.0-pre.3"; break;
+            case "CandidateHash": gone[field] = new string('A', 64); break;
+            case "CandidateVersion": gone[field] = "2.0.0"; break;
+            case "ReleaseId" or "FileId": gone[field] = 7; break;
+            case "OriginalPath": gone[field] = Path.Combine(folder, "gone.zip"); break;
+            case "ModId": gone[field] = "Gone Mod"; break;
+            case "SchemaVersion": record[field] = 2; break;
+            case "Neither":
+                foreach (var name in new[] { "OriginalPath", "OriginalHash", "OriginalVersion" }) gone.Remove(name);
+                break;
+            default: gone.Remove(field); break;
+        }
+        File.WriteAllText(Journal.JournalPath, record.ToJsonString());
+        Assert.Throws<IOException>(() => Journal.Read());
+    }
+
+    [Theory]
+    [InlineData("2.0.0-pre.3")]
+    [InlineData("nightly-7")]
+    public void ARemovalKeepsAnyInstalledVersionString(string version)
+    {
+        Prepare(removal: true);
+        var record = JsonNode.Parse(File.ReadAllText(Journal.JournalPath))!.AsObject();
+        record["Members"]![2]!["OriginalVersion"] = version;
+        File.WriteAllText(Journal.JournalPath, record.ToJsonString());
+        Assert.Equal(version, Journal.Read()!.Members[2].OriginalVersion);
+    }
+
+    [Fact]
+    public void ASelectionWithoutRemovalsIsWrittenAsSchemaTwoForEarlierBuilds()
+    {
+        Prepare();
+        var json = File.ReadAllText(Journal.JournalPath);
+        Assert.Contains("\"SchemaVersion\": 2", json);
+        // A schema 3 record without a removal, from an earlier build of this one, still loads.
+        File.WriteAllText(Journal.JournalPath, json.Replace("\"SchemaVersion\": 2", "\"SchemaVersion\": 3"));
+        Assert.Equal(3, Journal.Read()!.SchemaVersion);
+        File.WriteAllText(Journal.JournalPath, json);
+        var armed = Journal.Transition(Journal.Read()!, TrialPhase.Arming, boot);
+        Assert.Equal((2, TrialPhase.Armed), (armed.SchemaVersion, armed.Phase));
+        Assert.Equal(2, Journal.Read()!.SchemaVersion);
+    }
+
+    private ModSetTrial Prepare(bool hasInstalledDependency = false, bool candidateChanged = false, bool removal = false)
     {
         Directory.CreateDirectory(Active);
-        var original = hasInstalledDependency ? Journal.Read()!.Members[0].CandidatePath : Path.Combine(Active, "existing.zip");
+        var original = hasInstalledDependency ? Journal.Read()!.Members[0].CandidatePath! : Path.Combine(Active, "existing.zip");
         if (!File.Exists(original)) File.WriteAllText(original, "latest version");
         var id = Guid.NewGuid();
         Directory.CreateDirectory(Journal.TrialDirectory(id));
@@ -331,6 +424,12 @@ public sealed class ModSetJournalTests : IDisposable
         };
         if (!hasInstalledDependency)
             members.Add(new("added", null, null, null, "1.0.0", added, Archive.Hash(dependency), 102));
+        if (removal)
+        {
+            var gone = Path.Combine(Active, "gone.zip");
+            File.WriteAllText(gone, "removed mod");
+            members.Add(new("gone", "1.0.0", gone, Archive.Hash(gone), null, null, null, 0));
+        }
         if (candidateChanged) File.AppendAllText(staged, "changed after approval");
         return Journal.Begin(id, members, Active, boot);
     }

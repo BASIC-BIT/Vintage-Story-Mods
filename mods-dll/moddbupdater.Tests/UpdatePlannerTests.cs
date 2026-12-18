@@ -204,6 +204,59 @@ public sealed class UpdatePlannerTests
         Assert.Contains("Missing metadata for 2", partial.Context);
     }
 
+    [Fact]
+    public void RemovingARequiredModNamesEveryDependantWithoutSelectingThem()
+    {
+        var server = Server(Local("library", "1.0.0"), Local("alpha", "1.0.0", ("library", "*")),
+            Local("beta", "1.0.0", ("library", "*")), Local("loner", "1.0.0"));
+
+        var blocked = UpdatePlanner.Validate(server, [], ["library"]);
+
+        Assert.Collection(blocked.Issues,
+            issue => AssertRequirement(issue, UpdatePlanIssueKind.RemovedDependency, "alpha", "library", "*"),
+            issue => AssertRequirement(issue, UpdatePlanIssueKind.RemovedDependency, "beta", "library", "*"));
+        Assert.Equal(["alpha", "beta", "loner"], blocked.FinalInventory.Select(mod => mod.Id));
+        var report = Compatibility.Blocked(server, blocked).Text;
+        Assert.Contains("library  ·  Selected for removal", report);
+        Assert.Contains("Required by alpha, beta", report);
+        Assert.True(UpdatePlanner.Validate(server, [], ["library", "alpha", "beta"]).Accepted);
+        Assert.True(UpdatePlanner.Validate(server, [], ["loner"]).Accepted);
+        var candidate = UpdatePlanner.Validate(server, [Candidate("gamma", "1.0.0", ("loner", ""))], ["loner"]);
+        AssertRequirement(Assert.Single(candidate.Issues), UpdatePlanIssueKind.RemovedDependency, "gamma", "loner", "");
+    }
+
+    [Theory]
+    [InlineData("game", nameof(UpdatePlanIssueKind.InvalidCandidate))]
+    [InlineData("creative", nameof(UpdatePlanIssueKind.InvalidCandidate))]
+    [InlineData("survival", nameof(UpdatePlanIssueKind.InvalidCandidate))]
+    [InlineData("moddbupdater", nameof(UpdatePlanIssueKind.InvalidCandidate))]
+    [InlineData("remote", nameof(UpdatePlanIssueKind.InvalidCandidate))]
+    [InlineData("absent", nameof(UpdatePlanIssueKind.InvalidCandidate))]
+    [InlineData("pinned", nameof(UpdatePlanIssueKind.Pinned))]
+    [InlineData("duplicate", nameof(UpdatePlanIssueKind.Duplicate))]
+    [InlineData("selected", nameof(UpdatePlanIssueKind.Duplicate))]
+    public void IneligibleRemovalsAreBlocked(string id, string kind)
+    {
+        var inventory = Server(Local("duplicate", "1.0.0"), Local("duplicate", "2.0.0"), Local("pinned", "1.0.0"),
+            Local("moddbupdater", "1.0.0"), Local("selected", "1.0.0")) with
+        { Pins = ["pinned"], OtherSources = ["remote"] };
+
+        var result = UpdatePlanner.Validate(inventory, id == "selected" ? [Candidate(id, "2.0.0")] : [], [id]);
+
+        Assert.Equal(kind, result.Issues[0].Kind.ToString());
+        Assert.Equal(id, result.Issues[0].ModId);
+    }
+
+    [Fact]
+    public void ADisabledModCanBeRemovedButNotUpdated()
+    {
+        var inventory = Server(Local("disabled", "4.2.0")) with { Disabled = ["disabled@4.2.0"] };
+
+        Assert.True(UpdatePlanner.Validate(inventory, [], ["disabled"]).Accepted);
+        Assert.Equal(UpdatePlanIssueKind.Disabled,
+            Assert.Single(UpdatePlanner.Validate(inventory, [Candidate("disabled", "5.0.0")]).Issues).Kind);
+    }
+
     private static Inventory Server(params Installed[] mods) => new(mods, [], [], [], "", "1.22.7", true, 0);
 
     private static Installed Local(string id, string version, params (string Id, string Requirement)[] dependencies) =>

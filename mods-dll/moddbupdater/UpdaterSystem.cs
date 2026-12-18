@@ -32,6 +32,7 @@ public sealed class UpdateRequest
     [ProtoMember(18)] public string Cursor { get; set; } = "";
     [ProtoMember(19)] public string[] LookupIds { get; set; } = [];
     [ProtoMember(20)] public bool HasCatalogFilters { get; set; }
+    [ProtoMember(21)] public string Version { get; set; } = "";
 }
 
 [ProtoContract]
@@ -54,6 +55,11 @@ public sealed class InstalledModEntry
     [ProtoMember(15)] public int InstalledReleaseId { get; set; }
     [ProtoMember(16)] public string Published { get; set; } = "";
     [ProtoMember(17)] public string InstalledNotes { get; set; } = "";
+    // Enabled, Disabled, or Disabled/Enabled on next restart (server) or on next world load (client).
+    [ProtoMember(18)] public string State { get; set; } = "";
+    [ProtoMember(19)] public bool CanRemove { get; set; }
+    [ProtoMember(20)] public bool CanDisable { get; set; }
+    [ProtoMember(21)] public bool CanEnable { get; set; }
 }
 
 [ProtoContract]
@@ -150,14 +156,16 @@ public sealed class UpdaterSystem : ModSystem
     private const string Permission = "controlserver";
     private static readonly string[] Actions = [
         "installed", "metadata", "checkall", "check", "browse", "details", "versions", "review", "download", "install",
-        "plan", "status", "arm", "recheck",
+        "plan", "status", "arm", "recheck", "disable", "enable",
         "cancel", "discard", "accept", "rollback", "resume", "close-recovery"
     ];
 
     private ICoreServerAPI? server;
+    private string[] bootDisabled = [];
     private IServerNetworkChannel? serverChannel;
     private UpdaterService? service;
-    private Inventory? installedSnapshot;
+    // Written by the worker that answers Installed, read by later metadata requests.
+    private readonly InventoryCache installedSnapshot = new();
     private UpdaterClient? client;
     private bool worldTicked;
     private bool disposed;
@@ -167,6 +175,8 @@ public sealed class UpdaterSystem : ModSystem
         if (api.World is not ServerMain dedicated || dedicated.IsDedicatedServer == false) return;
         server = api;
         service = new UpdaterService();
+        // The loader read this list before mods started. A ZIP disabled at boot is not running even if enabled since.
+        bootDisabled = ServerList.Entries?.GetValue(dedicated.Config.WorldConfig) is IEnumerable<string> entries ? entries.ToArray() : [];
         serverChannel = api.Network.RegisterChannel(Channel)
             .RegisterMessageType<UpdateRequest>()
             .RegisterMessageType<UpdateResponse>()
@@ -269,7 +279,7 @@ public sealed class UpdaterSystem : ModSystem
     {
         var action = args[0] as string;
         if (string.IsNullOrEmpty(action))
-            return TextCommandResult.Success("/servermods installed | checkall | check <modid> | browse [query] | details <modid> | status | versions <modid> | review <modid> [release] | download/install <modid> <release> | download <modid@release,...> (prefix downgrade IDs with -) | load-on-restart/recheck/undo/discard/keep/rollback/resume/close-recovery <change ID>");
+            return TextCommandResult.Success("/servermods installed | checkall | check <modid> | browse [query] | details <modid> | status | versions <modid> | review <modid> [release] | download/install <modid> <release> | download <modid@release,...> (prefix downgrade IDs with -) | remove <modid,...> | disable <modid> <version> | enable <modid> | load-on-restart/recheck/undo/discard/keep/rollback/resume/close-recovery <change ID>");
 
         var request = ConsoleRequest(action, args[1] as string ?? "", args[2] as string ?? "");
         if (request is null)
@@ -286,7 +296,7 @@ public sealed class UpdaterSystem : ModSystem
                 + (result.Actions is { Length: > 0 } ? $"\nAvailable actions: {string.Join(", ", result.Actions.Select(ConsoleAction))}" : "");
             if (player is null) server?.Logger.Notification("[ModDB Updater] {0}", message);
             else player.SendMessage(GlobalConstants.GeneralChatGroup, System.Net.WebUtility.HtmlEncode(message), EnumChatType.CommandSuccess);
-        });
+        }, action == "remove" ? inventory => PinRemovals(inventory, request) : null);
         return TextCommandResult.Success("ModDB Updater is checking the request.");
     }
 
@@ -303,22 +313,39 @@ public sealed class UpdaterSystem : ModSystem
     {
         // Keep accepting the original console command and packet action for existing scripts and clients.
         action = ConsoleNames.FirstOrDefault(entry => entry.Value == action).Key ?? action;
-        if (action == "download" && id.Contains('@') && releaseText.Length == 0) action = "plan";
+        // A removal is a selection like any other: verify it, then load it on restart.
+        var removal = action == "remove";
+        if (removal && releaseText.Length > 0) return null;
+        if (removal || action == "download" && id.Contains('@') && releaseText.Length == 0) action = "plan";
+        var switching = action is "disable" or "enable";
         _ = int.TryParse(releaseText, out var release);
-        var usesModId = action is "check" or "versions" or "details" or "review" or "download" or "install";
+        var usesModId = switching || action is "check" or "versions" or "details" or "review" or "download" or "install";
         var request = new UpdateRequest
         {
             Action = action,
             ModId = usesModId ? id : "",
             TrialId = usesModId ? "" : id,
-            ReleaseId = release,
+            ReleaseId = switching ? 0 : release,
+            Version = switching ? releaseText : "",
             SearchText = action == "browse" ? id : "",
-            Targets = action == "plan" ? ParseTargets(id) : []
+            Targets = removal ? id.Split(',').Select(mod => new ChangeTarget { ModId = mod, Kind = "remove" }).ToArray()
+                : action == "plan" ? ParseTargets(id) : []
         };
-        return ValidRequest(request) ? request : null;
+        // The worker pins each removal to the installed version before it runs. See PinRemovals.
+        return ValidRequest(request, unpinned: removal) ? request : null;
     }
 
-    internal static bool ValidRequest(UpdateRequest request)
+    // The console names only IDs. Pin each removal to the inventory row, as the dialog does, so the stale check applies.
+    internal static UpdateRequest PinRemovals(Inventory inventory, UpdateRequest request)
+    {
+        foreach (var target in request.Targets.Where(target => target.Kind == "remove"))
+            target.Version = inventory.Find(target.ModId)?.Version
+                ?? throw new InvalidOperationException($"{target.ModId} is not installed on this {inventory.Machine}. Check /servermods installed.");
+        return ValidRequest(request) ? request
+            : throw new InvalidOperationException("A selected mod has a version that cannot be removed from the console.");
+    }
+
+    internal static bool ValidRequest(UpdateRequest request, bool unpinned = false)
     {
         if (!Actions.Contains(request.Action) || request.ModId is null || request.TrialId is null) return false;
         return request.Action switch
@@ -329,10 +356,14 @@ public sealed class UpdaterSystem : ModSystem
             "browse" => ModDb.ValidSearch(request),
             "plan" => request.Targets is { Length: > 0 and <= OperatorView.PlanLimit }
                 && request.Targets.All(target => target?.ModId is not null && ModDb.ValidId(target.ModId)
-                    && target.ReleaseId > 0 && target.Version is { Length: <= 80 } && target.Kind is "" or "update" or "install" or "downgrade")
+                    && target.Version is { Length: <= 80 } && (target.Kind == "remove" ? target.ReleaseId == 0
+                            && (unpinned ? target.Version.Length == 0 : ModSetJournal.RemovableVersion(target.Version))
+                        : target.ReleaseId > 0 && target.Kind is "" or "update" or "install" or "downgrade"))
                 && request.Targets.Select(target => target.ModId).Distinct().Count() == request.Targets.Length,
             "review" => ModDb.ValidId(request.ModId) && request.ReleaseId >= 0,
             "download" or "install" => ModDb.ValidId(request.ModId) && request.ReleaseId > 0,
+            "disable" => ModDb.ValidId(request.ModId) && request.ReleaseId == 0 && DisabledList.Nameable(request.Version),
+            "enable" => ModDb.ValidId(request.ModId) && request.ReleaseId == 0 && request.Version?.Length == 0,
             "installed" or "checkall" or "status" => true,
             _ => Guid.TryParseExact(request.TrialId, "N", out _)
         };
@@ -356,16 +387,20 @@ public sealed class UpdaterSystem : ModSystem
         return targets.ToArray();
     }
 
-    private void Run(UpdateRequest request, Func<bool> allowed, Action<UpdaterResult> reply)
+    private void Run(UpdateRequest request, Func<bool> allowed, Action<UpdaterResult> reply,
+        System.Func<Inventory, UpdateRequest>? prepare = null)
     {
-        if (server is not { } api || service is not { } updater) return;
+        if (server is not { } api || service is not { } updater || api.World is not ServerMain world) return;
         Inventory inventory;
+        // The active mods are fixed for this server boot. Reuse the last authorized inventory, inactive
+        // ZIPs included, for read-only release metadata, never for a version choice or a filesystem operation.
+        // Read the generation before the server, so a change that lands while this request runs drops its store.
+        var (cached, generation) = installedSnapshot.Read();
+        var reused = request.Action == "metadata" ? cached : null;
+        var scan = reused is null && OperatorView.ReadsInactive(request.Action);
         try
         {
-            // The active mods are fixed for this server boot. Reuse the last authorized inventory
-            // for read-only release metadata, never for a version choice or a filesystem operation.
-            inventory = request.Action == "metadata" && installedSnapshot is { } snapshot ? snapshot : Snapshot(api);
-            if (request.Action == "installed") installedSnapshot = inventory;
+            inventory = reused ?? Snapshot(api);
         }
         catch (Exception ex)
         {
@@ -379,17 +414,30 @@ public sealed class UpdaterSystem : ModSystem
             UpdaterResult result;
             try
             {
-                result = await updater.Execute(inventory, request, trialId, () => CheckOnServerThread(api, allowed));
+                // The loader lists only enabled mods. Read the config-disabled ZIPs off the game thread.
+                var current = scan ? ClientInventory.IncludeInactive(inventory, CancellationToken.None) : inventory;
+                // Each metadata poll after a change would rescan otherwise.
+                if (scan && request.Action is "installed" or "metadata") installedSnapshot.Store(generation, current);
+                result = await updater.Execute(current, prepare?.Invoke(current) ?? request, trialId, () => CheckOnServerThread(api, allowed),
+                    ServerList.Editable ? edit => OnServerThread(api, () => DisabledList.Apply(() => !disposed && allowed(),
+                        () => (List<string>?)ServerList.Entries!.GetValue(world.Config.WorldConfig), list =>
+                        {
+                            // The game's own save path writes serverconfig.json on its next tick.
+                            ServerList.Entries!.SetValue(world.Config.WorldConfig, list);
+                            ServerList.SaveFlag!.SetValue(world, true);
+                        }, edit), DisabledList.EditBusy) : null);
             }
             catch (Exception ex)
             {
                 // The updater reports expected refusals as InvalidOperationException. Keep stack traces for the rest.
-                if (ex is InvalidOperationException or OperationCanceledException)
+                if (ex is InvalidOperationException or OperationCanceledException or TimeoutException)
                     api.Logger.Notification("[ModDB Updater] {0}: {1}", request.Action, ex.Message);
                 else api.Logger.Warning("[ModDB Updater] {0}: {1}", request.Action, ex);
                 var reason = ex is OperationCanceledException ? "ModDB request expired." : ex.Message;
                 result = new UpdaterResult(OperatorView.FailureMessage(request.Action, reason));
             }
+            // A failed change may still have moved files. The next metadata request reads the server again.
+            if (OperatorView.InvalidatesSnapshot(request.Action)) installedSnapshot.Invalidate();
             api.Event.EnqueueMainThreadTask(() =>
             {
                 if (!disposed) reply(result);
@@ -397,12 +445,12 @@ public sealed class UpdaterSystem : ModSystem
         });
     }
 
-    private Task<bool> CheckOnServerThread(ICoreServerAPI api, Func<bool> allowed)
-    {
-        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        api.Event.EnqueueMainThreadTask(() => completion.TrySetResult(!disposed && allowed()), "moddbupdater-authorize");
-        return completion.Task.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    private Task<bool> CheckOnServerThread(ICoreServerAPI api, Func<bool> allowed) =>
+        OnServerThread(api, () => !disposed && allowed(), DisabledList.PermissionBusy);
+
+    // A wait that gives up also withdraws the queued work, so a late list edit can't apply.
+    private static Task<T> OnServerThread<T>(ICoreServerAPI api, Func<T> work, string busy) => DisabledList.OnGameThread(
+        task => api.Event.EnqueueMainThreadTask(task, "moddbupdater-authorize"), work, TimeSpan.FromSeconds(5), busy);
 
     private Inventory Snapshot(ICoreServerAPI api)
     {
@@ -410,7 +458,7 @@ public sealed class UpdaterSystem : ModSystem
             throw new InvalidOperationException("The server mod loader does not expose its active search paths.");
         var (enabled, skipped, version) = ReadLoaded(api, loader);
         var options = api.LoadModConfig<UpdaterOptions>("moddbupdater.json") ?? new();
-        var disabledField = typeof(StartServerArgs).GetField("DisabledMods", BindingFlags.Instance | BindingFlags.NonPublic)
+        var disabledField = ServerList.Entries
             ?? throw new InvalidOperationException("The server does not expose its effective disabled mod list.");
         var disabled = disabledField.GetValue(world.Config.WorldConfig) switch
         {
@@ -422,7 +470,7 @@ public sealed class UpdaterSystem : ModSystem
             .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).ToArray();
         return new Inventory(enabled, roots,
             disabled, options.PinnedMods ?? [],
-            Path.GetFullPath(GamePaths.DataPath), version, worldTicked, skipped);
+            Path.GetFullPath(GamePaths.DataPath), version, worldTicked, skipped) { LoadDisabled = bootDisabled };
     }
 
     // Capture game state only on the game thread. I/O and HTTP run on a worker.
@@ -448,6 +496,16 @@ public sealed class UpdaterSystem : ModSystem
         disposed = true;
         service?.Dispose();
         client?.Dispose();
+    }
+
+    // The server's disabled list and its save flag are internal to the game. Resolve them once, on the server only.
+    private static class ServerList
+    {
+        internal static readonly FieldInfo? Entries = typeof(StartServerArgs).GetField("DisabledMods",
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        internal static readonly FieldInfo? SaveFlag = typeof(ServerMain).GetField("ConfigNeedsSaving",
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+        internal static readonly bool Editable = Entries?.FieldType == typeof(List<string>) && SaveFlag?.FieldType == typeof(bool);
     }
 
     private sealed class UpdaterOptions

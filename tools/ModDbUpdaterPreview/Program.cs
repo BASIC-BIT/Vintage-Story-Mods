@@ -17,6 +17,7 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     var api = host.Api;
     var queue = new Queue<UpdateRequest>();
     var searches = new Queue<UpdateRequest>();
+    var switches = new Queue<UpdateRequest>();
     var commentRequest = new TaskCompletionSource<Discussion>();
     var fixture = new Discussion([
         new(101, "Hazel", "Oct 14, 2026", "Does the orchard journal keep its entries when I update an existing world?"),
@@ -33,6 +34,11 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
         if (request.Action == "browse")
         {
             searches.Enqueue(request);
+            return true;
+        }
+        if (request.Action is "disable" or "enable")
+        {
+            switches.Enqueue(request);
             return true;
         }
         if (request.Action != "metadata") throw new InvalidOperationException("Unexpected preview action " + request.Action);
@@ -107,10 +113,10 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     Frame("opening");
     dialog.Receive(initial);
     Frame("loading");
-    if (compact) Click("installed-example0");
+    if (compact) Click("installed:example0");
     dialog.PollMetadata(100);
     var pending = queue.Dequeue();
-    var first = rows.Take(4).Select((row, i) => Loaded(row, i)).ToArray();
+    var first = rows.Take(4).Select((row, i) => Loaded(row, i, local)).ToArray();
     dialog.ReceiveMetadata(new UpdateResponse { Action = "metadata", Allowed = true,
         Sequence = pending.Sequence, InstalledMods = first });
     dialog.PollMetadata(500);
@@ -120,9 +126,9 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     if (dialog.SingleComposer.GetElement("update-all") is not null) throw new InvalidOperationException("Partial update-all.");
     Frame("finding-updates");
     Click("section-Installed");
-    initial.InstalledMods = rows.Select(Loaded).ToArray();
+    initial.InstalledMods = rows.Select((row, i) => Loaded(row, i, local)).ToArray();
     dialog.Receive(initial);
-    if (compact) Click("installed-example0");
+    if (compact) Click("installed:example0");
     Frame("installed");
     if (dialog.SingleComposer.GetElement("check") is null || dialog.SingleComposer.GetElement("update-all") is not null)
         throw new InvalidOperationException("Installed needs a single review action.");
@@ -136,13 +142,13 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     Click("comments-back");
     if (dialog.SingleComposer.GetElement("check") is null) throw new InvalidOperationException("Lost selection.");
     if (compact) Click("installed-back");
-    Click("installed-example2");
+    Click("installed:example2");
     Frame("unavailable");
     if (compact) Click("installed-back");
     Click("updates-filter");
     if (dialog.SingleComposer.GetElement("update-all") is null) throw new InvalidOperationException("Missing update-all.");
     Frame("updates");
-    if (compact) Click("installed-example0");
+    if (compact) Click("installed:example0");
     Click("comments");
     Click("comments-back");
     if (compact) Click("installed-back");
@@ -183,7 +189,7 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
             new() { Id = "woodbowls", Name = "Wooden Bowls", Author = "Alder", Side = "both", Category = "m" }]
     });
     Frame("browse-last");
-    if (compact) Click("catalog-~example");
+    if (compact) Click("catalog:~example");
     if (dialog.SingleComposer.GetElement("catalog-versions") is not null ||
         dialog.SingleComposer.GetElement("catalog-url") is null) throw new InvalidOperationException("Unverified card actions.");
     Frame("browse-link");
@@ -209,6 +215,100 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     if (searches.Dequeue() is not { Page: 1, Cursor: "", Contributor: "", AllGameVersions: false })
         throw new InvalidOperationException("Reset must remove the author and restore the running game version.");
     dialog.Receive(page);
+
+    // Remove, Disable and Enable. Rows 1, 4, 5 and 6 show the four load states.
+    Click("section-Installed");
+    foreach (var (id, name, buttons) in new[] { ("example1", "row-enabled", "mod-disable"), ("example4", "row-disabled", "mod-enable"),
+        ("example5", "row-disabled-next", "mod-enable"), ("example6", "row-enabled-next", "mod-disable") })
+    {
+        if (compact && dialog.SingleComposer.GetElement("installed-back") is not null) Click("installed-back");
+        Click("installed:" + id);
+        if (dialog.SingleComposer.GetElement(buttons) is null || dialog.SingleComposer.GetElement("mod-remove") is null
+            || dialog.SingleComposer.GetElement(buttons == "mod-enable" ? "mod-disable" : "mod-enable") is not null)
+            throw new InvalidOperationException("Wrong row actions for " + id);
+        Frame(name);
+    }
+    // Installed 1.2.0 loads, but the list still names another version. Disable, Unblock and Remove share the row.
+    var stale = initial.InstalledMods[1];
+    stale.CanEnable = true;
+    if (compact) Click("installed-back");
+    Click("installed:example1");
+    if (new[] { "mod-disable", "mod-enable", "mod-remove" }.Any(key => dialog.SingleComposer.GetElement(key) is null))
+        throw new InvalidOperationException("A stale entry needs Disable, Unblock and Remove.");
+    Frame("row-stale-entry");
+    Click("mod-enable");
+    Frame("confirm-unblock");
+    Click("decision-cancel");
+    stale.CanEnable = false;
+    if (compact) Click("installed-back");
+    Click("installed:example6");
+    Click("mod-disable");
+    Frame("confirm-disable-pending");
+    Click("decision-cancel");
+    if (compact) Click("installed-back");
+    Click("installed:example4");
+    Click("mod-enable");
+    Frame("confirm-enable");
+    Click("decision-cancel");
+    if (compact) Click("installed-back");
+    Click("installed:example1");
+    Click("mod-disable");
+    Frame("confirm-disable");
+    Click("decision-apply");
+    if (switches.Dequeue() is not { Action: "disable", ModId: "example1", Version: "1.2.0", ReleaseId: 0 } || switches.Count > 0)
+        throw new InvalidOperationException("Disable must name the installed version.");
+    dialog.Receive(new UpdateResponse
+    {
+        Action = "disable", Allowed = true, InstalledMods = initial.InstalledMods,
+        Text = "Required by Orchard Almanac, Rope Bridges. Disable or remove those mods first.",
+        Presentation = new UpdatePresentation { Heading = "Can’t disable", Context = "Pit Kiln Shelves  ·  1.2.0",
+            Summary = "Required by Orchard Almanac, Rope Bridges. Disable or remove those mods first." }
+    });
+    Frame("refused");
+    // A mod disabled from Updates leaves that list. The footer reports the result and the next row takes focus.
+    if (compact) Click("installed-back");
+    Click("updates-filter");
+    Click("installed:example0");
+    Click("mod-disable");
+    Click("decision-apply");
+    if (switches.Dequeue() is not { Action: "disable", ModId: "example0" } || switches.Count > 0)
+        throw new InvalidOperationException("Disable must name the selected update.");
+    var off = Loaded(rows[0], 5, local);
+    dialog.Receive(new UpdateResponse
+    {
+        Action = "disable", Allowed = true, InstalledMods = [off, .. initial.InstalledMods.Skip(1)],
+        Text = $"Orchard Almanac 1.2.0 disabled. The change takes effect on the next {(local ? "world load" : "server restart")}.",
+        Presentation = new UpdatePresentation { Heading = off.State, Context = "Orchard Almanac  ·  1.2.0" }
+    });
+    if (dialog.SingleComposer.GetElement("installed:example0") is not null
+        || dialog.SingleComposer.GetElement("installed:example3") is not { HasFocus: true })
+        throw new InvalidOperationException("A mod disabled from Updates must hand focus to the next update.");
+    Frame("updates-disabled");
+    dialog.Receive(initial);
+    Click("section-Installed");
+    Click("installed:example3");
+    Click("mod-remove");
+    if (compact) Click("installed-back");
+    Frame("removal-selected");
+    Click("updates-filter");
+    Click("update-all");
+    Click("plan:example3");
+    if (dialog.SingleComposer.GetElement("plan:example0") is null || dialog.SingleComposer.GetElement("review-draft") is not GuiElementControl { Enabled: false })
+        throw new InvalidOperationException("Update all must keep the removal next to the updates.");
+    Frame("changes-removal");
+    dialog.Receive(new UpdateResponse
+    {
+        Action = "status", Allowed = true, TrialState = "Verified", TrialId = Guid.NewGuid().ToString("N"), IsPlan = true,
+        Actions = ["arm", "recheck", "discard"], TrialSummary = "Changes verified  ·  2 changes",
+        Presentation = new UpdatePresentation { Heading = "Changes verified", Context = "2 changes",
+            Summary = "ZIP and dependency checks passed. The active Mods folder is unchanged. Loading moves each removed ZIP to backup before restart.",
+            DetailsLabel = "Selected changes", Details = "example0 · 1.2.0 → 1.3.0 · ModDB 2000\nexample3 · 1.2.0 → Removed" },
+        RecoveryInstructions = "1. Stop the server and pause automatic restarts.\n\nexample3\nRemoved mod. Restore if missing"
+    });
+    Frame("status-removal");
+    Click("arm");
+    Frame("confirm-removal");
+    Click("decision-cancel");
     if (local)
     {
         dialog.Receive(new UpdateResponse
@@ -230,14 +330,19 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
     dialog.TryClose();
 }
 
-static InstalledModEntry Loaded(InstalledModEntry original, int index)
+// The same labels as UpdateDashboard.State: My Mods reads its list on every world load.
+static InstalledModEntry Loaded(InstalledModEntry original, int index, bool local)
 {
     var update = index is 0 or 3 or 7;
     var failed = index == 2;
+    var next = local ? "on next world load" : "on next restart";
+    var state = index switch { 4 => "Disabled", 5 => $"Disabled {next}", 6 => $"Enabled {next}", _ => "Enabled" };
+    var disabled = index is 4 or 5;
     return new InstalledModEntry
     {
         Id = original.Id, Name = original.Name, Version = original.Version,
-        Status = failed ? "Check failed" : update ? "Update available" : "Current",
+        Status = failed ? "Check failed" : update ? "Update available" : disabled ? "Blocked" : "Current",
+        State = state, CanRemove = true, CanDisable = !disabled, CanEnable = disabled,
         AvailableVersion = update ? "1.3.0" : "", AvailableReleaseId = update ? 2000 + index : 0,
         ReleasePreview = update ? "Adds a seasonal calendar and a new orchard map." : "",
         InstalledReleaseId = failed ? 0 : 100 + index, Published = failed ? "" : "2026-10-08",

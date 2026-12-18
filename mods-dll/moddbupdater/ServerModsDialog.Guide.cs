@@ -37,22 +37,24 @@ internal sealed partial class ServerModsDialog
             ("Choose a version", "My Mods manages your profile’s Mods folder. Server downloads stay separate. Some mods also need a matching server."),
             ("Download and verify", "Choose mods you trust. Review Changes to check ZIPs and dependencies together before replacing any files."),
             ("Restart Vintage Story", "Save the recovery steps and back up your worlds. Confirm to move the ZIPs now, then quit the game and reopen it."),
-            ("Keep changes or roll back", "Enter a world and check your mods. Use Status to keep or roll back. If startup fails, follow the saved recovery steps.")
+            ("Keep changes or roll back", "Enter a world and check your mods. Use Status to keep or roll back. If startup fails, follow the saved recovery steps."),
+            ("Remove, disable or enable", "Remove adds a mod to Changes. Its ZIP moves to backup when you load the changes. Disable and Enable change the game’s disabled list when you confirm. They apply on the next world load.")
         } : new (string Title, string Text)[]
         {
             ("Choose a version", "Review a release from Installed. Updates lists every available update. Browse ModDB finds new mods."),
             ("Download and verify", "Download from a release or review your selection in Changes. The server checks ZIPs and dependencies outside Mods. Only load mods you trust."),
             ("Load on next restart", "Save the recovery steps and back up the world. Confirm to put the files in place now. Restart the server through your host."),
-            ("Keep changes or roll back", "Rejoin and check the mods. Open Status to keep changes or roll back and restart. If startup fails, stop the server and follow your saved recovery steps.")
+            ("Keep changes or roll back", "Rejoin and check the mods. Open Status to keep changes or roll back and restart. If startup fails, stop the server and follow your saved recovery steps."),
+            ("Remove, disable or enable", "Remove adds a mod to Changes. Its ZIP moves to backup when you load the changes. Disable and Enable change the server’s disabled list when you confirm. They apply on the next restart.")
         };
         if (roomy)
         {
-            var h = Math.Floor((bottom - top - 46 - 3 * 6) / 4);
+            var h = Math.Floor((bottom - top - 46 - (steps.Length - 1) * 6) / steps.Length);
             for (var i = 0; i < steps.Length; i++)
             {
                 RaisedPanel(composer, x, top, contentWidth, h, Icon.None, Accent, i + 1);
-                Caption(composer, steps[i].Title, Body(Accent), x + 62, top + 7, contentWidth - 70);
-                AddText(composer, steps[i].Text, Detail(White), x + 62, top + 30, contentWidth - 65, h - 34);
+                Caption(composer, steps[i].Title, Body(Accent), x + 62, top + 4, contentWidth - 70);
+                AddText(composer, steps[i].Text, Detail(White), x + 62, top + 25, contentWidth - 65, h - 27);
                 top += h + 6;
             }
         }
@@ -102,15 +104,17 @@ internal sealed partial class ServerModsDialog
     private void AddDownload(GuiComposer composer, double width, double bottom)
     {
         var multiple = pending == "plan" && draft.Count > 1;
+        var downloads = pending != "plan" || OperatorView.Downloads(draft.Values);
         var target = pending == "plan" && draft.Count > 0 ? OperatorView.SelectionCount(draft.Count)
             : review?.ReviewedTarget?.Label ?? Selected;
         var w = Math.Min(width, 570);
         var x = (width - w) / 2;
         var top = Math.Max(43, (bottom - 168) / 2);
-        top = AddText(composer, "Downloading and verifying…",
+        top = AddText(composer, downloads ? "Downloading and verifying…" : "Verifying changes…",
             Title(), x, top, w, 57) + 5;
         top = AddText(composer, target, Body(Positive), x, top, w, 46) + 12;
-        var text = multiple ? "Checking the ZIPs and their dependencies together."
+        var text = !downloads ? "Checking that no remaining mod requires a removed one."
+            : multiple ? "Checking the ZIPs and their dependencies together."
             : "Checking the ZIP and its dependencies.";
         top = AddText(composer, text,
             Body(), x, top, w, bottom - top - 47);

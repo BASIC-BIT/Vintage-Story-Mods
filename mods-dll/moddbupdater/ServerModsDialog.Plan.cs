@@ -52,14 +52,26 @@ internal sealed partial class ServerModsDialog
             older ? "Select downgrade" : "Switch versions", () => QueueChange(selected), older, "add-to-plan"));
     }
 
+    // Remove joins the selection like a version pick and replaces any version chosen for that mod.
+    private bool AddRemoval(InstalledModEntry item)
+    {
+        var removal = OperatorView.Removal(item);
+        if (Busy || draft.Count >= OperatorView.PlanLimit && !draft.ContainsKey(item.Id)) return false;
+        if (!draft.TryGetValue(item.Id, out var prior)) return QueueChange(removal);
+        return Ask(new Decision("Remove instead?", "This changes your selection. Your files stay as they are until you load the changes.",
+            $"Selected now\n{prior.Label}\n\nNew selection\n{removal.Label}", "Remove instead", () => QueueChange(removal),
+            ReturnFocus: "mod-remove"));
+    }
+
     private bool QueueChange(ChangeTarget selected)
     {
-        feedback = $"Selected {selected.Label}";
+        feedback = OperatorView.Picked(selected);
         removed = null;
-        draft[selected.ModId] = selected;
+        OperatorView.Pick(draft, selected);
         draftSelection = selected.ModId;
         draftFailure = null;
-        focusAfterCompose = section == Section.Plan && view == View.List ? "plan:" + draftSelection : "view-plan";
+        focusAfterCompose = section == Section.Plan && view == View.List ? "plan:" + draftSelection
+            : selected.Kind == "remove" ? "mod-remove" : "view-plan";
         Redraw();
         return true;
     }
@@ -87,13 +99,13 @@ internal sealed partial class ServerModsDialog
         if (width >= 485)
             Caption(composer, selection, Detail(), 171, top + 5, width - 316);
         Button(composer, "View version", () => draft.TryGetValue(draftSelection, out var selected)
-            && Request("review", selected.ReleaseId), width - 133, top, 133, "review-draft");
+            && selected.ReleaseId > 0 && Request("review", selected.ReleaseId), width - 133, top, 133, "review-draft",
+            enabled: draft.GetValueOrDefault(draftSelection)?.ReleaseId > 0);
         top += 42;
         if (HasTrial && draftFailure is null && bottom - top > 200)
             top = AddText(composer, "Pending changes block new downloads.", Body(Warning), 0, top, width, 47) + 7;
-        var rows = draft.Values.Select(item => new Row(item.ModId, item.Label,
-            $"{char.ToUpperInvariant(item.Kind.FirstOrDefault())}{(item.Kind.Length > 1 ? item.Kind[1..] : "")}  ·  ModDB {item.ReleaseId}",
-            item.Kind == "downgrade" ? Warning : Positive, ChangeIcon(item.Kind))).ToArray();
+        var rows = draft.Values.Select(item => new Row(item.ModId, item.Label, OperatorView.ChangeStatus(item),
+            item.Kind is "downgrade" or "remove" ? Warning : Positive, ChangeIcon(item.Kind))).ToArray();
         var actionsY = bottom - 31;
         var listHeight = actionsY - top - 12;
         if (draftFailure is not null) listHeight = Math.Min(Math.Max(49, listHeight * .46), rows.Length * 50 + 12);
@@ -111,9 +123,9 @@ internal sealed partial class ServerModsDialog
         var actionWidth = Math.Min(214, width * .57);
         Button(composer, "Deselect", () => Deselect(draftSelection), 0, actionsY, Math.Min(155, width - actionWidth - 7),
             "remove-plan");
-        Button(composer, HasTrial ? "View status" : "Download and verify",
+        Button(composer, HasTrial ? "View status" : OperatorView.PlanAction(draft.Values),
             () => HasTrial ? OpenTrial() : PreparePlan(), width - actionWidth, actionsY, actionWidth, "prepare-plan", Style.Primary,
-            icon: HasTrial ? Icon.None : Icon.Download);
+            icon: HasTrial || !OperatorView.Downloads(draft.Values) ? Icon.None : Icon.Download);
     }
 
     private bool Deselect(string id)
@@ -133,7 +145,7 @@ internal sealed partial class ServerModsDialog
     private bool PreparePlan()
     {
         if (Busy || HasTrial || draft.Count == 0) return false;
-        return BeforeReplacingRollback("prepare-plan", string.Join("\n", draft.Values.Select(item => item.Label)), () =>
+        return BeforeReplacingRollback("prepare-plan", string.Join("\n", draft.Values.Select(item => item.Label)), OperatorView.PlanAction(draft.Values), () =>
         {
             draftFailure = null;
             removed = null;
@@ -141,13 +153,13 @@ internal sealed partial class ServerModsDialog
         });
     }
 
-    private const string RollbackWarning = "Once this download is verified, you can no longer roll back the previous changes in game. "
+    private const string RollbackWarning = "Once new changes are verified, you can no longer roll back the previous changes in game. "
         + "Earlier backups remain in the recovery folder.";
 
-    private bool BeforeReplacingRollback(string source, string details, ActionConsumable prepare) =>
+    private bool BeforeReplacingRollback(string source, string details, string confirm, ActionConsumable prepare) =>
         trialState != nameof(TrialPhase.Accepted) ? prepare()
         : Ask(new Decision("Replace the previous rollback option?", RollbackWarning, details,
-            "Download and verify", prepare, ReturnFocus: source));
+            confirm, prepare, ReturnFocus: source));
 
     private void ClearPlan()
     {

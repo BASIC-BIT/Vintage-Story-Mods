@@ -29,11 +29,12 @@ internal sealed class ModSetActivation
     {
         // Put downloads in place before moving any originals. In reverse, restore
         // originals before withdrawing downloads, even when a rollback is interrupted.
-        var candidates = trial.Members.Select(item => new ZipMove(
-            journal.Withdrawn(trial, item.ModId), item.CandidatePath, item.CandidateHash));
+        // A removal has only an original. Like a downgrade's, it leaves Mods at arm time.
+        var candidates = trial.Members.Where(item => !item.Removal).Select(item => new ZipMove(
+            journal.Withdrawn(trial, item.ModId), item.CandidatePath!, item.CandidateHash!));
         var originals = trial.Members.Where(item => item.OriginalPath is not null)
             .Select(item => new ZipMove(item.OriginalPath!, journal.Archived(trial.Id, item.ModId),
-                item.OriginalHash!, OnKeep: !trial.Imported && !item.Downgrade));
+                item.OriginalHash!, OnKeep: !trial.Imported && !item.Downgrade && !item.Removal));
         moves = candidates.Concat(originals).ToArray();
     }
 

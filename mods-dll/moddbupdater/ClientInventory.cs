@@ -23,17 +23,30 @@ internal static class ClientInventory
 
     // ModLoader.Mods omits disabled and shadowed ZIPs. Read those manifests once off the game
     // thread so a disabled ZIP neither disappears from Installed nor counts as a running dependency.
+    // A server lists only ZIPs disabled now or at boot. Any other unknown ZIP stays a refusal.
     internal static Inventory IncludeInactive(Inventory inventory, CancellationToken cancel)
     {
-        if (!inventory.Local) throw new ArgumentException("A client inventory is required.");
         inventory.RequireProfileRoot();
-        var root = inventory.Roots.Single();
-        Paths.RequireUnlinked(root);
+        if (inventory.Local) Paths.RequireUnlinked(inventory.Roots.Single());
         var active = inventory.Mods.Select(mod => mod.Path).ToHashSet(Paths.Comparer);
         var entries = inventory.Mods.ToList();
         var originals = RetainedUpgrades(inventory);
         var skipped = inventory.SkippedEntries;
-        foreach (var file in Directory.EnumerateFiles(root))
+        foreach (var file in inventory.Roots.SelectMany(root =>
+        {
+            // A root that vanished, is linked or can't be listed is skipped like a malformed ZIP. File operations check it again.
+            try
+            {
+                if (!Directory.Exists(root)) return [];
+                Paths.RequireUnlinked(root);
+                return Directory.GetFiles(root);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                skipped++;
+                return [];
+            }
+        }))
         {
             cancel.ThrowIfCancellationRequested();
             if (active.Contains(file) || !file.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) continue;
@@ -43,7 +56,9 @@ internal static class ClientInventory
                 var info = UpdaterService.ReadArchiveMetadata(file);
                 if (originals.TryGetValue(file, out var original) && original.Id == info.Id
                     && original.Version == info.Version && OriginalMatches(file, original.Hash)) continue;
-                entries.Add(new(info.Id, info.Id, info.Version, info.Side, file, info.Dependencies.ToArray(), false));
+                if (!inventory.Local && !DisabledList.Disables(inventory.Disabled, info.Id, info.Version)
+                    && !DisabledList.Disables(inventory.LoadDisabled, info.Id, info.Version)) continue;
+                entries.Add(new(info.Id, info.Id, info.Version, info.Side, file, info.Dependencies.ToArray(), false, Loaded: false));
             }
             catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException)
             {
@@ -68,8 +83,8 @@ internal static class ClientInventory
                 matches[direct.OriginalPath] = (direct.ModId, direct.OriginalVersion, direct.OriginalHash);
             if (group is { Phase: TrialPhase.Armed })
                 foreach (var item in group.Members)
-                    if (item.OriginalPath is not null && !item.Downgrade
-                        && UpdaterService.Matches(profile, item.ModId, item.CandidateVersion, item.CandidatePath))
+                    if (item.OriginalPath is not null && !item.Downgrade && !item.Removal
+                        && UpdaterService.Matches(profile, item.ModId, item.CandidateVersion!, item.CandidatePath!))
                         matches[item.OriginalPath] = (item.ModId, item.OriginalVersion!, item.OriginalHash!);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException

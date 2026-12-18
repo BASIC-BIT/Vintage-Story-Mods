@@ -4,8 +4,9 @@ using ProperVersion;
 
 namespace ModDbUpdater;
 
+// Loaded is false for a ZIP found on disk that the running loader skipped, such as a disabled one.
 internal sealed record Installed(string Id, string Name, string Version, string Side, string Path,
-    KeyValuePair<string, string>[] Dependencies, bool Ready);
+    KeyValuePair<string, string>[] Dependencies, bool Ready, bool Loaded = true);
 
 // The owning process chooses the target. It is never a field in the network protocol.
 internal enum ModTarget { Server, Client }
@@ -15,6 +16,10 @@ internal sealed record Inventory(Installed[] Mods, string[] Roots, string[] Disa
 {
     // IDs active only in a server download or another search root must not be installed over.
     internal string[] OtherSources { get; init; } = [];
+    // IDs in an unfinished file change. Installed rows offer them no actions.
+    internal string[] Pending { get; init; } = [];
+    // The disabled list the loader read at world load or server boot. Only its entries can be enabled pending a load.
+    internal string[] LoadDisabled { get; init; } = [];
     internal bool Local => Target == ModTarget.Client;
     internal string Machine => Local ? "game" : "server";
     internal string Denied => Local ? "The world closed. Reopen My Mods to check your files." : "Server control permission is required.";
@@ -40,6 +45,30 @@ internal sealed record Inventory(Installed[] Mods, string[] Roots, string[] Disa
             Paths.Comparison));
 }
 
+// The last scanned inventory, shared by workers. Read the generation before reading the server,
+// and a store is dropped if a list or file change invalidated the cache since.
+internal sealed class InventoryCache
+{
+    private readonly Lock gate = new();
+    private Inventory? value;
+    private long generation;
+
+    internal (Inventory? Value, long Generation) Read()
+    {
+        lock (gate) return (value, generation);
+    }
+
+    internal void Store(long readAt, Inventory inventory)
+    {
+        lock (gate) if (readAt == generation) value = inventory;
+    }
+
+    internal void Invalidate()
+    {
+        lock (gate) (value, generation) = (null, generation + 1);
+    }
+}
+
 internal sealed record UpdaterResult(string Text, string[]? Actions = null, int ReleaseId = 0,
     Guid TrialId = default, InstalledModEntry[]? InstalledMods = null, UpdatePresentation? Presentation = null,
     ModVersionEntry[]? Releases = null, string TrialSummary = "", string RecoveryInstructions = "",
@@ -63,8 +92,9 @@ internal sealed partial class UpdaterService : IDisposable
         dashboard = new UpdateDashboard(modDb);
     }
 
+    // The editor changes the game's own disabled list. Null means this game hides it.
     internal async Task<UpdaterResult> Execute(Inventory inventory, UpdateRequest request,
-        Guid trialId, Func<Task<bool>> mayMutate)
+        Guid trialId, Func<Task<bool>> mayMutate, DisabledListEditor? editor = null)
     {
         var (action, id, releaseId) = (request.Action, request.ModId, request.ReleaseId);
         inventory.RequireProfileRoot();
@@ -73,16 +103,18 @@ internal sealed partial class UpdaterService : IDisposable
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             timeout.CancelAfter(TimeSpan.FromSeconds(36));
-            var details = await dashboard.Lookup(inventory, request.LookupIds, timeout.Token, retry: id.Length > 0);
+            var details = await dashboard.Lookup(WithPending(inventory), request.LookupIds, timeout.Token, retry: id.Length > 0);
             return new("", InstalledMods: details);
         }
         if (action is "installed" or "checkall" or "check")
         {
+            inventory = WithPending(inventory);
             using var check = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             check.CancelAfter(TimeSpan.FromMinutes(2));
             var rows = action == "installed" ? dashboard.Snapshot(inventory, queueDetails: true)
                 : await dashboard.Refresh(inventory, check.Token, action == "check" ? id : null);
-            var text = string.Join('\n', rows.Where(row => action != "check" || row.Id == id).Select(row => $"{row.Label} · {row.Status}"));
+            var text = string.Join('\n', rows.Where(row => action != "check" || row.Id == id).Select(row =>
+                $"{row.Label} · {row.Status}" + (OperatorView.Switched(row) ? $" · {row.State}" : "")));
             var warning = inventory.SkippedEntries > 0
                 ? $"Missing metadata for {inventory.SkippedEntries} entries. Check the {inventory.Machine} log." : "";
             if (warning.Length > 0) text += $"\n{warning}";
@@ -203,6 +235,8 @@ internal sealed partial class UpdaterService : IDisposable
             var setPending = set is not null && !ModSetJournal.IsTerminal(set);
             if (singlePending && setPending)
                 return new("Two updates are unfinished. Review both saved records before changing files.");
+            if (action is "disable" or "enable")
+                return await Switch(inventory, request, Pending(trial, set), AwaitingRestart(trial, set), editor);
             if (action == "plan")
                 return singlePending || setPending
                     ? new("Finish the pending changes before verifying more mods.")
@@ -506,6 +540,13 @@ internal sealed partial class UpdaterService : IDisposable
             state = $"This is the last kept version. The {inventory.Machine} couldn’t confirm that this ZIP is running now. Check Installed and the startup log before rolling back.";
         var name = inventory.Mods.FirstOrDefault(mod => mod.Id == trial.ModId)?.Name ?? trial.ModId;
         var rollbackChanges = $"{name}  ·  {trial.CandidateVersion} → {original}";
+        var restoring = trial.Phase is TrialPhase.RollingBack or TrialPhase.Cancelling or TrialPhase.RollbackAwaitingRestart;
+        (string, string?, string?)[] restores = [(trial.ModId, trial.CandidateVersion, trial.IsInstall ? null : trial.OriginalVersion)];
+        var reenabled = trial.Phase is TrialPhase.Restored or TrialPhase.RecoveryClosed ? ""
+            : OperatorView.RestoredWhileDisabled(inventory.Disabled, restores, restoring: true);
+        if ((restoring || actions.Contains("rollback") || actions.Contains("cancel"))
+            && OperatorView.RestoredWhileDisabled(inventory.Disabled, restores, restoring) is { Length: > 0 } warning)
+            state += $" {warning}";
         var presentation = new UpdatePresentation
         {
             Heading = heading,
@@ -516,7 +557,7 @@ internal sealed partial class UpdaterService : IDisposable
                 TrialPhase.Accepted => $"{name}  ·  {trial.CandidateVersion}",
                 _ => $"{name}  ·  {original} → {trial.CandidateVersion}"
             },
-            RollbackChanges = rollbackChanges,
+            RollbackChanges = rollbackChanges + (reenabled.Length == 0 ? "" : $"\n\n{reenabled}"),
             Summary = state
         };
         if (trial.Phase is TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed)

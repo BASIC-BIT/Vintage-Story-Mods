@@ -179,6 +179,6 @@ internal sealed partial class ServerModsDialog
     private bool PrepareSingle(string action)
     {
         if (HasTrial || review?.ReviewedTarget is not { } target) return false;
-        return BeforeReplacingRollback(action, target.Label, () => Request(action));
+        return BeforeReplacingRollback(action, target.Label, "Download and verify", () => Request(action));
     }
 }

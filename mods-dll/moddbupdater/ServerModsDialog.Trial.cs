@@ -140,17 +140,23 @@ internal sealed partial class ServerModsDialog
         if (action == "recheck") return Request(action);
         var id = trial.TrialId;
         var selection = OperatorView.TrialSelection(trial, action);
+        // A removal moves its ZIP out of Mods to backup. Nothing new arrives for it.
+        var removes = trial.IsPlan && OperatorView.HasRemoval(selection);
         var (title, body) = action switch
         {
             "arm" when local => ("Change this profile’s mods?",
-                "This moves the selected ZIPs into your Mods folder now. Exit Vintage Story and enter a world again to check them. Rolling back won’t restore your saved worlds."),
+                (removes ? "This moves the selected ZIPs into your Mods folder now, and each removed ZIP to backup."
+                    : "This moves the selected ZIPs into your Mods folder now.")
+                + " Exit Vintage Story and enter a world again to check them. Rolling back won’t restore your saved worlds."),
             "arm" => ("Load these changes on the next restart?",
                 (trial.IsPlan ? "Only the selected ZIPs will change. Previous versions stay available for rollback."
                     : "This puts the verified ZIP in Mods now.")
+                + (removes ? " Each removed ZIP moves to backup now and can be restored by rolling back." : "")
                 + " Any restart can load the new files. Rolling back mod files won’t restore saved world data."),
-            "accept" => ("Keep these changes?", "The new files will stay active. You can roll back until you verify another download."),
+            "accept" => ("Keep these changes?", (removes ? "The selected changes will stay in place." : "The new files will stay active.")
+                + " You can roll back until you verify another change."),
             "rollback" => ("Restore the previous files?", OperatorView.RestoreNotice(trial.IsPlan, beforeRestart: false, local: local)),
-            "discard" => ("Discard verified files?", "Your installed mods stay as they are."),
+            "discard" => (removes ? "Discard verified changes?" : "Discard verified files?", "Your installed mods stay as they are."),
             "cancel" => ("Undo changes before restart?", OperatorView.RestoreNotice(trial.IsPlan, beforeRestart: true, local: local)),
             "close-recovery" => ("Close recovery?", "The updater will check the restored files. Check the startup log to confirm the mod started."),
             _ when trialState == nameof(TrialPhase.Arming) => ("Resume recovery?", "The updater will check the recorded files and withdraw the interrupted change. The previous files stay in place."),
