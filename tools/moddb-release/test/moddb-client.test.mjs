@@ -10,6 +10,7 @@ import { strToU8, zipSync } from "fflate";
 import { inspectArtifact } from "../src/artifact.mjs";
 import { BrokerError, ExitCode } from "../src/contracts.mjs";
 import { createModDbClient } from "../src/moddb-client.mjs";
+import { captureProcessOutput } from "./support/observations.mjs";
 import { startFakeModDb } from "./support/fake-moddb.mjs";
 
 const COOKIE = "fixture-cookie-never-print";
@@ -26,14 +27,7 @@ const identity = { modId: MOD_ID, artifact, expectedModIdentifier: "thebasics", 
 
 // Everything a test observed that could leak: thrown errors and process output.
 const thrown = [];
-const processOutput = [];
-for (const stream of [process.stdout, process.stderr]) {
-  const original = stream.write.bind(stream);
-  stream.write = (chunk, ...rest) => {
-    processOutput.push(String(chunk));
-    return original(chunk, ...rest);
-  };
-}
+const processOutput = captureProcessOutput();
 
 let fake;
 let client;

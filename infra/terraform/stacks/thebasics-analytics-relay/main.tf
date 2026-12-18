@@ -1,5 +1,6 @@
 locals {
   worker_module        = "analytics-relay.mjs"
+  worker_modules       = jsondecode(file("${path.module}/worker/modules.json"))
   workers_dev_hostname = "${var.worker_name}.${var.workers_dev_subdomain}.workers.dev"
 }
 
@@ -32,11 +33,11 @@ resource "cloudflare_worker_version" "analytics_relay" {
   main_module        = local.worker_module
 
   modules = [
-    {
-      name         = local.worker_module
+    for filename in local.worker_modules : {
+      name         = filename
       content_type = "application/javascript+module"
-      content_file = "${path.module}/worker/${local.worker_module}"
-    },
+      content_file = "${path.module}/worker/${filename}"
+    }
   ]
 
   bindings = [

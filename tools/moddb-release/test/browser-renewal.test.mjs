@@ -11,6 +11,7 @@ import { SESSION_COOKIE_NAME } from "../src/config.mjs";
 import { BrokerError } from "../src/contracts.mjs";
 import { removeProfileDir, renewInBrowser } from "../src/browser-renewal.mjs";
 import { startFakeAccountServer } from "./support/fake-account-server.mjs";
+import { captureProcessOutput } from "./support/observations.mjs";
 import { startFakeModDb } from "./support/fake-moddb.mjs";
 
 const PASSWORD = "fixture-password-never-print";
@@ -20,14 +21,7 @@ const ACCOUNT = "BASICBIT";
 const accountLogin = { schemaVersion: 1, email: EMAIL, password: PASSWORD };
 
 const thrown = [];
-const processOutput = [];
-for (const stream of [process.stdout, process.stderr]) {
-  const original = stream.write.bind(stream);
-  stream.write = (chunk, ...rest) => {
-    processOutput.push(String(chunk));
-    return original(chunk, ...rest);
-  };
-}
+const processOutput = captureProcessOutput();
 
 const profileDirs = () => readdirSync(os.tmpdir()).filter((name) => name.startsWith("moddb-renewal-"));
 const walk = (dir) => readdirSync(dir, { recursive: true }).map(String);

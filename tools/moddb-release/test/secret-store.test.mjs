@@ -1,38 +1,16 @@
 import assert from "node:assert/strict";
-import test, { after } from "node:test";
+import test from "node:test";
 
-import { ACCOUNT_SECRET_ID, SESSION_COOKIE_NAME, SESSION_SECRET_ID } from "../src/config.mjs";
-import { BrokerError } from "../src/contracts.mjs";
+import { ACCOUNT_SECRET_ID, SESSION_SECRET_ID } from "../src/config.mjs";
+import { validSession } from "./support/session-fixture.mjs";
 import { createAccountAdminStore, createPublisherStore, createRenewalStore } from "../src/secret-store.mjs";
+import { guardProcessOutput, rejectsWithCode as expectBrokerError } from "./support/observations.mjs";
 import { FakeSecretsManagerClient, awsError } from "./support/fake-secrets-manager.mjs";
 
 const NEVER_PRINT = ["fixture-cookie-never-print", "fixture-password-never-print", "aws-message-never-print"];
-const processOutput = [];
-for (const stream of [process.stdout, process.stderr]) {
-  const original = stream.write.bind(stream);
-  stream.write = (chunk, ...rest) => {
-    processOutput.push(String(chunk));
-    return original(chunk, ...rest);
-  };
-}
+guardProcessOutput(NEVER_PRINT);
 
-after(() => {
-  const output = processOutput.join("");
-  for (const fixture of NEVER_PRINT) {
-    assert.equal(output.includes(fixture), false, "fixture credential reached process output");
-  }
-});
-
-const SESSION = {
-  schemaVersion: 1,
-  cookieName: SESSION_COOKIE_NAME,
-  cookieValue: "fixture-cookie-never-print",
-  capturedAt: "2026-09-03T00:00:00.000Z",
-  observedCookieExpiresAt: null,
-  modDbValidUntilEstimate: "2026-09-17T00:00:00.000Z",
-  validatedAt: "2026-09-03T00:00:00.000Z",
-  validatedAccount: "basic",
-};
+const SESSION = validSession();
 const LOGIN = { schemaVersion: 1, email: "fixture-email@example.invalid", password: "fixture-password-never-print" };
 const TOKEN = "11111111-2222-4333-8444-555555555555";
 const fixedUuid = () => TOKEN;
@@ -41,14 +19,7 @@ const sessionClient = (output = { SecretString: JSON.stringify(SESSION), Version
   new FakeSecretsManagerClient().respond("GetSecretValueCommand", output);
 
 async function rejectsWithCode(promise, code) {
-  let caught;
-  try {
-    await promise;
-  } catch (error) {
-    caught = error;
-  }
-  assert.ok(caught instanceof BrokerError, "expected a BrokerError");
-  assert.equal(caught.code, code);
+  const caught = await expectBrokerError(promise, code);
   const text = [String(caught), caught.stack, JSON.stringify({ ...caught })].join("\n");
   for (const fixture of NEVER_PRINT) assert.equal(text.includes(fixture), false, `error leaked ${fixture}`);
   assert.equal(text.includes("SecretString"), false, "error leaked command shape");

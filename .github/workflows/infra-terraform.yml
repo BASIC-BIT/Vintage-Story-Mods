@@ -60,7 +60,8 @@ jobs:
         run: node --check "$RELAY_STACK_DIR/worker/analytics-relay.mjs"
 
       - name: Test analytics relay contract
-        run: node --test "$RELAY_STACK_DIR/worker/analytics-relay.test.mjs"
+        working-directory: ${{ env.RELAY_STACK_DIR }}/worker
+        run: node --test analytics-relay.test.mjs tests/package.test.mjs
 
       - name: Validate backend bootstrap stack
         working-directory: ${{ env.BOOTSTRAP_STACK_DIR }}

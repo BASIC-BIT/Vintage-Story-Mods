@@ -1,0 +1,49 @@
+name: ModDB release tool tests
+on:
+  pull_request:
+    paths:
+      - 'tools/moddb-release/**'
+      - '.github/workflows/moddb-release.yml'
+      - '.github/workflows/moddb-tests.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    name: Test ModDB tool offline
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Install locked dependencies
+        working-directory: tools/moddb-release
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Run browser and service tests with local fakes
+        env:
+          PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.62.1-noble@sha256:dcc5531e97840b9b5e794f2814476b21571c5124a3fca2267d73041f56e7580e
+        run: |
+          version=$(node -p "require('./tools/moddb-release/package-lock.json').packages['node_modules/playwright'].version")
+          if [[ "$PLAYWRIGHT_IMAGE" != "mcr.microsoft.com/playwright:v${version}-noble@sha256:"* ]]; then
+            echo "::error::Update the pinned Playwright image and digest for the locked client v$version."
+            exit 1
+          fi
+          docker run --rm -i --network none --cap-drop ALL --read-only \
+            --security-opt no-new-privileges --user 1000:1000 --shm-size 256m \
+            --tmpfs /tmp:rw,size=512m,mode=1777 -e HOME=/tmp -e AWS_EC2_METADATA_DISABLED=true \
+            -v "$PWD/tools/moddb-release:/work/tools/moddb-release:ro" \
+            -v "$PWD/.github/workflows/moddb-release.yml:/work/.github/workflows/moddb-release.yml:ro" \
+            -w /work/tools/moddb-release \
+            "$PLAYWRIGHT_IMAGE" sh -es <<'RUN_TESTS'
+          node <<'CHECK_VERSION'
+          const { readFileSync } = require("node:fs");
+          const { driverVersion } = JSON.parse(readFileSync("/ms-playwright/.docker-info", "utf8"));
+          const { version } = require("playwright/package.json");
+          require("node:assert/strict").equal(driverVersion, version, "Pinned browser image and installed Playwright differ");
+          CHECK_VERSION
+          exec npm test
+          RUN_TESTS
