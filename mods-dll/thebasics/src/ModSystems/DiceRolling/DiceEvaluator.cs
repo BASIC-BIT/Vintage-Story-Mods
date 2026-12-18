@@ -270,15 +270,16 @@ public static class DiceEvaluator
         }
         private static bool MatchesAll(Func<int, bool> condition, int sides) => condition(1) && condition(sides);
 
-        // Keep this above Face, not RollPool: Lizard reads the next braces as this record's body and stops measuring that function.
-        private sealed record PoolModifiers(bool Explode, Func<int, bool> Reroll, bool Recursive,
-            string Selection, int SelectionCount, Func<int, bool> Success);
         private sealed class Face(int number, bool generated = false)
         {
             public int Number { get; } = number;
             public bool Generated { get; } = generated;
             public bool Replaced { get; set; }
             public bool Dropped { get; set; }
+        }
+        private sealed record PoolModifiers(bool Explode, Func<int, bool> Reroll, bool Recursive,
+            string Selection, int SelectionCount, Func<int, bool> Success)
+        {
         }
         private static Value RollPool(Evaluation context, int count, int sides, PoolModifiers modifiers)
         {
