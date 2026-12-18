@@ -59,7 +59,7 @@ internal sealed partial class ServerModsDialog
         draft[selected.ModId] = selected;
         draftSelection = selected.ModId;
         draftFailure = null;
-        focusAfterCompose = section == Section.Plan && view == View.List ? "plan-" + draftSelection : "view-plan";
+        focusAfterCompose = section == Section.Plan && view == View.List ? "plan:" + draftSelection : "view-plan";
         Redraw();
         return true;
     }
@@ -100,10 +100,10 @@ internal sealed partial class ServerModsDialog
         AddRows(composer, rows, draftSelection, id =>
         {
             draftSelection = id;
-            focusAfterCompose = "plan-" + id;
+            focusAfterCompose = "plan:" + id;
             Redraw();
             return true;
-        }, draftScroll, offset => draftScroll = offset, "plan-", 0, top, width, listHeight);
+        }, draftScroll, offset => draftScroll = offset, "plan:", 0, top, width, listHeight);
         top += listHeight + 7;
         if (draftFailure is not null)
             AddPresentation(composer, draftFailure, 0, top, width, actionsY - 6, Warning, Icon.Caution);

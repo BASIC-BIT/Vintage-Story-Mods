@@ -98,8 +98,8 @@ internal sealed partial class ServerModsDialog
         message = feedback = "";
         focusAfterCompose = section switch
         {
-            Section.Browse => catalogDetail is null && !splitCatalog ? "catalog-" + catalogId : "catalog-versions",
-            Section.Plan => "plan-" + draftSelection,
+            Section.Browse => catalogDetail is null && !splitCatalog ? "catalog:" + catalogId : "catalog-versions",
+            Section.Plan => "plan:" + draftSelection,
             _ => directReview ? "check" : "versions"
         };
         Redraw();

@@ -165,7 +165,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             case "plan" when packet.TrialId.Length == 0 && draft.Count > 0:
                 draftFailure = packet.Presentation ?? new UpdatePresentation { Heading = "Couldn’t verify changes", Summary = packet.Text };
                 section = Section.Plan;
-                focusAfterCompose = "plan-" + draftSelection;
+                focusAfterCompose = "plan:" + draftSelection;
                 break;
             default:
                 if (packet.Action == "plan" && packet.TrialId.Length > 0) ClearPlan();
@@ -401,7 +401,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             compactDetail = false;
             ClearVersions();
         }
-        if (section == Section.Plan && draft.Count > 0) focusAfterCompose = "plan-" + draftSelection;
+        if (section == Section.Plan && draft.Count > 0) focusAfterCompose = "plan:" + draftSelection;
         if (section == Section.Browse && !catalogLoaded && SearchCatalog(1)) return true;
         Redraw();
         return true;
@@ -530,8 +530,8 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             Focus(args.ShiftPressed ? rowKeys[0] : rowKeys[^1]);
             return false;
         }
-        var selectedKey = section == Section.Plan ? "plan-" + draftSelection
-            : section == Section.Installed ? "installed-" + installedId : "catalog-" + catalogId;
+        var selectedKey = section == Section.Plan ? "plan:" + draftSelection
+            : section == Section.Installed ? "installed:" + installedId : "catalog:" + catalogId;
         if (inRows && key == GlKeys.Right)
         {
             var listOnly = section == Section.Browse && !splitCatalog

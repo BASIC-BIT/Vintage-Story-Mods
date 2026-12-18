@@ -57,12 +57,12 @@ internal sealed partial class ServerModsDialog
                 catalogDetail = item;
                 SelectImage(item);
                 view = View.Detail;
-                focusAfterCompose = splitCatalog ? "catalog-" + catalogId : "catalog-versions";
+                focusAfterCompose = splitCatalog ? "catalog:" + catalogId : "catalog-versions";
             }
             else
             {
                 message = packet.Text.Length > 0 ? packet.Text : "Couldn’t load details. Select the mod again.";
-                focusAfterCompose = "catalog-" + catalogId;
+                focusAfterCompose = "catalog:" + catalogId;
             }
             return;
         }
@@ -191,7 +191,7 @@ internal sealed partial class ServerModsDialog
         }).ToArray();
         var paging = catalogHasMore || catalogPage > 1;
         AddRows(composer, rows, splitCatalog || catalogDetail is not null ? catalogId : "",
-            SelectCatalog, catalogScroll, offset => catalogScroll = offset, "catalog-", 0, listTop, w,
+            SelectCatalog, catalogScroll, offset => catalogScroll = offset, "catalog:", 0, listTop, w,
             Math.Max(54, bottom - listTop - (paging ? 38 : 0)));
         if (paging)
         {
@@ -274,7 +274,7 @@ internal sealed partial class ServerModsDialog
         catalogDetail = null;
         ClearCatalogPreview();
         message = "";
-        focusAfterCompose = "catalog-" + catalogId;
+        focusAfterCompose = "catalog:" + catalogId;
         Redraw();
         return true;
     }

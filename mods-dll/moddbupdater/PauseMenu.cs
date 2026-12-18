@@ -53,7 +53,11 @@ internal sealed class PauseMenu : IDisposable
         this.openLocal = openLocal;
         this.open = open;
         var version = typeof(GameVersion).GetField(nameof(GameVersion.ShortGameVersion))?.GetRawConstantValue() as string;
-        if (version != "1.22.7") return;
+        if (version != "1.22.7")
+        {
+            api.Logger.Warning("[ModDB Updater] The pause menu panel supports only 1.22.7 and is hidden on {0}. Open My Mods with Ctrl+Shift+M and Server Mods with Ctrl+Shift+U, or the keys bound in Controls.", version ?? "an unknown version");
+            return;
+        }
         var type = AccessTools.TypeByName("Vintagestory.Client.NoObf.GuiDialogEscapeMenu");
         if (type is null) return;
         target = AccessTools.DeclaredMethod(type, nameof(GuiDialog.OnRenderGUI), [typeof(float)]);

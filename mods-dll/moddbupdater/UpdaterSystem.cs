@@ -383,7 +383,10 @@ public sealed class UpdaterSystem : ModSystem
             }
             catch (Exception ex)
             {
-                api.Logger.Warning("[ModDB Updater] {0}: {1}", request.Action, ex);
+                // The updater reports expected refusals as InvalidOperationException. Keep stack traces for the rest.
+                if (ex is InvalidOperationException or OperationCanceledException)
+                    api.Logger.Notification("[ModDB Updater] {0}: {1}", request.Action, ex.Message);
+                else api.Logger.Warning("[ModDB Updater] {0}: {1}", request.Action, ex);
                 var reason = ex is OperationCanceledException ? "ModDB request expired." : ex.Message;
                 result = new UpdaterResult(OperatorView.FailureMessage(request.Action, reason));
             }

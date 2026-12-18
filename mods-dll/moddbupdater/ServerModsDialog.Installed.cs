@@ -164,7 +164,7 @@ internal sealed partial class ServerModsDialog
         ClearVersions();
         SelectFirstVisible();
         var box = SingleComposer?.GetTextInput("installed-search");
-        if (focusList && installedId.Length > 0) focusAfterCompose = "installed-" + installedId;
+        if (focusList && installedId.Length > 0) focusAfterCompose = "installed:" + installedId;
         else if (box is { HasFocus: true })
         {
             searchCaret = box.CaretPosInLine;
@@ -204,7 +204,7 @@ internal sealed partial class ServerModsDialog
         compactDetail = true;
         message = feedback = "";
         ClearVersions();
-        focusAfterCompose = "installed-" + id;
+        focusAfterCompose = "installed:" + id;
         Redraw();
         return true;
     }
@@ -212,7 +212,7 @@ internal sealed partial class ServerModsDialog
     private bool BackToInstalled()
     {
         compactDetail = false;
-        focusAfterCompose = "installed-" + installedId;
+        focusAfterCompose = "installed:" + installedId;
         Redraw();
         return true;
     }
@@ -310,7 +310,7 @@ internal sealed partial class ServerModsDialog
                 return new Row(entry.Id, OperatorView.Name(entry), status,
                     unavailable ? Warning : selectedVersion is not null ? Accent : available ? Positive : Muted, icon);
             }).ToArray(), installedId, SelectInstalled, installedScroll, offset => installedScroll = offset,
-                "installed-", 0, top, listWidth, bottom - top);
+                "installed:", 0, top, listWidth, bottom - top);
             if (compact) return;
         }
 
@@ -322,7 +322,7 @@ internal sealed partial class ServerModsDialog
         {
             if (compact)
             {
-                if (focusAfterCompose == "installed-" + installedId) focusAfterCompose = "installed-back";
+                if (focusAfterCompose == "installed:" + installedId) focusAfterCompose = "installed-back";
                 Button(composer, updatesOnly ? "Back to updates" : "Back to mods", BackToInstalled, x, top, 145, "installed-back");
                 top += 40;
             }

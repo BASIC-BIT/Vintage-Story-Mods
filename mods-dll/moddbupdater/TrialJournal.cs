@@ -45,7 +45,7 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
     {
         Paths.RequireUnlinked(JournalPath, directory);
         if (!File.Exists(JournalPath)) return null;
-        using var input = File.OpenRead(JournalPath);
+        using var input = new FileStream(JournalPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         if (input.Length > 32768) throw new IOException("Pending record exceeds the size limit.");
         var trial = JsonSerializer.Deserialize<Trial>(input, Json)
             ?? throw new IOException("Unreadable pending record.");
@@ -399,7 +399,9 @@ internal static partial class Paths
         }
         finally
         {
+            // A failed return move leaves the empty probe in the Mods folder.
             File.Delete(source);
+            File.Delete(target);
         }
     }
 
@@ -412,7 +414,8 @@ internal static partial class Paths
     internal static void SyncDirectory(string path)
     {
         if (!OperatingSystem.IsLinux()) return;
-        var fd = Open(path, 0x10000);
+        // O_RDONLY suffices to fsync a directory. O_DIRECTORY's value differs by architecture (O_DIRECT on arm64).
+        var fd = Open(path, 0);
         if (fd < 0) throw new IOException($"Could not open directory {path}.", new Win32Exception(Marshal.GetLastPInvokeError()));
         try
         {

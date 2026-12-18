@@ -169,7 +169,7 @@ internal sealed partial class ServerModsDialog
         pickerScroll = 0;
         focusAfterCompose = "picker-search";
         if (focusRow && PickerOptions().FirstOrDefault() is { } option)
-            focusAfterCompose = "picker-" + option.Id;
+            focusAfterCompose = "picker:" + option.Id;
         else if (SingleComposer.GetTextInput("picker-search") is { } input)
             searchCaret = input.CaretPosInLine;
         Redraw();
@@ -254,10 +254,10 @@ internal sealed partial class ServerModsDialog
                 editAllVersions = selected.Count == 0;
                 if (selected.Count == 1 && selected.Contains(gameVersion)) options.Versions = [];
             }
-            focusAfterCompose = "picker-" + id;
+            focusAfterCompose = "picker:" + id;
             Redraw();
             return true;
-        }, pickerScroll, value => pickerScroll = value, "picker-", 0, top, width, h);
+        }, pickerScroll, value => pickerScroll = value, "picker:", 0, top, width, h);
         if (pages > 1)
             AddPager(composer, y - 38, width, $"{pickerPage + 1} / {pages}", pickerPage > 0, pickerPage + 1 < pages, change =>
             {

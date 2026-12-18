@@ -123,7 +123,10 @@ internal sealed class LocalUpdater : IDisposable
             catch (Exception ex)
             {
                 if (closed) return;
-                api.Logger.Warning("[My Mods] {0}: {1}", request.Action, ex);
+                // The updater reports expected refusals as InvalidOperationException. Keep stack traces for the rest.
+                if (ex is InvalidOperationException or OperationCanceledException)
+                    api.Logger.Notification("[My Mods] {0}: {1}", request.Action, ex.Message);
+                else api.Logger.Warning("[My Mods] {0}: {1}", request.Action, ex);
                 var reason = ex is OperationCanceledException ? "ModDB request expired." : ex.Message;
                 result = new UpdaterResult(OperatorView.FailureMessage(request.Action, reason));
             }

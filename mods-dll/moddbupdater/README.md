@@ -21,6 +21,8 @@ The shortcuts also work when the panel doesn’t fit. Rebind them in Controls. T
 
 **My Mods** manages client and universal ZIPs directly in the profile’s Mods folder. The game’s own files, extra search paths and per-server downloads are outside its scope. An inactive ZIP can appear in Installed without being eligible for changes. A universal mod may require a matching server version. Check the mod description before installing it. A server operator cannot use Server Mods to change a player’s local files.
 
+If a dedicated server and your game run on the same PC with the same data folder, My Mods and Server Mods change one Mods folder while keeping separate records. Checks for duplicate IDs and unknown ZIPs catch most conflicting changes, but nothing guards the folder as a whole. Give the dedicated server its own data path, or use only one of the two windows.
+
 ## Update a mod
 
 1. **Installed** lists the mods at your chosen destination. Select a mod to read the release date and changelog for that version. An up arrow and version mark a compatible update. Choose **Review** here or open **Updates** to compare all eligible mods. **All versions** lets you compare other releases.
@@ -106,7 +108,7 @@ Older previews may have left a `replacement` directory and a version 1 record. T
 
 Place Mods and the updater’s staging directory on the same writable filesystem. Each move must refuse to overwrite any existing file. If a ZIP is locked, close the program holding the file and check **Status**. Batches and downgrades use the chosen data folder’s Mods directory. Each mod in the inventory must have a verifiable ZIP for batch changes. Hosts without supported file moves can still browse and verify downloads.
 
-ZIP checks cover archive structure, internal checksums, expected metadata and file hashes. Use forward slashes for ZIP entry paths. Keep unreadable archives outside the mod search folders so duplicate checks can run. Downloads have a ten-minute transfer limit. ModDB provides no publisher signature. This preview excludes self-updates and unattended activation.
+ZIP checks cover archive structure, internal checksums and expected metadata. At download, the updater records the SHA-256 of the new ZIP and of the original it replaces. It refuses to move either file if that hash changes before confirmation, keep or rollback. That hash is computed locally and isn’t compared with anything ModDB publishes. Use forward slashes for ZIP entry paths. Keep unreadable archives outside the mod search folders so duplicate checks can run. Downloads have a ten-minute transfer limit. ModDB provides no publisher signature. This preview excludes self-updates and unattended activation.
 
 ## Where the catalog comes from
 

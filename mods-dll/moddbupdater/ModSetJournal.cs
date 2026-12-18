@@ -271,7 +271,8 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
         if (!Paths.Exists(path)) return null;
         try
         {
-            using var input = File.OpenRead(path);
+            // Let a concurrent atomic replace of the record proceed on Windows.
+            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             if (input.Length > RecordLimit) throw new IOException($"Update record exceeds the size limit. Check {path}.");
             var trial = JsonSerializer.Deserialize<ModSetTrial>(input, Json)
                 ?? throw new IOException($"Empty update record. Check {path}.");
