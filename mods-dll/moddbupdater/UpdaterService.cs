@@ -45,6 +45,30 @@ internal sealed record Inventory(Installed[] Mods, string[] Roots, string[] Disa
             Paths.Comparison));
 }
 
+// The last scanned inventory, shared by workers. Read the generation before reading the server,
+// and a store is dropped if a list or file change invalidated the cache since.
+internal sealed class InventoryCache
+{
+    private readonly Lock gate = new();
+    private Inventory? value;
+    private long generation;
+
+    internal (Inventory? Value, long Generation) Read()
+    {
+        lock (gate) return (value, generation);
+    }
+
+    internal void Store(long readAt, Inventory inventory)
+    {
+        lock (gate) if (readAt == generation) value = inventory;
+    }
+
+    internal void Invalidate()
+    {
+        lock (gate) (value, generation) = (null, generation + 1);
+    }
+}
+
 internal sealed record UpdaterResult(string Text, string[]? Actions = null, int ReleaseId = 0,
     Guid TrialId = default, InstalledModEntry[]? InstalledMods = null, UpdatePresentation? Presentation = null,
     ModVersionEntry[]? Releases = null, string TrialSummary = "", string RecoveryInstructions = "",

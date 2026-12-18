@@ -165,7 +165,7 @@ public sealed class UpdaterSystem : ModSystem
     private IServerNetworkChannel? serverChannel;
     private UpdaterService? service;
     // Written by the worker that answers Installed, read by later metadata requests.
-    private volatile Inventory? installedSnapshot;
+    private readonly InventoryCache installedSnapshot = new();
     private UpdaterClient? client;
     private bool worldTicked;
     private bool disposed;
@@ -381,7 +381,9 @@ public sealed class UpdaterSystem : ModSystem
         Inventory inventory;
         // The active mods are fixed for this server boot. Reuse the last authorized inventory, inactive
         // ZIPs included, for read-only release metadata, never for a version choice or a filesystem operation.
-        var reused = request.Action == "metadata" ? installedSnapshot : null;
+        // Read the generation before the server, so a change that lands while this request runs drops its store.
+        var (cached, generation) = installedSnapshot.Read();
+        var reused = request.Action == "metadata" ? cached : null;
         // Browse and details read only ModDB. Every other action reads disabled ZIPs too, observe included:
         // a rolled-back removal of a disabled mod is confirmed by finding its inactive ZIP.
         var scan = reused is null && request.Action is not ("browse" or "details");
@@ -403,7 +405,7 @@ public sealed class UpdaterSystem : ModSystem
             {
                 // The loader lists only enabled mods. Read the config-disabled ZIPs off the game thread.
                 var current = scan ? ClientInventory.IncludeInactive(inventory, CancellationToken.None) : inventory;
-                if (request.Action == "installed") installedSnapshot = current;
+                if (request.Action == "installed") installedSnapshot.Store(generation, current);
                 result = await updater.Execute(current, request, trialId, () => CheckOnServerThread(api, allowed),
                     ServerList.Editable ? edit => OnServerThread(api, () => DisabledList.Apply(() => !disposed && allowed(),
                         () => (List<string>?)ServerList.Entries!.GetValue(world.Config.WorldConfig), list =>
@@ -423,7 +425,7 @@ public sealed class UpdaterSystem : ModSystem
                 result = new UpdaterResult(OperatorView.FailureMessage(request.Action, reason));
             }
             // A failed change may still have moved files. The next metadata request reads the server again.
-            if (OperatorView.InvalidatesSnapshot(request.Action)) installedSnapshot = null;
+            if (OperatorView.InvalidatesSnapshot(request.Action)) installedSnapshot.Invalidate();
             api.Event.EnqueueMainThreadTask(() =>
             {
                 if (!disposed) reply(result);
