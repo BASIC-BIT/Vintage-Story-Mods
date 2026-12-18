@@ -39,7 +39,7 @@ internal static class Compatibility
             .OrderBy(group => group.Key != "game").ThenBy(group => group.Key, StringComparer.Ordinal).ToArray();
         var count = groups.Length;
         var server = $"Vintage Story {inventory.Game}";
-        var mods = validation.FinalInventory.Count(mod => mod.Id is not ("game" or "survival" or "creative" or UpdaterService.ModId or UpdaterService.LegacyModId));
+        var mods = validation.FinalInventory.Count(mod => mod.Id is not ("game" or "survival" or "creative" or UpdaterService.ModId));
         var context = current ? $"{mods} enabled mod{(mods == 1 ? "" : "s")}  ·  {server}"
             : validation.Candidates is [var candidate] ? $"{candidate.ModId} {candidate.Version}  ·  {server}"
             : validation.Candidates.Length == 0 ? $"Selected changes  ·  {server}"

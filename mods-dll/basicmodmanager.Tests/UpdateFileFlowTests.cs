@@ -763,6 +763,21 @@ public sealed class UpdateFileFlowTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheOldPreviewIsListedAsBlockedWithNoActions(bool loaded)
+    {
+        var before = InstalledMods("1.0.0");
+        var legacy = before.Find("probe")! with { Id = "moddbupdater", Name = "ModDB Updater", Loaded = loaded, Ready = loaded };
+        var inventory = before with { Mods = [legacy], Disabled = loaded ? [] : ["moddbupdater@1.0.0"] };
+        using var service = new UpdaterService(new Offline());
+        var row = Assert.Single((await Run(service, inventory, new UpdateRequest { Action = "installed" })).InstalledMods!);
+        Assert.Equal(("moddbupdater", "Blocked"), (row.Id, row.Status));
+        Assert.Contains("old ModDB Updater preview", row.CheckDetail);
+        Assert.False(row.CanDisable || row.CanEnable || row.CanRemove);
+    }
+
+    [Theory]
     [InlineData("probe", "1.0.0", true)]
     [InlineData("probe", "", false)]
     [InlineData("probe", "1.0.0@2", false)]

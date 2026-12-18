@@ -197,12 +197,16 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
         var roots = inventory.Roots.ToHashSet(Paths.Comparer);
         var mods = Path.Combine(inventory.DataPath, "Mods");
         var stableGame = ModDb.Stable(inventory.Game, out _);
-        return inventory.Mods.Where(mod => mod.Id is not ("game" or "survival" or "creative" or UpdaterService.ModId or UpdaterService.LegacyModId))
+        return inventory.Mods.Where(mod => mod.Id is not ("game" or "survival" or "creative" or UpdaterService.ModId))
             .OrderBy(mod => mod.Name, StringComparer.OrdinalIgnoreCase)
             .Select(mod =>
             {
+                var legacy = mod.Id == UpdaterService.LegacyModId;
                 var (status, detail) = mod switch
                 {
+                    // Shown so a disabled copy is visible too. The service refuses every change to it.
+                    _ when legacy => ("Blocked", "This is the old ModDB Updater preview. Remove its ZIP from the Mods folder by hand "
+                        + "with the game or server stopped."),
                     _ when !inventory.CanLoad(mod.Side) => ("Blocked", inventory.Local ? "Server only." : "Client only."),
                     _ when pins.Contains(mod.Id) => ("Pinned", "Pinned in the BASIC Mod Manager config."),
                     _ when counts[mod.Id] > 1 => ("Blocked", "Multiple installed sources have this mod ID."),
@@ -219,7 +223,7 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
                     _ => ((string?)null, "")
                 };
                 // The service repeats every check before acting. These only decide which buttons to show.
-                var managed = ModDb.ValidId(mod.Id) && !pins.Contains(mod.Id) && counts[mod.Id] == 1 && !inventory.OtherSources.Contains(mod.Id)
+                var managed = !legacy && ModDb.ValidId(mod.Id) && !pins.Contains(mod.Id) && counts[mod.Id] == 1 && !inventory.OtherSources.Contains(mod.Id)
                     && !inventory.Pending.Contains(mod.Id) && mod.Path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
                     && Paths.Comparer.Equals(Path.GetDirectoryName(mod.Path), mods);
                 return new Row(new(mod.Id, mod.Version, inventory.Game, mod.Path, inventory.Target), mod, status, detail,
