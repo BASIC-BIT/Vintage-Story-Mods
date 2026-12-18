@@ -78,7 +78,7 @@ public sealed class ArchiveAndJournalTests : IDisposable
 
         File.Move(store.Staged(trial), trial.CandidatePath);
         var acceptingBoot = Guid.NewGuid();
-        var armed = store.Reconcile(trial with { Phase = TrialPhase.Arming }, acceptingBoot);
+        var armed = store.Transition(trial, TrialPhase.Arming, trial.Boot);
         Assert.Equal(TrialPhase.Armed, armed.Phase);
         Assert.Equal(trial.Boot, armed.Boot);
         var accepted = store.Transition(armed, TrialPhase.Accepting, acceptingBoot);
@@ -204,17 +204,80 @@ public sealed class ArchiveAndJournalTests : IDisposable
     }
 
     [Fact]
-    public void ResumeArmRecordsWhenTheCandidateActuallyBecameActive()
+    public void InterruptedArmFoundInANewBootBeforeTheMoveIsCancelled()
+    {
+        var (store, trial) = MakeTrial();
+        store.Begin(trial);
+        var restarted = Guid.NewGuid();
+        var resumed = store.Reconcile(trial with { Phase = TrialPhase.Arming }, restarted);
+        Assert.Equal(TrialPhase.Cancelled, resumed.Phase);
+        Assert.Equal(restarted, resumed.Boot);
+        Assert.Equal(resumed, store.Read());
+        Assert.True(store.OriginalRestored(resumed));
+        Assert.Equal(trial.CandidateHash, Archive.Hash(store.Staged(resumed)));
+    }
+
+    [Fact]
+    public void InterruptedArmFoundInANewBootAfterTheMoveIsWithdrawnAndNeedsARestart()
     {
         Assert.SkipUnless(Paths.CanMove, "Requires a host with supported ZIP moves.");
         var (store, trial) = MakeTrial();
         store.Begin(trial);
-        var interrupted = trial with { Phase = TrialPhase.Arming };
+        File.Move(store.Staged(trial), trial.CandidatePath);
         var restarted = Guid.NewGuid();
-        var resumed = store.Reconcile(interrupted, restarted);
-        Assert.Equal(TrialPhase.Armed, resumed.Phase);
+        var resumed = store.Reconcile(trial with { Phase = TrialPhase.Arming }, restarted);
+        Assert.Equal(TrialPhase.RollbackAwaitingRestart, resumed.Phase);
         Assert.Equal(restarted, resumed.Boot);
-        Assert.True(File.Exists(resumed.CandidatePath));
+        Assert.True(store.OriginalRestored(resumed));
+        Assert.Equal(trial.CandidateHash, Archive.Hash(store.Staged(resumed)));
+    }
+
+    [Fact]
+    public void ResumingAnInterruptedArmInTheSameBootWithdrawsIt()
+    {
+        Assert.SkipUnless(Paths.CanMove, "Requires a host with supported ZIP moves.");
+        var (store, trial) = MakeTrial();
+        store.Begin(trial);
+        File.Move(store.Staged(trial), trial.CandidatePath);
+        var resumed = store.Reconcile(trial with { Phase = TrialPhase.Arming }, trial.Boot);
+        Assert.Equal(TrialPhase.Cancelled, resumed.Phase);
+        Assert.True(store.OriginalRestored(resumed));
+        Assert.Equal(trial.CandidateHash, Archive.Hash(store.Staged(resumed)));
+    }
+
+    [Fact]
+    public void WithdrawingAnInterruptedArmLeavesAChangedCandidateInPlace()
+    {
+        var (store, trial) = MakeTrial();
+        store.Begin(trial);
+        File.Move(store.Staged(trial), trial.CandidatePath);
+        File.WriteAllText(trial.CandidatePath, "replacement bytes");
+        Assert.Throws<IOException>(() => store.Reconcile(trial with { Phase = TrialPhase.Arming }, Guid.NewGuid()));
+        Assert.Equal(TrialPhase.Cancelling, store.Read()!.Phase);
+        Assert.Equal("replacement bytes", File.ReadAllText(trial.CandidatePath));
+        Assert.False(File.Exists(store.Staged(trial)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StartupObserveWithdrawsAnInterruptedArmInsteadOfCompletingIt(bool moved)
+    {
+        Assert.SkipUnless(Paths.CanMove, "Requires a host with supported ZIP moves.");
+        var (journal, trial) = MakeTrial();
+        journal.Begin(trial);
+        File.WriteAllText(trial.CandidatePath, "external");
+        Assert.Throws<IOException>(() => journal.Transition(trial, TrialPhase.Arming, trial.Boot));
+        File.Delete(trial.CandidatePath);
+        if (moved) File.Move(journal.Staged(trial), trial.CandidatePath);
+        using var updater = new UpdaterService();
+
+        var result = await updater.Execute(RuntimeInventory(trial, []), new UpdateRequest { Action = "observe" }, Guid.Empty, () => Task.FromResult(true));
+        var after = journal.Read()!;
+        Assert.Equal(moved ? TrialPhase.RollbackAwaitingRestart : TrialPhase.Cancelled, after.Phase);
+        Assert.False(File.Exists(trial.CandidatePath));
+        Assert.True(journal.OriginalRestored(after));
+        Assert.DoesNotContain("arm", result.Actions ?? []);
     }
 
     [Fact]
@@ -229,17 +292,6 @@ public sealed class ArchiveAndJournalTests : IDisposable
         Assert.Equal(TrialPhase.RollbackAwaitingRestart, resumed.Phase);
         Assert.Equal(restarted, resumed.Boot);
         Assert.True(store.OriginalRestored(resumed));
-    }
-
-    [Fact]
-    public void ResumeAfterCompletedArmPreservesTheBootThatCouldHaveLoadedTheCandidate()
-    {
-        var (store, trial) = MakeTrial();
-        store.Begin(trial);
-        File.Move(store.Staged(trial), trial.CandidatePath);
-        var resumed = store.Reconcile(trial with { Phase = TrialPhase.Arming }, Guid.NewGuid());
-        Assert.Equal(TrialPhase.Armed, resumed.Phase);
-        Assert.Equal(trial.Boot, resumed.Boot);
     }
 
     [Theory]

@@ -90,7 +90,10 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
     {
         var pending = trial with { Phase = phase, Boot = boot };
         Save(pending);
-        return Reconcile(pending, boot);
+        if (phase != TrialPhase.Arming) return Reconcile(pending, boot);
+        ExpectOriginal(pending);
+        MoveOnce(Staged(pending), pending.CandidatePath, pending.CandidateHash);
+        return Record(pending, TrialPhase.Armed);
     }
 
     internal Trial Reconcile(Trial trial, Guid boot)
@@ -102,10 +105,10 @@ internal sealed class TrialJournal(string directory, Func<string, bool> inModRoo
         switch (trial.Phase)
         {
             case TrialPhase.Arming:
-                ExpectOriginal(trial);
-                var candidateWasStaged = Paths.Exists(Staged(trial));
-                MoveOnce(Staged(trial), trial.CandidatePath, trial.CandidateHash);
-                return Record(candidateWasStaged ? trial with { Boot = boot } : trial, TrialPhase.Armed);
+                // Never finish an interrupted change without the pre-arm checks; withdraw it as a selection is.
+                // A ZIP already in Mods when this boot started may have loaded, so that withdrawal needs a restart.
+                var mayHaveLoaded = trial.Boot != boot && Paths.Exists(trial.CandidatePath);
+                return Reconcile(Record(mayHaveLoaded ? trial : trial with { Boot = boot }, TrialPhase.Cancelling), boot);
             case TrialPhase.Cancelling:
                 ExpectOriginal(trial);
                 var withdrewDuringThisBoot = Paths.Exists(trial.CandidatePath);

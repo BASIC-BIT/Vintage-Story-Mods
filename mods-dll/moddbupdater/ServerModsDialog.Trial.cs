@@ -153,6 +153,7 @@ internal sealed partial class ServerModsDialog
             "discard" => ("Discard verified files?", "Your installed mods stay as they are."),
             "cancel" => ("Undo changes before restart?", OperatorView.RestoreNotice(trial.IsPlan, beforeRestart: true, local: local)),
             "close-recovery" => ("Close recovery?", "The updater will check the restored files. Check the startup log to confirm the mod started."),
+            _ when trialState == nameof(TrialPhase.Arming) => ("Resume recovery?", "The updater will check the recorded files and withdraw the interrupted change. The previous files stay in place."),
             _ => ("Resume recovery?", "The updater will check the recorded files and finish the interrupted operation.")
         };
         return Ask(new Decision(title, body, selection, TrialLabels[action],

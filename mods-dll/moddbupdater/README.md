@@ -66,7 +66,7 @@ The updater cannot detect undeclared incompatibilities, broken code, or changes 
 4. Confirm **Load on next restart** to put only the selected ZIPs in place. A normal update leaves the previous ZIP in Mods until you keep the new one. A downgrade archives the newer ZIP before restart. A new install simply adds its ZIP.
 5. Restart the game or server and return to a world. **Keep changes** becomes available once the world starts with all selected versions. **Undo changes** before a restart or **Roll back** after one restores only the selected files. Mods you added later and edits to other files stay where they are.
 
-The updater checks the entire selection before moving anything. It moves one ZIP at a time, so a crash can leave a partial selection. Wait for **Ready for next restart** before restarting. If a crash interrupts the moves, check **Status** and the recovery instructions below. A mod can only resume recovery once the world starts.
+The updater checks the entire selection before moving anything. It moves one ZIP at a time, so a crash can leave a partial selection. Wait for **Ready for next restart** before restarting. The updater never finishes interrupted moves on its own, for a selection or a single mod. Once the world starts, it moves the new ZIPs back out of Mods and keeps the previous files. **Status** says whether another restart is needed. To try again, download and verify the changes again. If the files don’t match the record, follow the recovery instructions below.
 
 ## Optional server console
 

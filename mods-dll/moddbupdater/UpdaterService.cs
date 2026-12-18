@@ -484,6 +484,7 @@ internal sealed partial class UpdaterService : IDisposable
             TrialPhase.Restored => ("Original version restored", "The previous version loaded after rollback.", []),
             TrialPhase.Cancelled => ("Changes cancelled", "The current mods remain in place. No restart is needed.", []),
             TrialPhase.RecoveryClosed => ("Recovery closed", "The previous files are in place. Check the startup log.", []),
+            TrialPhase.Arming => ("Recovery action needed", "Loading the new ZIP was interrupted. Resume recovery to move it back out of Mods, then download and verify it again.", ["resume"]),
             _ => ("Recovery action needed", $"File operation pending ({trial.Phase}). Inspect pending.json and file hashes if resume fails.", ["resume"])
         };
         if (!Paths.CanMove && trial.Phase == TrialPhase.Verified)
