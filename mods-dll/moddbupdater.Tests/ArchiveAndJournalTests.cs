@@ -399,6 +399,20 @@ public sealed class ArchiveAndJournalTests : IDisposable
         Assert.DoesNotContain("→ 2.0.0", cancelled.Text);
     }
 
+    [Theory]
+    [InlineData(nameof(TrialPhase.Accepted), true)]
+    [InlineData(nameof(TrialPhase.RollbackAwaitingRestart), true)]
+    [InlineData(nameof(TrialPhase.Restored), false)]
+    [InlineData(nameof(TrialPhase.RecoveryClosed), false)]
+    public void TheRestoredVersionNoteEndsWithTheRollback(string phase, bool shown)
+    {
+        var (journal, trial) = MakeTrial();
+        using var updater = new UpdaterService();
+        var inventory = RuntimeInventory(trial, []) with { Disabled = ["probe@2.0.0"] };
+        var status = updater.Status(inventory, journal, trial with { Phase = Enum.Parse<TrialPhase>(phase) });
+        Assert.Equal(shown, status.Presentation!.RollbackChanges.Contains("The restored 1.0.0 will load.", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task VerifiedDownloadCanBeDiscardedWithoutAnAtomicMove()
     {

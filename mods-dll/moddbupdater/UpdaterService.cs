@@ -542,7 +542,8 @@ internal sealed partial class UpdaterService : IDisposable
         var rollbackChanges = $"{name}  ·  {trial.CandidateVersion} → {original}";
         var restoring = trial.Phase is TrialPhase.RollingBack or TrialPhase.Cancelling or TrialPhase.RollbackAwaitingRestart;
         (string, string?, string?)[] restores = [(trial.ModId, trial.CandidateVersion, trial.IsInstall ? null : trial.OriginalVersion)];
-        var reenabled = OperatorView.RestoredWhileDisabled(inventory.Disabled, restores, restoring: true);
+        var reenabled = trial.Phase is TrialPhase.Restored or TrialPhase.RecoveryClosed ? ""
+            : OperatorView.RestoredWhileDisabled(inventory.Disabled, restores, restoring: true);
         if ((restoring || actions.Contains("rollback") || actions.Contains("cancel"))
             && OperatorView.RestoredWhileDisabled(inventory.Disabled, restores, restoring) is { Length: > 0 } warning)
             state += $" {warning}";
