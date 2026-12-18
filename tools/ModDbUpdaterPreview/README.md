@@ -36,6 +36,7 @@ The tool renders the actual updater controls with a local set of sample mods. It
 | `row-enabled`, `row-disabled`, `row-disabled-next`, `row-enabled-next` | Each load state is named in the list and the header. Server Mods says “on next restart” and My Mods “on next world load”, unclipped at both sizes. The row offers Remove and only the one of Disable or Enable its flags allow. |
 | `confirm-disable`, `confirm-enable`, `confirm-disable-pending` | The confirmation names the mod and version and says when the change takes effect. Reversing a pending change needs no restart. |
 | `refused` | A refused disable names the mods that still require it, in place of the changelog. |
+| `updates-disabled` | A mod disabled from Updates leaves the list. The footer reports the result and the next update is selected and focused. |
 | `removal-selected`, `changes-removal` | Remove joins Changes as “Remove <name> <version>”. Update all keeps it beside the updates. A removal has no release to view. |
 | `status-removal`, `confirm-removal` | A verified selection with a removal says its ZIP moves to backup when loaded. |
 

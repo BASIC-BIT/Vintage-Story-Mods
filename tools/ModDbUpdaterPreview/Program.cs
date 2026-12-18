@@ -251,7 +251,27 @@ foreach (var (mode, width, height, scale) in new[] { ("wide", 1080, 700, 1d), ("
             Summary = "Required by Orchard Almanac, Rope Bridges. Disable or remove those mods first." }
     });
     Frame("refused");
+    // A mod disabled from Updates leaves that list. The footer reports the result and the next row takes focus.
     if (compact) Click("installed-back");
+    Click("updates-filter");
+    Click("installed:example0");
+    Click("mod-disable");
+    Click("decision-apply");
+    if (switches.Dequeue() is not { Action: "disable", ModId: "example0" } || switches.Count > 0)
+        throw new InvalidOperationException("Disable must name the selected update.");
+    var off = Loaded(rows[0], 5, local);
+    dialog.Receive(new UpdateResponse
+    {
+        Action = "disable", Allowed = true, InstalledMods = [off, .. initial.InstalledMods.Skip(1)],
+        Text = $"Orchard Almanac 1.2.0 disabled. The change takes effect on the next {(local ? "world load" : "server restart")}.",
+        Presentation = new UpdatePresentation { Heading = off.State, Context = "Orchard Almanac  ·  1.2.0" }
+    });
+    if (dialog.SingleComposer.GetElement("installed:example0") is not null
+        || dialog.SingleComposer.GetElement("installed:example3") is not { HasFocus: true })
+        throw new InvalidOperationException("A mod disabled from Updates must hand focus to the next update.");
+    Frame("updates-disabled");
+    dialog.Receive(initial);
+    Click("section-Installed");
     Click("installed:example3");
     Click("mod-remove");
     if (compact) Click("installed-back");

@@ -159,6 +159,12 @@ internal static class OperatorView
         return (enable ? $"Enable {name}?" : $"Disable {name}?", body, enable ? "Enable" : "Disable");
     }
 
+    // A switch reply replaces the rows, and Updates or a search can hide the switched mod. Its result then goes in the footer,
+    // and focus moves to the row now selected, or to the empty list's action.
+    internal static (string Footer, string Focus) AfterSwitch(string id, string[] visible, string text, bool detail) =>
+        visible.Contains(id) ? ("", detail ? "installed-back" : "installed:" + id)
+        : (text, visible.Length > 0 ? "installed:" + visible[0] : "empty-action");
+
     internal static bool Refused(UpdatePresentation result) => result.Heading.StartsWith("Can’t", StringComparison.Ordinal);
 
     // Disable and enable aren't journaled, so a lost reply leaves no record to check. Never retry one blindly.

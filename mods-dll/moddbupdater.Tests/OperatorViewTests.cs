@@ -432,6 +432,37 @@ public sealed class OperatorViewTests
         Assert.Equal(note, OperatorView.RestoredWhileDisabled(disabled.Split(','), [("x", withdrawn, restored)], restoring));
     }
 
+    [Theory]
+    [InlineData("alpha,beta", false, "", "installed:alpha")]
+    [InlineData("alpha,beta", true, "", "installed-back")]
+    [InlineData("beta,gamma", false, "Mod alpha 1.0.0 disabled.", "installed:beta")]
+    [InlineData("beta,gamma", true, "Mod alpha 1.0.0 disabled.", "installed:beta")]
+    [InlineData("", true, "Mod alpha 1.0.0 disabled.", "empty-action")]
+    public void ASwitchedModHiddenByTheFilterReportsItsResultInTheFooter(string visible, bool detail, string footer, string focus)
+    {
+        var shown = visible.Split(',', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal((footer, focus), OperatorView.AfterSwitch("alpha", shown, "Mod alpha 1.0.0 disabled.", detail));
+    }
+
+    [Fact]
+    public void AModDisabledFromUpdatesOrHiddenByASearchLeavesTheShownRows()
+    {
+        var alpha = new InstalledModEntry { Id = "alpha", Name = "Alpha", Version = "1.0.0", Status = "Blocked", State = "Disabled on next restart" };
+        var beta = new InstalledModEntry
+        {
+            Id = "beta",
+            Name = "Beta",
+            Version = "1.0.0",
+            Status = "Update available",
+            AvailableVersion = "2.0.0",
+            AvailableReleaseId = 9
+        };
+        Assert.Equal(["beta"], OperatorView.Filter([alpha, beta], "", true).Select(row => row.Id));
+        Assert.Equal(["beta"], OperatorView.Filter([alpha, beta], "bet", false).Select(row => row.Id));
+        Assert.Equal(("Alpha 1.0.0 disabled.", "installed:beta"), OperatorView.AfterSwitch("alpha", ["beta"], "Alpha 1.0.0 disabled.", false));
+        Assert.Equal(("Alpha 1.0.0 disabled.", "empty-action"), OperatorView.AfterSwitch("alpha", [], "Alpha 1.0.0 disabled.", false));
+    }
+
     [Fact]
     public void ARefusalIsToldApartFromANewState()
     {
