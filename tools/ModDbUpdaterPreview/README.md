@@ -33,5 +33,10 @@ The tool renders the actual updater controls with a local set of sample mods. It
 | `guide` | The walkthrough names the destination and offers Mods by BASIC. |
 | `basic` | The contributor shortcut uses a visible BASIC filter with a working Reset. |
 | `verified`, `recovery`, `confirm` | My Mods explains the local restart and recovery steps. |
+| `row-enabled`, `row-disabled`, `row-disabled-next`, `row-enabled-next` | Each load state is named in the list and the header. The row offers Remove and only the one of Disable or Enable its flags allow. |
+| `confirm-disable`, `confirm-enable`, `confirm-disable-pending` | The confirmation names the mod and version and says when the change takes effect. Reversing a pending change needs no restart. |
+| `refused` | A refused disable names the mods that still require it, in place of the changelog. |
+| `removal-selected`, `changes-removal` | Remove joins Changes as “Remove <name> <version>”. Update all keeps it beside the updates. A removal has no release to view. |
+| `status-removal`, `confirm-removal` | A verified selection with a removal says its ZIP moves to backup when loaded. |
 
-The server views use `wide-` and `compact-`. The client views use `local-wide-` and `local-compact-`. The pause panel shows both destinations for operators and only My Mods for other players. The command fails if it sees an unexpected server action, an unsupported rendering call, a lost selection on return from Comments, a wrong page bookmark, an install action on an unverified listing or the bulk action at the wrong stage. The preview tool and sample data stay outside the mod ZIP.
+The server views use `wide-` and `compact-`. The client views use `local-wide-` and `local-compact-`. The pause panel shows both destinations for operators and only My Mods for other players. The command fails if it sees an unexpected server action, an unsupported rendering call, a lost selection on return from Comments, a wrong page bookmark, an install action on an unverified listing, the bulk action at the wrong stage, a row action its flags don’t allow or a disable request without the installed version. The preview tool and sample data stay outside the mod ZIP.
