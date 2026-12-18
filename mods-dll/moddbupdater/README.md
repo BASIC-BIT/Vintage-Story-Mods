@@ -84,8 +84,9 @@ Select a mod in Installed. It offers **Disable** or **Enable**, whichever applie
 - Until then, Installed shows **Disabled on next restart** or **Enabled on next restart**. A disabled mod that isn’t loaded shows as **Disabled**.
 - Disable is refused while an enabled mod still requires the mod. The message lists those mods. Disable or remove them first. Enable is refused while one of the mod’s own dependencies is missing or disabled, and the message names it.
 - Neither action works for the updater itself, the built-in mods, pinned IDs, mods from another folder or a server download, or a mod in an unfinished change. Finish or undo the change in **Status** first.
+- After you confirm **Load on next restart**, no mod can be disabled or enabled until you keep, undo or roll back that change and any rollback restart finishes. Its files have already moved, so the running mods no longer show what the next start will load.
 
-If Server Mods gets no reply to **Disable** or **Enable**, it says the result is unknown. Don’t repeat the request. Close and reopen Server Mods to see the mod’s current state. Repeating a change that already applied changes nothing.
+If the server is too busy to apply **Disable** or **Enable** within a few seconds, it withdraws the edit and says nothing was changed. Try again. If Server Mods gets no reply at all, it says the result is unknown. Don’t repeat the request. Close and reopen Server Mods to see the mod’s current state. Repeating a change that already applied changes nothing.
 
 In My Mods, joining a server that ships the same `modid@version` loads it for that session even when it’s disabled. A server download of a matching version can also clear its entry from the list. Check Installed after joining.
 

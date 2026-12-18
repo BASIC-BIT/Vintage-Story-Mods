@@ -139,14 +139,22 @@ internal sealed partial class UpdaterService
         .. set is not null && !ModSetJournal.IsTerminal(set) ? set.Members.Select(item => item.ModId) : []
     ];
 
+    // Files already moved for a change that hasn't loaded and been kept. The running inventory no longer
+    // shows what loads next, and a record holds no dependencies for its downloads.
+    private static bool AwaitingRestart(Trial? single, ModSetTrial? set) =>
+        single is not null && !Closed(single) && single.Phase != TrialPhase.Verified
+        || set is not null && !ModSetJournal.IsTerminal(set) && set.Phase != TrialPhase.Verified;
+
     private static Inventory WithPending(Inventory inventory)
     {
         try
         {
+            var single = new TrialJournal(inventory.StatePath, inventory.InRoots).Read();
+            var set = new ModSetJournal(inventory.StatePath, inventory.Roots).Read();
             return inventory with
             {
-                Pending = Pending(new TrialJournal(inventory.StatePath, inventory.InRoots).Read(),
-                    new ModSetJournal(inventory.StatePath, inventory.Roots).Read())
+                // Until then no row can be switched or removed.
+                Pending = AwaitingRestart(single, set) ? inventory.Mods.Select(mod => mod.Id).ToArray() : Pending(single, set)
             };
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException

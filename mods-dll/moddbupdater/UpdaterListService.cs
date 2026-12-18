@@ -4,7 +4,7 @@ namespace ModDbUpdater;
 internal sealed partial class UpdaterService
 {
     private async Task<UpdaterResult> Switch(Inventory inventory, UpdateRequest request, string[] pending,
-        DisabledListEditor? editor)
+        bool awaitingRestart, DisabledListEditor? editor)
     {
         var (id, enable) = (request.ModId, request.Action == "enable");
         UpdaterResult Refuse(string reason) => new(reason, Presentation: new UpdatePresentation
@@ -31,6 +31,9 @@ internal sealed partial class UpdaterService
             return Refuse($"{mod.Name} is outside the data Mods folder. Only ZIPs in that folder can be switched.");
         if (pending.Contains(id))
             return Refuse($"{mod.Name} is part of an unfinished change. Finish or undo it in Status first.");
+        // The audit below can't see what loads next until that change is kept or undone.
+        if (awaitingRestart)
+            return Refuse("A change is waiting for a restart. Finish or undo it in Status before you disable or enable mods.");
 
         var label = $"{mod.Name} {mod.Version}";
         if (enable ? !DisabledList.Mentions(inventory.Disabled, id) : DisabledList.Disables(inventory.Disabled, id, mod.Version))

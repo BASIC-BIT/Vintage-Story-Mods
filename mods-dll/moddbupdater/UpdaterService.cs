@@ -210,7 +210,7 @@ internal sealed partial class UpdaterService : IDisposable
             if (singlePending && setPending)
                 return new("Two updates are unfinished. Review both saved records before changing files.");
             if (action is "disable" or "enable")
-                return await Switch(inventory, request, Pending(trial, set), editor);
+                return await Switch(inventory, request, Pending(trial, set), AwaitingRestart(trial, set), editor);
             if (action == "plan")
                 return singlePending || setPending
                     ? new("Finish the pending changes before verifying more mods.")

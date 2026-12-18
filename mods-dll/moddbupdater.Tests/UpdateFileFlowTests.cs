@@ -599,6 +599,39 @@ public sealed class UpdateFileFlowTests : IDisposable
     }
 
     [Fact]
+    public async Task EnablingAModWhoseDependencyIsArmedForRemovalIsRefused()
+    {
+        // The removed ZIP is already in backup but the running inventory still lists it as loaded.
+        var before = WithDependency(InstalledMods("1.0.0"), "other", "probe") with { Disabled = ["other@1.0.0"] };
+        File.WriteAllBytes(before.Find("other")!.Path, Package("other", "1.0.0", requires: "probe"));
+        var settings = new Settings(before.Disabled.ToList());
+        using var service = new UpdaterService(new Offline());
+        var verified = await Run(service, before, new UpdateRequest { Action = "plan", Targets = [new() { ModId = "probe", Kind = "remove" }] });
+        Assert.Equal("Armed", (await Run(service, before, "arm", verified.TrialId)).TrialState);
+        var result = await Switch(service, before, settings, "enable", "other");
+        Assert.Equal("Can’t enable", result.Presentation!.Heading);
+        Assert.Contains("waiting for a restart", result.Text);
+        Assert.Equal(0, settings.Saves);
+        var rows = (await Run(service, before, new UpdateRequest { Action = "installed" })).InstalledMods!;
+        Assert.All(rows, row => Assert.Empty(OperatorView.RowActions(row)));
+    }
+
+    [Fact]
+    public async Task DisablingAModAnArmedInstallRequiresIsRefused()
+    {
+        // The new ZIP isn't in the running inventory yet, so its dependencies can't be seen there.
+        var before = InstalledMods(null);
+        var settings = new Settings([]);
+        using var service = new UpdaterService(new Catalog(requires: "other"));
+        var verified = await Run(service, before, new UpdateRequest { Action = "install", ModId = "probe", ReleaseId = 12 });
+        Assert.Equal("Armed", (await Run(service, before, "arm", verified.TrialId)).TrialState);
+        var result = await Switch(service, before, settings, "disable", "other", "1.0.0");
+        Assert.Equal("Can’t disable", result.Presentation!.Heading);
+        Assert.Contains("waiting for a restart", result.Text);
+        Assert.Empty(settings.Entries);
+    }
+
+    [Fact]
     public async Task InstalledRowsShowTheFourLoadStatesAndTheActionsEachAllows()
     {
         var before = InstalledMods("1.0.0");
@@ -780,16 +813,21 @@ public sealed class UpdateFileFlowTests : IDisposable
             side == "server" ? ModTarget.Server : ModTarget.Client);
     }
 
-    private static byte[] Package(string id, string version, string side = "server")
+    private static byte[] Package(string id, string version, string side = "server", string? requires = null)
     {
         using var bytes = new MemoryStream();
         using (var zip = new ZipArchive(bytes, ZipArchiveMode.Create, leaveOpen: true))
         using (var content = zip.CreateEntry("modinfo.json").Open())
-            JsonSerializer.Serialize(content, new { modid = id, version, side });
+            JsonSerializer.Serialize(content, new
+            {
+                modid = id, version, side,
+                dependencies = requires is null ? new Dictionary<string, string>() : new() { [requires] = "" }
+            });
         return bytes.ToArray();
     }
 
-    private sealed class Catalog(string? badDownload = null, string side = "server", string? listing = null) : HttpMessageHandler
+    private sealed class Catalog(string? badDownload = null, string side = "server", string? listing = null,
+        string? requires = null) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancel)
         {
@@ -811,7 +849,7 @@ public sealed class UpdateFileFlowTests : IDisposable
                 {
                     data = new Dictionary<string, object> { [id] = new { fileName = id + ".zip", fileUrl = url } }
                 })),
-                _ when uri.AbsolutePath == url => new ByteArrayContent(id == badDownload ? [0, 1] : Package(id, "2.0.0", side)),
+                _ when uri.AbsolutePath == url => new ByteArrayContent(id == badDownload ? [0, 1] : Package(id, "2.0.0", side, requires)),
                 _ => throw new InvalidOperationException("Unexpected URL " + uri)
             };
             return Task.FromResult(new HttpResponseMessage { Content = content });
