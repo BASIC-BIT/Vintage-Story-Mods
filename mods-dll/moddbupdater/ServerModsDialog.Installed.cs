@@ -27,6 +27,9 @@ internal sealed partial class ServerModsDialog
     private sealed record InventoryPlace(string Search = "", string Id = "", float Offset = 0,
         string UnfilteredId = "", float UnfilteredOffset = 0);
     private InventoryPlace otherList = new();
+    private string switching = "";
+    private string switchFor = "";
+    private UpdatePresentation? switchResult;
 
     private string InventorySummary()
     {
@@ -84,6 +87,7 @@ internal sealed partial class ServerModsDialog
             return;
         }
         string[] controls = ["updates-filter", "compatibility", "update-all", "versions", "comments", "check", "guide",
+            "mod-disable", "mod-enable", "mod-remove",
             "section-Installed", "section-Browse", "section-Plan", "section-Trial", "clear-search", "installed-back", "notes-scroll"];
         focusAfterCompose = controls.Concat(rowKeys).FirstOrDefault(key => SingleComposer.GetElement(key) == current);
     }
@@ -94,7 +98,8 @@ internal sealed partial class ServerModsDialog
         inventoryReport = dependencyReport = null;
         lookup.Reset();
         metadataChanged = false;
-        retryId = notesFor = "";
+        retryId = notesFor = switching = switchFor = "";
+        switchResult = null;
         notesScroll = 0;
         previousSelection = installedId = typedSearch = inventorySearch = inventoryMessage = "";
         updatesOnly = inventoryFailed = false;
@@ -203,6 +208,7 @@ internal sealed partial class ServerModsDialog
         installedId = id;
         compactDetail = true;
         message = feedback = "";
+        switchResult = null;
         ClearVersions();
         focusAfterCompose = "installed:" + id;
         Redraw();
@@ -305,10 +311,12 @@ internal sealed partial class ServerModsDialog
                 if (selectedVersion is not null) status = $"{entry.Version}  ·  {OperatorView.SelectedVersion(selectedVersion)}";
                 var unavailable = entry.Stale || entry.Status == "Check failed";
                 var available = OperatorView.HasUpdate(entry);
-                var icon = entry.DetailsPending ? Icon.Clock : selectedVersion is not null ? Icon.Check
+                var switched = OperatorView.Switched(entry);
+                var icon = selectedVersion?.Kind == "remove" ? Icon.Minus : switched ? entry.State == "Disabled" ? Icon.Off : Icon.Restart
+                    : entry.DetailsPending ? Icon.Clock : selectedVersion is not null ? Icon.Check
                     : unavailable ? Icon.Caution : available ? Icon.Up : Icon.Package;
                 return new Row(entry.Id, OperatorView.Name(entry), status,
-                    unavailable ? Warning : selectedVersion is not null ? Accent : available ? Positive : Muted, icon);
+                    unavailable && !switched ? Warning : selectedVersion is not null || switched ? Accent : available ? Positive : Muted, icon);
             }).ToArray(), installedId, SelectInstalled, installedScroll, offset => installedScroll = offset,
                 "installed:", 0, top, listWidth, bottom - top);
             if (compact) return;
@@ -335,10 +343,21 @@ internal sealed partial class ServerModsDialog
         var available = OperatorView.HasUpdate(item);
         var update = updatesOnly && available;
         var actionTop = bottom - 31;
-        var version = item.Version.Length > 0 ? $"Installed {item.Version}  ·  {item.Id}" : item.Id;
-        top = AddModHeader(composer, OperatorView.Name(item), version, x, top, width, actionTop - top);
-        var end = actionTop - 10;
+        var manage = OperatorView.RowActions(item);
+        var manageTop = manage.Length > 0 ? actionTop - 37 : actionTop;
+        var state = OperatorView.Switched(item) ? $"  ·  {item.State}" : "";
+        var version = item.Version.Length > 0 ? $"Installed {item.Version}{state}  ·  {item.Id}" : item.Id;
+        top = AddModHeader(composer, OperatorView.Name(item), version, x, top, width, manageTop - top);
+        var end = manageTop - 10;
         var unavailable = item.Stale || item.Status == "Check failed";
+        var result = switchFor == item.Id ? switchResult : null;
+        if (result is { } outcome)
+        {
+            // A disable or enable result replaces the notes until another mod or tab is chosen. Nothing else fits below it.
+            var refused = OperatorView.Refused(outcome);
+            AddPresentation(composer, outcome, x, top, width, end, refused ? Warning : Positive, refused ? Icon.Caution : Icon.Check);
+            top = end;
+        }
         var published = DateOnly.TryParseExact(item.Published, "yyyy-MM-dd", CultureInfo.InvariantCulture,
             DateTimeStyles.None, out var date) ? date.ToString("MMM d, yyyy", CultureInfo.InvariantCulture) : "";
         if (end - top >= 65 && (update || published.Length > 0 || item.DetailsPending))
@@ -375,6 +394,24 @@ internal sealed partial class ServerModsDialog
         }
         var versionsWidth = width < 375 ? 101 : 115;
         var commentsWidth = width < 375 ? 96 : 114;
+        for (var i = 0; i < manage.Length; i++)
+        {
+            var action = manage[i];
+            var removing = action == "remove" && draft.GetValueOrDefault(item.Id)?.Kind == "remove";
+            var (title, symbol, style) = action switch
+            {
+                "remove" when removing => ("Deselect", Icon.Undo, Style.Secondary),
+                "remove" => ("Remove", Icon.Minus, Style.Caution),
+                "disable" => ("Disable", Icon.Off, Style.Secondary),
+                _ => ("Enable", Icon.Check, Style.Secondary)
+            };
+            Button(composer, title, () => action switch
+            {
+                "remove" when removing => DeselectRemoval(item.Id),
+                "remove" => AddRemoval(item),
+                _ => ConfirmSwitch(item, action == "enable")
+            }, x + i * (versionsWidth + 6), manageTop, versionsWidth, "mod-" + action, style, icon: symbol);
+        }
         Button(composer, "All versions", () => Request("versions"), x, actionTop, versionsWidth, "versions");
         Button(composer, "Comments", () => OpenComments(item.Id, OperatorView.Name(item)),
             x + versionsWidth + 6, actionTop, commentsWidth, "comments", icon: Icon.Comments);
@@ -390,5 +427,44 @@ internal sealed partial class ServerModsDialog
         else if (unavailable && !item.DetailsPending)
             Button(composer, "Retry ModDB", () => RetryDetails(item), x + width - actionWidth, actionTop,
                 actionWidth, "check", enabled: retryId.Length == 0);
+    }
+
+    private bool DeselectRemoval(string id)
+    {
+        if (!Deselect(id)) return false;
+        feedback = "Removal deselected.";
+        focusAfterCompose = "mod-remove";
+        return true;
+    }
+
+    // Disable and enable change the game's own list right away, so ask first. The reply names the new state.
+    private bool ConfirmSwitch(InstalledModEntry item, bool enable)
+    {
+        var (title, body, confirm) = OperatorView.SwitchPrompt(item, enable, local);
+        var action = enable ? "enable" : "disable";
+        var (id, version) = (item.Id, item.Version);
+        return Ask(new Decision(title, body, $"{OperatorView.Name(item)} {version}".TrimEnd(), confirm, () =>
+        {
+            switching = id;
+            switchResult = null;
+            return Dispatch(new UpdateRequest { Action = action, ModId = id, Version = enable ? "" : version });
+        }, !enable, "mod-" + action));
+    }
+
+    private void ReceiveSwitch(UpdateResponse packet)
+    {
+        if (packet.InstalledMods.Length > 0)
+        {
+            // The rows carry the new state. Keep the dependency audit from the last full read.
+            var audit = dependencyReport;
+            ReceiveInventory(packet);
+            dependencyReport = audit;
+        }
+        if (packet.Presentation is { } outcome)
+        {
+            (switchFor, switchResult) = (switching, outcome);
+            focusAfterCompose = compactDetail ? "installed-back" : "installed:" + switching;
+        }
+        else message = packet.Text;
     }
 }

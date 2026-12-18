@@ -78,9 +78,13 @@ internal static class OperatorView
         return item.Status == "Current" ? "Up to date" : item.Status;
     }
 
+    // A row that won't load as it is now, or will change at the next load, says so in the list itself.
+    internal static bool Switched(InstalledModEntry item) => item.State is not ("" or "Enabled");
+
     internal static string InstalledStatus(InstalledModEntry item)
     {
         var version = item.Version.Length == 0 ? "Installed" : item.Version;
+        if (Switched(item)) return version + "  ·  " + item.State;
         if (item.DetailsPending) return version;
         if (item.Stale || item.Status == "Check failed") return version + "  ·  ModDB error";
         if (HasUpdate(item)) return version + "  ·  Update " + item.AvailableVersion;
@@ -103,7 +107,63 @@ internal static class OperatorView
         : item.Stale || item.Status == "Check failed" ? "Retry check" : "Check this mod";
 
     internal static string SelectedVersion(ChangeTarget target) =>
-        target.Version.Length > 0 ? $"Selected {target.Version}" : "Selected";
+        target.Kind == "remove" ? "Selected for removal" : target.Version.Length > 0 ? $"Selected {target.Version}" : "Selected";
+
+    // Row actions the server allows for this row. The server checks each one again before acting.
+    internal static string[] RowActions(InstalledModEntry row) =>
+        new[] { (row.CanDisable, "disable"), (row.CanEnable, "enable"), (row.CanRemove, "remove") }
+            .Where(action => action.Item1).Select(action => action.Item2).ToArray();
+
+    internal static ChangeTarget Removal(InstalledModEntry row) => new()
+    {
+        ModId = row.Id,
+        Kind = "remove",
+        Version = row.Version,
+        Label = $"Remove {Name(row)} {row.Version}".TrimEnd()
+    };
+
+    // One pick per mod. A removal and a version replace each other. Returns the pick it replaced.
+    internal static ChangeTarget? Pick(IDictionary<string, ChangeTarget> chosen, ChangeTarget pick)
+    {
+        chosen.TryGetValue(pick.ModId, out var prior);
+        chosen[pick.ModId] = pick;
+        return prior;
+    }
+
+    internal static string Picked(ChangeTarget pick) =>
+        pick.Kind == "remove" ? $"Added to Changes: {pick.Label}" : $"Selected {pick.Label}";
+
+    internal static string ChangeStatus(ChangeTarget pick) => pick.Kind == "remove" ? "Removal  ·  ZIP moves to backup"
+        : $"{char.ToUpperInvariant(pick.Kind.FirstOrDefault())}{(pick.Kind.Length > 1 ? pick.Kind[1..] : "")}  ·  ModDB {pick.ReleaseId}";
+
+    // A selection of removals only downloads nothing.
+    internal static bool Downloads(IEnumerable<ChangeTarget> picks) => picks.Any(pick => pick.Kind != "remove");
+
+    internal static string PlanAction(IEnumerable<ChangeTarget> picks) => Downloads(picks) ? "Download and verify" : "Verify changes";
+
+    // Status lists a removal as "modid · 1.0.0 → Removed".
+    internal static bool HasRemoval(string selection) =>
+        selection.Split('\n').Any(line => line.TrimEnd().EndsWith("→ Removed", StringComparison.Ordinal));
+
+    internal static (string Title, string Body, string Confirm) SwitchPrompt(InstalledModEntry row, bool enable, bool local)
+    {
+        var name = Name(row);
+        // Reversing a change that hasn't loaded yet only restores what is running now.
+        var reverts = row.State == (enable ? "Disabled on next restart" : "Enabled on next restart");
+        var timing = reverts ? "This cancels the pending change, so no restart is needed."
+            : local ? "The change takes effect on the next world load." : "The change takes effect on the next server restart.";
+        var body = enable
+            ? $"The game will load {name} again. {timing} If one of its dependencies is missing or disabled, nothing changes and the result names it."
+            : $"The ZIP stays in Mods but the game won’t load it. {timing} If an enabled mod requires it, nothing changes and the result names those mods.";
+        return (enable ? $"Enable {name}?" : $"Disable {name}?", body, enable ? "Enable" : "Disable");
+    }
+
+    internal static bool Refused(UpdatePresentation result) => result.Heading.StartsWith("Can’t", StringComparison.Ordinal);
+
+    // Disable and enable aren't journaled, so a lost reply leaves no record to check. Never retry one blindly.
+    internal static string TimeoutMessage(string action) => action is "disable" or "enable"
+        ? $"The server didn’t reply, so the {action} may or may not have been saved. Close and reopen Server Mods to see the mod’s current state before trying again."
+        : "The server didn’t reply. Repeat the request.";
 
     internal static string SelectionCount(int count) => count == 1 ? "1 mod selected" : $"{count} mods selected";
 

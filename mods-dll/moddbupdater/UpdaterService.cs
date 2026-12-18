@@ -87,7 +87,8 @@ internal sealed partial class UpdaterService : IDisposable
             check.CancelAfter(TimeSpan.FromMinutes(2));
             var rows = action == "installed" ? dashboard.Snapshot(inventory, queueDetails: true)
                 : await dashboard.Refresh(inventory, check.Token, action == "check" ? id : null);
-            var text = string.Join('\n', rows.Where(row => action != "check" || row.Id == id).Select(row => $"{row.Label} · {row.Status}"));
+            var text = string.Join('\n', rows.Where(row => action != "check" || row.Id == id).Select(row =>
+                $"{row.Label} · {row.Status}" + (OperatorView.Switched(row) ? $" · {row.State}" : "")));
             var warning = inventory.SkippedEntries > 0
                 ? $"Missing metadata for {inventory.SkippedEntries} entries. Check the {inventory.Machine} log." : "";
             if (warning.Length > 0) text += $"\n{warning}";

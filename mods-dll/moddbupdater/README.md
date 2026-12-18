@@ -62,13 +62,13 @@ The updater cannot detect undeclared incompatibilities, broken code, or changes 
 
 ## Change several mods together
 
-1. Open **Updates**. Once all lookups have finished, choose **Update all** to review all confirmed updates together. **Update shown** limits new selections to matching search results. The updater keeps versions you picked yourself and skips stale, pinned and blocked suggestions. You can also use **Select version** on each release. Pick one version per mod, up to 64 mods. You can mix updates, new installs, downgrades and removals. Selecting versions leaves the files alone.
+1. Open **Updates**. Once all lookups have finished, choose **Update all** to review all confirmed updates together. **Update shown** limits new selections to matching search results. The updater keeps versions you picked yourself and skips stale, pinned and blocked suggestions. You can also use **Select version** on each release, or select a mod in Installed and choose **Remove**. Pick one version or removal per mod, up to 64 mods. Choosing a version for a mod you marked for removal, or **Remove** for a mod with a chosen version, asks before replacing that choice. **Update all** never replaces a removal you picked. You can mix updates, new installs, downgrades and removals. Selecting leaves the files alone.
 2. Choose **Review changes** or open **Changes**. **View version** opens the release again. To switch versions, open **All versions** and choose another. **Deselect** removes a choice from the list, and **Undo** brings it back until your next edit. You can close the window and return to this list until you leave the world.
-3. Choose **Download and verify**. The updater checks the ZIPs together. If verification fails, you can adjust your selections and verify again. After verification, **Status** shows the downloads. A restart still uses the existing files.
+3. Choose **Download and verify**, or **Verify changes** if the selection only removes mods. The updater checks the ZIPs together. If verification fails, you can adjust your selections and verify again. After verification, **Status** shows the downloads. A restart still uses the existing files.
 4. Confirm **Load on next restart** to put only the selected ZIPs in place. A normal update leaves the previous ZIP in Mods until you keep the new one. A downgrade archives the newer ZIP before restart. A removal archives its ZIP before restart too, so the mod no longer loads. A new install simply adds its ZIP.
 5. Restart the game or server and return to a world. **Keep changes** becomes available once the world starts with all selected versions. **Undo changes** before a restart or **Roll back** after one restores only the selected files. Mods you added later and edits to other files stay where they are.
 
-A removal downloads nothing. Verification records the ZIP’s path and SHA-256 and checks that no remaining mod requires it. If one does, the report lists it under **Required by**. Select those mods for removal too, or deselect the removal. The updater never adds them for you. Both windows can remove a disabled ZIP in the data Mods folder, and My Mods can also remove an inactive one. If you roll back the removal of a disabled mod, it comes back disabled. Updating a disabled mod stays blocked until you enable it.
+A removal appears in Changes as “Remove <name> <version>”. **Deselect** in Changes, or **Deselect** in place of **Remove** in Installed, drops it. A removal downloads nothing. Verification records the ZIP’s path and SHA-256 and checks that no remaining mod requires it. If one does, the report lists it under **Required by**. Select those mods for removal too, or deselect the removal. The updater never adds them for you. Both windows can remove a disabled ZIP in the data Mods folder, and My Mods can also remove an inactive one. If you roll back the removal of a disabled mod, it comes back disabled. Updating a disabled mod stays blocked until you enable it.
 
 The updater checks the entire selection before moving anything. It moves one ZIP at a time, so a crash can leave a partial selection. Wait for **Ready for next restart** before restarting. The updater never finishes interrupted moves on its own, for a selection or a single mod. Once the world starts, it moves the new ZIPs back out of Mods and keeps the previous files. **Status** says whether another restart is needed. To try again, download and verify the changes again. If the files don’t match the record, follow the recovery instructions below.
 
@@ -76,12 +76,16 @@ The updater checks the entire selection before moving anything. It moves one ZIP
 
 **Disable** and **Enable** use the game’s own disabled list, so the game’s Mods screen and the updater always agree. They change a setting, not a file. Nothing is downloaded or moved, and the change applies as soon as you confirm. Choose the opposite action to reverse it.
 
+Select a mod in Installed. It offers **Disable** or **Enable**, whichever applies, beside **Remove**. The confirmation names the mod and version and says when the change takes effect. After you confirm, the mod’s panel shows the new state or the reason it was refused, and Installed updates every row.
+
 - Disable adds `modid@version` for the installed ZIP. Enable removes every entry for that mod: the bare ID and each `modid@version`, including entries for versions no longer installed.
 - My Mods saves the list in `clientsettings.json`. The change takes effect the next time you load or join a world. You don’t need to restart the game.
 - Server Mods changes the running server’s list and lets the server save `serverconfig.json` itself. The change takes effect on the next server restart. If a later game version hides this list from mods, the updater refuses and changes nothing. Edit `DisabledMods` in `serverconfig.json` with the server stopped.
 - Until then, Installed shows **Disabled on next restart** or **Enabled on next restart**. A disabled mod that isn’t loaded shows as **Disabled**.
 - Disable is refused while an enabled mod still requires the mod. The message lists those mods. Disable or remove them first. Enable is refused while one of the mod’s own dependencies is missing or disabled, and the message names it.
 - Neither action works for the updater itself, the built-in mods, pinned IDs, mods from another folder or a server download, or a mod in an unfinished change. Finish or undo the change in **Status** first.
+
+If Server Mods gets no reply to **Disable** or **Enable**, it says the result is unknown. Don’t repeat the request. Close and reopen Server Mods to see the mod’s current state. Repeating a change that already applied changes nothing.
 
 In My Mods, joining a server that ships the same `modid@version` loads it for that session even when it’s disabled. A server download of a matching version can also clear its entry from the list. Check Installed after joining.
 
@@ -97,13 +101,16 @@ In My Mods, joining a server that ships the same `modid@version` loads it for th
 | Download and verify an update | `/servermods download <modid> <release>` |
 | Download and verify a new mod | `/servermods install <modid> <release>` |
 | Verify several versions together | `/servermods download <modid@release,...>` |
+| Verify the removal of one or more mods | `/servermods remove <modid,...>` |
+| Disable an installed mod | `/servermods disable <modid> <version>` |
+| Enable a disabled mod | `/servermods enable <modid>` |
 | See the change ID and available actions | `/servermods status` |
 | Put files in place for the next restart | `/servermods load-on-restart <change ID>` |
 | Undo before restart | `/servermods undo <change ID>` |
 | Keep the loaded versions | `/servermods keep <change ID>` |
 | Restore previous files after restart | `/servermods rollback <change ID>` |
 
-For an older version use `/servermods download -<modid>@<release>`. The minus sign explicitly selects a downgrade. Save the recovery instructions before loading the files. The host handles restarts.
+For an older version use `/servermods download -<modid>@<release>`. The minus sign explicitly selects a downgrade. `remove` verifies like `download` and prints a change ID. Load it with `load-on-restart`, then `keep` or `rollback`, as for any selection. `disable` needs the installed version shown by `/servermods installed`, so a newer ZIP isn’t disabled by mistake. Both take effect on the next server restart. Save the recovery instructions before loading the files. The host handles restarts.
 
 ## Recover if the game or server won’t start
 

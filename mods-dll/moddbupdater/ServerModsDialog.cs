@@ -99,7 +99,11 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             recoveryOpen = false;
             message = "The server didn’t reply. Refresh update status to see which files are in place.";
         }
-        else message = "The server didn’t reply. Repeat the request.";
+        else
+        {
+            message = OperatorView.TimeoutMessage(pending);
+            switchResult = null;
+        }
         if (!IsOpened()) deferredIssue = message;
         pending = "";
         Redraw();
@@ -146,6 +150,10 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             case "browse":
             case "details":
                 ReceiveCatalog(packet);
+                break;
+            case "disable":
+            case "enable":
+                ReceiveSwitch(packet);
                 break;
             case "versions":
                 if (packet.Presentation is not null)
@@ -367,6 +375,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
             "status" => "Reading update status…",
             "arm" => "Checking the files for the next restart…",
             "rollback" => "Restoring the previous files…",
+            "disable" or "enable" => "Saving the disabled mods list…",
             _ when Busy => local ? "Reading mod details…" : "Waiting for the server…",
             _ when feedback.Length > 0 => feedback,
             _ when decision is not null || guide || report is not null || recoveryOpen && section == Section.Trial => "",
@@ -392,6 +401,7 @@ internal sealed partial class ServerModsDialog(ICoreClientAPI clientApi, System.
         galleryOpen = false;
         guide = recoveryOpen = false;
         message = feedback = "";
+        switchResult = null;
         if (tab == Section.Trial) return OpenTrial();
         if (tab == Section.Installed && updatesOnly != updates) SwitchInventory(updates);
         if (tab != section || view != View.List || compactDetail)

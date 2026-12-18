@@ -5,13 +5,14 @@ namespace ModDbUpdater;
 
 internal sealed partial class ServerModsDialog
 {
-    private enum Icon { None, Help, Package, Search, Changes, Clock, Download, Restart, Check, Caution, Up, Down, Plus, Undo, Comments }
+    private enum Icon { None, Help, Package, Search, Changes, Clock, Download, Restart, Check, Caution, Up, Down, Plus, Minus, Off, Undo, Comments }
 
     private static Icon ChangeIcon(string? kind) => kind switch
     {
         "downgrade" => Icon.Down,
         "update" => Icon.Up,
         "install" => Icon.Plus,
+        "remove" => Icon.Minus,
         _ => Icon.Package
     };
 
@@ -112,8 +113,13 @@ internal sealed partial class ServerModsDialog
                 ctx.LineTo(19, 12);
                 break;
             case Icon.Plus:
-                Line(12, 4, 12, 20);
+            case Icon.Minus:
+                if (icon == Icon.Plus) Line(12, 4, 12, 20);
                 Line(4, 12, 20, 12);
+                break;
+            case Icon.Off:
+                ctx.Arc(12, 12, 9, 0, 2 * Math.PI);
+                Line(5.6, 18.4, 18.4, 5.6);
                 break;
             case Icon.Undo:
                 Line(9, 4, 3, 10);

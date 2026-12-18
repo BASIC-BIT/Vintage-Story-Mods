@@ -297,4 +297,156 @@ public sealed class OperatorViewTests
         next.TagId = 9;
         Assert.False(OperatorView.SameQuery(original, next));
     }
+
+    private static InstalledModEntry Managed(string id, string state = "Enabled", bool disable = true, bool enable = false) => new()
+    {
+        Id = id,
+        Name = "Mod " + id,
+        Version = "1.0.0",
+        State = state,
+        Status = "Update available",
+        AvailableReleaseId = 42,
+        AvailableVersion = "2.0.0",
+        CanRemove = true,
+        CanDisable = disable,
+        CanEnable = enable
+    };
+
+    [Fact]
+    public void ARemovalAndAVersionPickReplaceEachOtherForOneMod()
+    {
+        var draft = new Dictionary<string, ChangeTarget>();
+        var update = Assert.Single(OperatorView.SuggestedUpdates([Managed("alpha")], draft));
+        Assert.Null(OperatorView.Pick(draft, update));
+        var removal = OperatorView.Removal(Managed("alpha"));
+        Assert.Same(update, OperatorView.Pick(draft, removal));
+        Assert.Same(removal, Assert.Single(draft).Value);
+        Assert.Equal(("remove", 0, "1.0.0"), (removal.Kind, removal.ReleaseId, removal.Version));
+        Assert.True(UpdaterSystem.ValidRequest(new UpdateRequest { Action = "plan", Targets = [removal] }));
+        Assert.Same(removal, OperatorView.Pick(draft, update));
+        Assert.Same(update, Assert.Single(draft).Value);
+    }
+
+    [Fact]
+    public void UpdateAllKeepsAPickedRemovalUntilItIsDeselected()
+    {
+        InstalledModEntry[] rows = [Managed("alpha"), Managed("beta")];
+        var removal = OperatorView.Removal(rows[0]);
+        var draft = new Dictionary<string, ChangeTarget> { ["alpha"] = removal };
+        Assert.Equal(["beta"], OperatorView.SuggestedUpdates(rows, draft).Select(change => change.ModId));
+        Assert.Same(removal, draft["alpha"]);
+        Assert.True(draft.Remove("alpha"));
+        Assert.Equal(["alpha", "beta"], OperatorView.SuggestedUpdates(rows, draft).Select(change => change.ModId));
+    }
+
+    [Fact]
+    public void ChangesNamesARemovalAndVerifiesItWithoutADownload()
+    {
+        var removal = OperatorView.Removal(Managed("alpha"));
+        var update = new ChangeTarget { ModId = "beta", Kind = "update", ReleaseId = 42, Version = "2.0.0" };
+        Assert.Equal("Remove Mod alpha 1.0.0", removal.Label);
+        Assert.Equal("Added to Changes: Remove Mod alpha 1.0.0", OperatorView.Picked(removal));
+        Assert.Equal("Removal  ·  ZIP moves to backup", OperatorView.ChangeStatus(removal));
+        Assert.Equal("Update  ·  ModDB 42", OperatorView.ChangeStatus(update));
+        Assert.Equal("Selected for removal", OperatorView.SelectedVersion(removal));
+        Assert.Equal("Verify changes", OperatorView.PlanAction([removal]));
+        Assert.Equal("Download and verify", OperatorView.PlanAction([removal, update]));
+        Assert.True(OperatorView.HasRemoval("beta · 1.0.0 → 2.0.0 · ModDB 42\nalpha · 1.0.0 → Removed"));
+        Assert.False(OperatorView.HasRemoval("beta · 1.0.0 → 2.0.0 · ModDB 42"));
+    }
+
+    [Theory]
+    [InlineData("Enabled", true, false, true, "disable,remove", "1.0.0")]
+    [InlineData("Disabled", false, true, true, "enable,remove", "1.0.0  ·  Disabled")]
+    [InlineData("Disabled on next restart", false, true, true, "enable,remove", "1.0.0  ·  Disabled on next restart")]
+    [InlineData("Enabled on next restart", true, false, true, "disable,remove", "1.0.0  ·  Enabled on next restart")]
+    [InlineData("Enabled", true, true, true, "disable,enable,remove", "1.0.0")]
+    [InlineData("Enabled", false, false, false, "", "1.0.0")]
+    [InlineData("", false, false, false, "", "1.0.0")]
+    public void RowsOfferOnlyTheActionsTheirFlagsAllowAndShowTheirState(string state, bool disable, bool enable, bool remove,
+        string actions, string status)
+    {
+        var row = new InstalledModEntry
+        {
+            Id = "alpha",
+            Version = "1.0.0",
+            State = state,
+            Status = "Blocked",
+            DetailsPending = true,
+            CanDisable = disable,
+            CanEnable = enable,
+            CanRemove = remove
+        };
+        Assert.Equal(actions, string.Join(',', OperatorView.RowActions(row)));
+        Assert.Equal(status, OperatorView.InstalledStatus(row));
+    }
+
+    [Theory]
+    [InlineData("Enabled", false, true, "on the next world load")]
+    [InlineData("Enabled", false, false, "on the next server restart")]
+    [InlineData("Disabled", true, false, "on the next server restart")]
+    [InlineData("Disabled on next restart", true, false, "no restart is needed")]
+    [InlineData("Enabled on next restart", false, true, "no restart is needed")]
+    public void SwitchConfirmationSaysWhenTheChangeTakesEffect(string state, bool enable, bool local, string timing)
+    {
+        var (title, body, confirm) = OperatorView.SwitchPrompt(Managed("alpha", state), enable, local);
+        Assert.Equal(enable ? "Enable Mod alpha?" : "Disable Mod alpha?", title);
+        Assert.Equal(enable ? "Enable" : "Disable", confirm);
+        Assert.Contains(timing, body);
+    }
+
+    [Fact]
+    public void ARefusalIsToldApartFromANewState()
+    {
+        Assert.True(OperatorView.Refused(new UpdatePresentation { Heading = "Can’t disable", Summary = "Required by beta, gamma." }));
+        Assert.False(OperatorView.Refused(new UpdatePresentation { Heading = "Disabled on next restart" }));
+    }
+
+    [Theory]
+    [InlineData("disable")]
+    [InlineData("enable")]
+    public void ALostSwitchReplyIsReportedAsUnknownAndNeverRepeated(string action)
+    {
+        var text = OperatorView.TimeoutMessage(action);
+        Assert.Contains("may or may not", text);
+        Assert.Contains("reopen", text);
+        Assert.DoesNotContain("Repeat", text);
+        // Not a file change: no update status to refresh, and no trial is made unknown.
+        Assert.False(OperatorView.ChangesFiles(action));
+        Assert.Equal("The server didn’t reply. Repeat the request.", OperatorView.TimeoutMessage("versions"));
+    }
+
+    [Fact]
+    public void ConsoleRemovalGoesThroughAVerifiedSelection()
+    {
+        var single = UpdaterSystem.ConsoleRequest("remove", "alpha", "");
+        Assert.NotNull(single);
+        Assert.Equal("plan", single.Action);
+        var target = Assert.Single(single.Targets);
+        Assert.Equal(("alpha", "remove", 0, ""), (target.ModId, target.Kind, target.ReleaseId, target.Version));
+        Assert.Equal(["alpha", "beta"], UpdaterSystem.ConsoleRequest("remove", "alpha,beta", "")!.Targets.Select(t => t.ModId));
+        Assert.Null(UpdaterSystem.ConsoleRequest("remove", "", ""));
+        Assert.Null(UpdaterSystem.ConsoleRequest("remove", "alpha,alpha", ""));
+        Assert.Null(UpdaterSystem.ConsoleRequest("remove", "alpha@3", ""));
+        Assert.Null(UpdaterSystem.ConsoleRequest("remove", "alpha", "3"));
+        Assert.Null(UpdaterSystem.ConsoleRequest("remove", "Alpha", ""));
+    }
+
+    [Fact]
+    public void ConsoleDisableNamesTheInstalledVersionAndEnableOnlyTheId()
+    {
+        var disable = UpdaterSystem.ConsoleRequest("disable", "alpha", "1.0.0");
+        Assert.NotNull(disable);
+        Assert.Equal(("disable", "alpha", "1.0.0", 0, ""), (disable.Action, disable.ModId, disable.Version, disable.ReleaseId, disable.TrialId));
+        var numeric = UpdaterSystem.ConsoleRequest("disable", "alpha", "2");
+        Assert.Equal(("2", 0), (numeric!.Version, numeric.ReleaseId));
+        var enable = UpdaterSystem.ConsoleRequest("enable", "alpha", "");
+        Assert.NotNull(enable);
+        Assert.Equal(("enable", "alpha", ""), (enable.Action, enable.ModId, enable.Version));
+        Assert.Null(UpdaterSystem.ConsoleRequest("disable", "alpha", ""));
+        Assert.Null(UpdaterSystem.ConsoleRequest("disable", "alpha", "1.0.0@2"));
+        Assert.Null(UpdaterSystem.ConsoleRequest("disable", "", "1.0.0"));
+        Assert.Null(UpdaterSystem.ConsoleRequest("enable", "alpha", "1.0.0"));
+        Assert.Null(UpdaterSystem.ConsoleRequest("enable", "", ""));
+    }
 }

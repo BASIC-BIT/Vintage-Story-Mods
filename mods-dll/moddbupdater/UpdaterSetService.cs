@@ -241,7 +241,7 @@ internal sealed partial class UpdaterService
             TrialPhase.Armed => ("Couldn’t confirm all changes", "Check the startup log to see which versions loaded.", ["rollback"]),
             TrialPhase.Accepted when inventory.Ready && !SetCandidateLoaded(inventory, trial) =>
                 ("Changes kept", $"The {inventory.Machine} couldn’t confirm every kept ZIP is running now. Check Installed and the startup log.", ["rollback"]),
-            TrialPhase.Accepted => ("Changes kept", "You can roll back these ZIPs until you verify another download.", ["rollback"]),
+            TrialPhase.Accepted => ("Changes kept", "You can roll back these changes until you verify another change.", ["rollback"]),
             TrialPhase.RollbackAwaitingRestart when trial.Boot != boot && inventory.Ready =>
                 ("Original startup unconfirmed", "Check what loaded and confirm recovery before closing it.", ["close-recovery"]),
             TrialPhase.RollbackAwaitingRestart => ("Restart to finish rollback", "The previous ZIPs are back in place. Startup is still unconfirmed.", []),
@@ -279,7 +279,8 @@ internal sealed partial class UpdaterService
             Heading = heading,
             Summary = summary,
             Context = count,
-            DetailsLabel = restoring ? "Rollback changes" : trial.Phase == TrialPhase.Cancelled ? "Cancelled versions" : "Selected releases",
+            DetailsLabel = restoring ? "Rollback changes" : trial.Phase == TrialPhase.Cancelled ? "Cancelled versions"
+                : trial.Members.Any(m => m.Removal) ? "Selected changes" : "Selected releases",
             Details = changes,
             RollbackChanges = rollbackChanges
         };

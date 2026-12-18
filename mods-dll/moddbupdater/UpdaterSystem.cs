@@ -278,7 +278,7 @@ public sealed class UpdaterSystem : ModSystem
     {
         var action = args[0] as string;
         if (string.IsNullOrEmpty(action))
-            return TextCommandResult.Success("/servermods installed | checkall | check <modid> | browse [query] | details <modid> | status | versions <modid> | review <modid> [release] | download/install <modid> <release> | download <modid@release,...> (prefix downgrade IDs with -) | load-on-restart/recheck/undo/discard/keep/rollback/resume/close-recovery <change ID>");
+            return TextCommandResult.Success("/servermods installed | checkall | check <modid> | browse [query] | details <modid> | status | versions <modid> | review <modid> [release] | download/install <modid> <release> | download <modid@release,...> (prefix downgrade IDs with -) | remove <modid,...> | disable <modid> <version> | enable <modid> | load-on-restart/recheck/undo/discard/keep/rollback/resume/close-recovery <change ID>");
 
         var request = ConsoleRequest(action, args[1] as string ?? "", args[2] as string ?? "");
         if (request is null)
@@ -312,17 +312,23 @@ public sealed class UpdaterSystem : ModSystem
     {
         // Keep accepting the original console command and packet action for existing scripts and clients.
         action = ConsoleNames.FirstOrDefault(entry => entry.Value == action).Key ?? action;
-        if (action == "download" && id.Contains('@') && releaseText.Length == 0) action = "plan";
+        // A removal is a selection like any other: verify it, then load it on restart.
+        var removal = action == "remove";
+        if (removal && releaseText.Length > 0) return null;
+        if (removal || action == "download" && id.Contains('@') && releaseText.Length == 0) action = "plan";
+        var switching = action is "disable" or "enable";
         _ = int.TryParse(releaseText, out var release);
-        var usesModId = action is "check" or "versions" or "details" or "review" or "download" or "install";
+        var usesModId = switching || action is "check" or "versions" or "details" or "review" or "download" or "install";
         var request = new UpdateRequest
         {
             Action = action,
             ModId = usesModId ? id : "",
             TrialId = usesModId ? "" : id,
-            ReleaseId = release,
+            ReleaseId = switching ? 0 : release,
+            Version = switching ? releaseText : "",
             SearchText = action == "browse" ? id : "",
-            Targets = action == "plan" ? ParseTargets(id) : []
+            Targets = removal ? id.Split(',').Select(mod => new ChangeTarget { ModId = mod, Kind = "remove" }).ToArray()
+                : action == "plan" ? ParseTargets(id) : []
         };
         return ValidRequest(request) ? request : null;
     }
