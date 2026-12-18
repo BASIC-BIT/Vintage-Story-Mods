@@ -742,6 +742,13 @@ public sealed class UpdateFileFlowTests : IDisposable
         Assert.Contains("Multiple installed sources", shadow.CheckDetail);
         Assert.False(OperatorView.Switched(rows.Single(row => row.Id == "rejected")));
         Assert.Equal(pending, rows.Single(row => row.Id == "enabled").State);
+        // Disable only stops a ZIP that loads, or cancels a pending enable. (CanDisable, CanEnable, CanRemove)
+        Assert.Equal((false, false, true), Flags(rows.Single(row => row.Id == "rejected")));
+        Assert.Equal((false, false, false), Flags(shadow));
+        Assert.Equal((true, false, true), Flags(rows.Single(row => row.Id == "enabled")));
+        Assert.Equal((true, false, true), Flags(rows.Single(row => row.Id == "other")));
+
+        static (bool, bool, bool) Flags(InstalledModEntry row) => (row.CanDisable, row.CanEnable, row.CanRemove);
     }
 
     [Fact]

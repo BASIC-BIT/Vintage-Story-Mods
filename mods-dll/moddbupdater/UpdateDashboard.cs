@@ -224,7 +224,9 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
                     && Paths.Comparer.Equals(Path.GetDirectoryName(mod.Path), mods);
                 return new Row(new(mod.Id, mod.Version, inventory.Game, mod.Path, inventory.Target), mod, status, detail,
                     State(inventory, mod), managed && ModSetJournal.RemovableVersion(mod.Version),
-                    managed && DisabledList.Nameable(mod.Version) && !DisabledList.Disables(inventory.Disabled, mod.Id, mod.Version),
+                    // Disable stops a loaded ZIP or cancels a pending enable. A ZIP the loader refused has nothing to stop.
+                    managed && (mod.Loaded || DisabledList.Disables(inventory.LoadDisabled, mod.Id, mod.Version))
+                        && DisabledList.Nameable(mod.Version) && !DisabledList.Disables(inventory.Disabled, mod.Id, mod.Version),
                     managed && DisabledList.Mentions(inventory.Disabled, mod.Id));
             }).ToArray();
     }
