@@ -2,7 +2,7 @@
 
 BASIC Mod Manager lets you browse ModDB and install, update, remove, disable and enable mods from inside Vintage Story 1.22.7, for your own game or a dedicated server. You decide which files change and when to restart, and you can undo or roll back each change. No launcher, hosting plugin or chat command is required. This preview supports Windows and Linux.
 
-**Used the ModDB Updater preview?** BASIC Mod Manager is the same tool under a new name. Remove any ModDB Updater ZIP (`moddbupdater-*.zip`) from the Mods folder on your computer and on the server before installing this one. BASIC Mod Manager won’t remove or change the old preview for you.
+**Used the ModDB Updater preview?** BASIC Mod Manager is the same tool under a new name. It can’t read the old preview’s records, which stay under `ModConfig/moddbupdater` and `ModConfig/moddbupdater-client`. First finish or undo any open change with the old preview. Then remove any ModDB Updater ZIP (`moddbupdater-*.zip`) from the Mods folder on your computer and on the server before installing this one. BASIC Mod Manager won’t remove or change the old preview for you.
 
 ## Which mods do you want to manage?
 
@@ -118,7 +118,7 @@ For an older version use `/servermods download -<modid>@<release>`. The minus si
 
 ## Recover if the game or server won’t start
 
-1. Exit the game for local recovery, or stop the server and pause automatic restarts for server recovery. Open the steps you copied from **Status**. BASIC Mod Manager records paths and SHA-256 hashes under `ModConfig/basicmodmanager-client` for My Mods or `ModConfig/basicmodmanager` for Server Mods. Direct downloads use `pending.json`. Changes, downgrades and removals use `pending-set.json`. Match the change ID to the selected releases.
+1. Exit the game for local recovery, or stop the server and pause automatic restarts for server recovery. Open the steps you copied from **Status**. BASIC Mod Manager records paths and SHA-256 hashes under `ModConfig/basicmodmanager-client` for My Mods or `ModConfig/basicmodmanager` for Server Mods. Direct downloads use `pending.json`. Changes, downgrades and removals use `pending-set.json`. Match the change ID to the selected releases. A change made with the old ModDB Updater preview has its record and backups under `ModConfig/moddbupdater-client` or `ModConfig/moddbupdater` instead.
 2. For each selected mod, check the active and saved files against the record. Leave files with unexpected hashes alone. If both ends of a move are occupied or neither file exists, investigate before restarting. Never overwrite an existing file.
 3. Restore any archived originals to their recorded `OriginalPath` first. The previous ZIP is kept at `<id>/original.zip` for a direct download or `set-<id>/original-<modid>.zip` for a selection. IDs in directory names omit hyphens. Skip any original already in place. A new install has no original. A removed mod has only an original. Restore it the same way to put the mod back.
 4. Move each new ZIP still in Mods from `CandidatePath` back to the empty staging path shown in **Recovery steps** or **Host recovery**. Leave unrelated files in place.
