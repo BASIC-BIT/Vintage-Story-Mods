@@ -167,6 +167,22 @@ public sealed class OperatorViewTests
         Assert.Equal(refresh, OperatorView.RefreshesInventory(action));
     }
 
+    [Theory]
+    [InlineData("disable", true)]
+    [InlineData("enable", true)]
+    [InlineData("arm", true)]
+    [InlineData("cancel", true)]
+    [InlineData("rollback", true)]
+    [InlineData("accept", true)]
+    [InlineData("metadata", false)]
+    [InlineData("installed", false)]
+    [InlineData("recheck", false)]
+    [InlineData("browse", false)]
+    public void ServerModsDropsItsMetadataInventoryAfterAListOrFileChange(string action, bool drop)
+    {
+        Assert.Equal(drop, OperatorView.InvalidatesSnapshot(action));
+    }
+
     [Fact]
     public void SingleConsoleDownloadAndGroupedSyntaxStayDistinct()
     {

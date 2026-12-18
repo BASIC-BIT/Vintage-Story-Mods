@@ -185,6 +185,9 @@ internal static class OperatorView
     internal static bool RefreshesInventory(string action) =>
         action is "accept" or "resume" or "close-recovery" or "disable" or "enable";
 
+    // Server Mods answers metadata from its last inventory. A list or file change makes its rows wrong.
+    internal static bool InvalidatesSnapshot(string action) => ChangesFiles(action) || RefreshesInventory(action);
+
     internal static string FailureMessage(string action, string reason) => ChangesFiles(action)
         ? $"{reason}\nRefresh update status before you retry." : reason;
 

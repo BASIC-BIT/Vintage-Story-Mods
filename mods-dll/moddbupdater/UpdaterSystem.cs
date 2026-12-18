@@ -423,6 +423,8 @@ public sealed class UpdaterSystem : ModSystem
                 var reason = ex is OperationCanceledException ? "ModDB request expired." : ex.Message;
                 result = new UpdaterResult(OperatorView.FailureMessage(request.Action, reason));
             }
+            // A failed change may still have moved files. The next metadata request reads the server again.
+            if (OperatorView.InvalidatesSnapshot(request.Action)) installedSnapshot = null;
             api.Event.EnqueueMainThreadTask(() =>
             {
                 if (!disposed) reply(result);
