@@ -384,9 +384,7 @@ public sealed class UpdaterSystem : ModSystem
         // Read the generation before the server, so a change that lands while this request runs drops its store.
         var (cached, generation) = installedSnapshot.Read();
         var reused = request.Action == "metadata" ? cached : null;
-        // Browse and details read only ModDB. Every other action reads disabled ZIPs too, observe included:
-        // a rolled-back removal of a disabled mod is confirmed by finding its inactive ZIP.
-        var scan = reused is null && request.Action is not ("browse" or "details");
+        var scan = reused is null && OperatorView.ReadsInactive(request.Action);
         try
         {
             inventory = reused ?? Snapshot(api);
@@ -405,7 +403,8 @@ public sealed class UpdaterSystem : ModSystem
             {
                 // The loader lists only enabled mods. Read the config-disabled ZIPs off the game thread.
                 var current = scan ? ClientInventory.IncludeInactive(inventory, CancellationToken.None) : inventory;
-                if (request.Action == "installed") installedSnapshot.Store(generation, current);
+                // Each metadata poll after a change would rescan otherwise.
+                if (scan && request.Action is "installed" or "metadata") installedSnapshot.Store(generation, current);
                 result = await updater.Execute(current, request, trialId, () => CheckOnServerThread(api, allowed),
                     ServerList.Editable ? edit => OnServerThread(api, () => DisabledList.Apply(() => !disposed && allowed(),
                         () => (List<string>?)ServerList.Entries!.GetValue(world.Config.WorldConfig), list =>

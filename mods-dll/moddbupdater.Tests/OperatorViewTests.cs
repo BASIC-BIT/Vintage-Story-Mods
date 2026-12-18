@@ -140,6 +140,16 @@ public sealed class OperatorViewTests
     }
 
     [Fact]
+    public void OnlyActionsThatReadSkippedZipsScanForThem()
+    {
+        string[] scans = ["installed", "metadata", "checkall", "check", "versions", "review", "download", "install", "plan",
+            "status", "arm", "recheck", "accept", "resume", "observe", "disable", "enable"];
+        string[] skips = ["browse", "details", "cancel", "discard", "rollback", "close-recovery"];
+        Assert.All(scans, action => Assert.True(OperatorView.ReadsInactive(action), action));
+        Assert.All(skips, action => Assert.False(OperatorView.ReadsInactive(action), action));
+    }
+
+    [Fact]
     public void DisableNamesAnInstalledVersionAndEnableOnlyAnId()
     {
         UpdateRequest Switch(string action, string id, string version = "", int release = 0) =>

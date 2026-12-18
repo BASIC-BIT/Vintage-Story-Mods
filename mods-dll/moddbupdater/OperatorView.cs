@@ -202,6 +202,14 @@ internal static class OperatorView
     // Server Mods answers metadata from its last inventory. A list or file change makes its rows wrong.
     internal static bool InvalidatesSnapshot(string action) => ChangesFiles(action) || RefreshesInventory(action);
 
+    // Server actions whose answer depends on ZIPs the loader skipped, such as disabled ones: rows and checks list them,
+    // a release review or a switch acts on them, and a removal is confirmed or refused by finding one. Browse and details
+    // read only ModDB. Cancel, discard, rollback and close-recovery move recorded files and report phases that never
+    // look for a skipped ZIP. Metadata scans only when no scanned inventory is cached.
+    internal static bool ReadsInactive(string action) => action is "installed" or "metadata" or "checkall" or "check"
+        or "versions" or "review" or "download" or "install" or "plan" or "status" or "arm" or "recheck" or "accept"
+        or "resume" or "observe" or "disable" or "enable";
+
     internal static string FailureMessage(string action, string reason) => ChangesFiles(action)
         ? $"{reason}\nRefresh update status before you retry." : reason;
 
