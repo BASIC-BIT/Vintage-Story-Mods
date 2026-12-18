@@ -296,7 +296,7 @@ public sealed class UpdaterSystem : ModSystem
                 + (result.Actions is { Length: > 0 } ? $"\nAvailable actions: {string.Join(", ", result.Actions.Select(ConsoleAction))}" : "");
             if (player is null) server?.Logger.Notification("[ModDB Updater] {0}", message);
             else player.SendMessage(GlobalConstants.GeneralChatGroup, System.Net.WebUtility.HtmlEncode(message), EnumChatType.CommandSuccess);
-        });
+        }, action == "remove" ? inventory => PinRemovals(inventory, request) : null);
         return TextCommandResult.Success("ModDB Updater is checking the request.");
     }
 
@@ -331,10 +331,21 @@ public sealed class UpdaterSystem : ModSystem
             Targets = removal ? id.Split(',').Select(mod => new ChangeTarget { ModId = mod, Kind = "remove" }).ToArray()
                 : action == "plan" ? ParseTargets(id) : []
         };
-        return ValidRequest(request) ? request : null;
+        // The worker pins each removal to the installed version before it runs. See PinRemovals.
+        return ValidRequest(request, unpinned: removal) ? request : null;
     }
 
-    internal static bool ValidRequest(UpdateRequest request)
+    // The console names only IDs. Pin each removal to the inventory row, as the dialog does, so the stale check applies.
+    internal static UpdateRequest PinRemovals(Inventory inventory, UpdateRequest request)
+    {
+        foreach (var target in request.Targets.Where(target => target.Kind == "remove"))
+            target.Version = inventory.Find(target.ModId)?.Version
+                ?? throw new InvalidOperationException($"{target.ModId} is not installed on this {inventory.Machine}. Check /servermods installed.");
+        return ValidRequest(request) ? request
+            : throw new InvalidOperationException("A selected mod has a version that cannot be removed from the console.");
+    }
+
+    internal static bool ValidRequest(UpdateRequest request, bool unpinned = false)
     {
         if (!Actions.Contains(request.Action) || request.ModId is null || request.TrialId is null) return false;
         return request.Action switch
@@ -346,6 +357,7 @@ public sealed class UpdaterSystem : ModSystem
             "plan" => request.Targets is { Length: > 0 and <= OperatorView.PlanLimit }
                 && request.Targets.All(target => target?.ModId is not null && ModDb.ValidId(target.ModId)
                     && target.Version is { Length: <= 80 } && (target.Kind == "remove" ? target.ReleaseId == 0
+                            && (unpinned ? target.Version.Length == 0 : ModSetJournal.RemovableVersion(target.Version))
                         : target.ReleaseId > 0 && target.Kind is "" or "update" or "install" or "downgrade"))
                 && request.Targets.Select(target => target.ModId).Distinct().Count() == request.Targets.Length,
             "review" => ModDb.ValidId(request.ModId) && request.ReleaseId >= 0,
@@ -375,7 +387,8 @@ public sealed class UpdaterSystem : ModSystem
         return targets.ToArray();
     }
 
-    private void Run(UpdateRequest request, Func<bool> allowed, Action<UpdaterResult> reply)
+    private void Run(UpdateRequest request, Func<bool> allowed, Action<UpdaterResult> reply,
+        System.Func<Inventory, UpdateRequest>? prepare = null)
     {
         if (server is not { } api || service is not { } updater || api.World is not ServerMain world) return;
         Inventory inventory;
@@ -405,7 +418,7 @@ public sealed class UpdaterSystem : ModSystem
                 var current = scan ? ClientInventory.IncludeInactive(inventory, CancellationToken.None) : inventory;
                 // Each metadata poll after a change would rescan otherwise.
                 if (scan && request.Action is "installed" or "metadata") installedSnapshot.Store(generation, current);
-                result = await updater.Execute(current, request, trialId, () => CheckOnServerThread(api, allowed),
+                result = await updater.Execute(current, prepare?.Invoke(current) ?? request, trialId, () => CheckOnServerThread(api, allowed),
                     ServerList.Editable ? edit => OnServerThread(api, () => DisabledList.Apply(() => !disposed && allowed(),
                         () => (List<string>?)ServerList.Entries!.GetValue(world.Config.WorldConfig), list =>
                         {

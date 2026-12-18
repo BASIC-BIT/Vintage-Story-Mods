@@ -139,6 +139,22 @@ public sealed class OperatorViewTests
         Assert.False(UpdaterSystem.ValidRequest(Plan(new ChangeTarget { ModId = "beta", Kind = "delete" })));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("1.0.0")]
+    [InlineData("1.0.0-rc.1")]
+    [InlineData("v2 beta")]
+    [InlineData("1.0\n")]
+    [InlineData("12345678901234567890123456789012345678901234567890123456789012345678901234567890")]
+    [InlineData("123456789012345678901234567890123456789012345678901234567890123456789012345678901")]
+    public void ARemovalNamesAVersionTheJournalAccepts(string version)
+    {
+        // Without a version the server could not tell whether the ZIP changed since review.
+        var removal = new ChangeTarget { ModId = "beta", Kind = "remove", Version = version };
+        Assert.Equal(ModSetJournal.RemovableVersion(version),
+            UpdaterSystem.ValidRequest(new UpdateRequest { Action = "plan", Targets = [removal] }));
+    }
+
     [Fact]
     public void OnlyActionsThatReadSkippedZipsScanForThem()
     {
@@ -538,6 +554,21 @@ public sealed class OperatorViewTests
         Assert.Null(UpdaterSystem.ConsoleRequest("remove", "alpha@3", ""));
         Assert.Null(UpdaterSystem.ConsoleRequest("remove", "alpha", "3"));
         Assert.Null(UpdaterSystem.ConsoleRequest("remove", "Alpha", ""));
+        // A packet in that shape is refused. The console pins it first.
+        Assert.False(UpdaterSystem.ValidRequest(single));
+    }
+
+    [Fact]
+    public void ConsoleRemovalCarriesTheInstalledVersionAndRefusesAMissingMod()
+    {
+        var inventory = new Inventory([new Installed("alpha", "Alpha", "1.0.0-rc.1", "server", "alpha.zip", [], true)],
+            [], [], [], "", "1.22.7", true, 0);
+        var pinned = UpdaterSystem.PinRemovals(inventory, UpdaterSystem.ConsoleRequest("remove", "alpha", "")!);
+        Assert.Equal("1.0.0-rc.1", Assert.Single(pinned.Targets).Version);
+        Assert.True(UpdaterSystem.ValidRequest(pinned));
+        var missing = Assert.Throws<InvalidOperationException>(() =>
+            UpdaterSystem.PinRemovals(inventory, UpdaterSystem.ConsoleRequest("remove", "alpha,beta", "")!));
+        Assert.Contains("beta is not installed on this server", missing.Message);
     }
 
     [Fact]

@@ -48,7 +48,7 @@ internal sealed partial class UpdaterService
                 if (removal)
                 {
                     // Nothing to download. Record the exact ZIP that will move to backup.
-                    if (original is null || target.Version.Length > 0 && target.Version != original.Version)
+                    if (original is null || target.Version != original.Version)
                         return new($"{target.ModId} is not installed here or changed since review. Refresh Installed and select it again.");
                     removed.Add(target.ModId);
                     members.Add(new ModSetMember(target.ModId, original.Version, original.Path,
