@@ -52,7 +52,16 @@ internal sealed partial class UpdaterService
                 .Select(issue => issue.Message).Distinct().ToArray() is { Length: > 0 } missing)
             return Refuse(string.Join('\n', missing));
 
-        var changed = await editor(Edit);
+        bool? changed;
+        try
+        {
+            changed = await editor(Edit);
+        }
+        catch (TimeoutException busy)
+        {
+            // The editor withdrew the queued edit, so the list is exactly as it was.
+            return Refuse(busy.Message);
+        }
         if (changed is null) return new(inventory.Denied);
         var after = inventory with { Disabled = entries.ToArray() };
         if (changed == false)

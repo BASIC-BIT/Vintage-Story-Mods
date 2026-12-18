@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace ModDbUpdater;
 
 // Edits the game's live disabled list on its main thread and saves it once if it changed.
@@ -31,6 +33,25 @@ internal static class DisabledList
         if (!edit(entries)) return false;
         save(entries);
         return true;
+    }
+
+    // Queues work for the game thread and waits a bounded time. Exactly one side claims the work:
+    // once the wait gives up, the queued work never runs, and work that has started is always awaited.
+    internal static async Task<T> OnGameThread<T>(Action<Action> enqueue, Func<T> work, TimeSpan wait)
+    {
+        var claim = new StrongBox<int>(); // 0 queued, 1 started, 2 abandoned
+        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        enqueue(() =>
+        {
+            if (Interlocked.CompareExchange(ref claim.Value, 1, 0) != 0) return;
+            try { completion.TrySetResult(work()); }
+            catch (Exception error) { completion.TrySetException(error); }
+        });
+        using var timer = new CancellationTokenSource(wait);
+        if (await Task.WhenAny(completion.Task, Task.Delay(Timeout.Infinite, timer.Token)) != completion.Task
+            && Interlocked.CompareExchange(ref claim.Value, 2, 0) == 0)
+            throw new TimeoutException("The server was busy, so nothing was changed. Try again.");
+        return await completion.Task;
     }
 
     private static bool Matches(string? key, string id) =>

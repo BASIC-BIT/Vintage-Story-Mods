@@ -492,6 +492,44 @@ public sealed class UpdateFileFlowTests : IDisposable
         Assert.Equal(0, settings.Saves);
     }
 
+    [Fact]
+    public async Task AnEditTheGameThreadNeverStartedInTimeNeverAppliesLater()
+    {
+        var before = InstalledMods("1.0.0");
+        var settings = new Settings([]);
+        var queued = new List<Action>();
+        DisabledListEditor busy = edit => DisabledList.OnGameThread(queued.Add,
+            () => settings.Editor(edit).Result, TimeSpan.FromMilliseconds(10));
+        using var service = new UpdaterService(new Offline());
+        var result = await service.Execute(before, new UpdateRequest { Action = "disable", ModId = "probe", Version = "1.0.0" },
+            default, () => Task.FromResult(true), busy);
+        Assert.Equal("Can’t disable", result.Presentation!.Heading);
+        Assert.Equal("The server was busy, so nothing was changed. Try again.", result.Text);
+        Assert.Single(queued).Invoke();
+        Assert.Empty(settings.Entries);
+        Assert.Equal(0, settings.Saves);
+    }
+
+    [Fact]
+    public async Task AnEditTheGameThreadAlreadyStartedIsAwaitedPastTheWait()
+    {
+        var before = InstalledMods("1.0.0");
+        var settings = new Settings([]);
+        using var gate = new ManualResetEventSlim();
+        DisabledListEditor slow = edit => DisabledList.OnGameThread(task => Task.Run(task), () =>
+        {
+            gate.Wait();
+            return settings.Editor(edit).Result;
+        }, TimeSpan.FromMilliseconds(10));
+        using var service = new UpdaterService(new Offline());
+        var pending = service.Execute(before, new UpdateRequest { Action = "disable", ModId = "probe", Version = "1.0.0" },
+            default, () => Task.FromResult(true), slow);
+        await Task.Delay(100);
+        gate.Set();
+        Assert.Contains("disabled", (await pending).Text);
+        Assert.Equal(["probe@1.0.0"], settings.Entries);
+    }
+
     [Theory]
     [InlineData(UpdaterService.ModId)]
     [InlineData("game")]

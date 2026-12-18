@@ -412,7 +412,7 @@ public sealed class UpdaterSystem : ModSystem
             catch (Exception ex)
             {
                 // The updater reports expected refusals as InvalidOperationException. Keep stack traces for the rest.
-                if (ex is InvalidOperationException or OperationCanceledException)
+                if (ex is InvalidOperationException or OperationCanceledException or TimeoutException)
                     api.Logger.Notification("[ModDB Updater] {0}: {1}", request.Action, ex.Message);
                 else api.Logger.Warning("[ModDB Updater] {0}: {1}", request.Action, ex);
                 var reason = ex is OperationCanceledException ? "ModDB request expired." : ex.Message;
@@ -427,16 +427,9 @@ public sealed class UpdaterSystem : ModSystem
 
     private Task<bool> CheckOnServerThread(ICoreServerAPI api, Func<bool> allowed) => OnServerThread(api, () => !disposed && allowed());
 
-    private static Task<T> OnServerThread<T>(ICoreServerAPI api, Func<T> work)
-    {
-        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        api.Event.EnqueueMainThreadTask(() =>
-        {
-            try { completion.TrySetResult(work()); }
-            catch (Exception error) { completion.TrySetException(error); }
-        }, "moddbupdater-authorize");
-        return completion.Task.WaitAsync(TimeSpan.FromSeconds(5));
-    }
+    // A wait that gives up also withdraws the queued work, so a late list edit can't apply.
+    private static Task<T> OnServerThread<T>(ICoreServerAPI api, Func<T> work) => DisabledList.OnGameThread(
+        task => api.Event.EnqueueMainThreadTask(task, "moddbupdater-authorize"), work, TimeSpan.FromSeconds(5));
 
     private Inventory Snapshot(ICoreServerAPI api)
     {
