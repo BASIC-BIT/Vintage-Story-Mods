@@ -223,7 +223,7 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
                     && !inventory.Pending.Contains(mod.Id) && mod.Path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
                     && Paths.Comparer.Equals(Path.GetDirectoryName(mod.Path), mods);
                 return new Row(new(mod.Id, mod.Version, inventory.Game, mod.Path, inventory.Target), mod, status, detail,
-                    State(inventory, mod), managed, managed && !DisabledList.Disables(inventory.Disabled, mod.Id, mod.Version),
+                    State(inventory, mod), managed && ModSetJournal.RemovableVersion(mod.Version), managed && !DisabledList.Disables(inventory.Disabled, mod.Id, mod.Version),
                     managed && DisabledList.Mentions(inventory.Disabled, mod.Id));
             }).ToArray();
     }

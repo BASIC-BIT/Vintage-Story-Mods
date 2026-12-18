@@ -302,6 +302,41 @@ public sealed class UpdateFileFlowTests : IDisposable
         Assert.Equal(otherHash, Archive.Hash(other.Path));
     }
 
+    [Theory]
+    [InlineData("2.0.0-pre.3", "server")]
+    [InlineData("2.0.0-pre.3", "client")]
+    [InlineData("nightly-7", "server")]
+    public async Task APrereleaseOrNonSemverModCanBeRemovedKeptAndRolledBack(string version, string side)
+    {
+        var before = InstalledMods(version, side);
+        var removed = before.Find("probe")!;
+        var hash = Archive.Hash(removed.Path);
+        using var server = new UpdaterService(new Offline());
+        var row = (await Run(server, before, new UpdateRequest { Action = "installed" })).InstalledMods!.Single(mod => mod.Id == "probe");
+        Assert.True(row.CanRemove);
+        var verified = await Run(server, before, new UpdateRequest
+        {
+            Action = "plan",
+            Targets = [OperatorView.Removal(row)]
+        });
+        Assert.Equal("Verified", verified.TrialState);
+        Assert.Contains($"probe · {version} → Removed", verified.Text);
+        var id = verified.TrialId;
+        Assert.Equal("Verified", (await Run(server, before, "recheck", id)).TrialState);
+        Assert.Equal("Armed", (await Run(server, before, "arm", id)).TrialState);
+        Assert.False(File.Exists(removed.Path));
+
+        var after = before with { Mods = [before.Find("other")!] };
+        using var next = new UpdaterService(new Offline());
+        Assert.Equal("Accepted", (await Run(next, after, "accept", id)).TrialState);
+        var rollback = await Run(next, after, "rollback", id);
+        Assert.Equal("RollbackAwaitingRestart", rollback.TrialState);
+        Assert.Contains($"probe · Removed → {version}", rollback.Text);
+        Assert.Equal(hash, Archive.Hash(removed.Path));
+        using var restored = new UpdaterService(new Offline());
+        Assert.Equal("Restored", (await Run(restored, before, "observe", id)).TrialState);
+    }
+
     [Fact]
     public async Task AnUpdateAndARemovalRollBackTogetherAfterRestart()
     {

@@ -333,8 +333,10 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
                 throw new IOException("The update record contains an invalid or duplicate download.");
             else if (member.OriginalPath is null && member.OriginalHash is null && member.OriginalVersion is null)
                 continue;
+            // A removal never compares versions, so any installed version string can leave, prereleases included.
             if (!ValidSlot(member.OriginalPath, activeRoot) || !ValidHash(member.OriginalHash)
-                || !ModDb.Stable(member.OriginalVersion, out var current) || !member.Removal && current.CompareTo(target) == 0
+                || (member.Removal ? !RemovableVersion(member.OriginalVersion)
+                    : !ModDb.Stable(member.OriginalVersion, out var current) || current.CompareTo(target) == 0)
                 || !slots.Add(member.OriginalPath!))
                 throw new IOException("The update record contains an invalid or duplicate original.");
         }
@@ -356,6 +358,10 @@ internal sealed class ModSetJournal(string directory, IReadOnlyCollection<string
 
     private static bool ValidId(string? id) => id is { Length: > 0 and <= 128 }
         && id.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '_' or '-');
+
+    // The same bound a request puts on a removal's reviewed version.
+    internal static bool RemovableVersion(string? version) => version is { Length: > 0 and <= 80 }
+        && !version.Any(char.IsControl);
 
     private static bool ValidHash(string? hash) => hash is { Length: 64 }
         && hash.All(c => c is >= 'A' and <= 'F' or >= '0' and <= '9');

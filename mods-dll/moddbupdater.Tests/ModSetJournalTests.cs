@@ -347,6 +347,9 @@ public sealed class ModSetJournalTests : IDisposable
     [InlineData("ModId")]
     [InlineData("Neither")]
     [InlineData("SchemaVersion")]
+    [InlineData("EmptyVersion")]
+    [InlineData("LongVersion")]
+    [InlineData("PrereleaseUpdate")]
     public void MalformedRemovalsFailClosed(string field)
     {
         Prepare(removal: true);
@@ -354,6 +357,10 @@ public sealed class ModSetJournalTests : IDisposable
         var gone = record["Members"]![2]!.AsObject();
         switch (field)
         {
+            case "EmptyVersion": gone["OriginalVersion"] = ""; break;
+            case "LongVersion": gone["OriginalVersion"] = new string('1', 81); break;
+            // Only a removal may carry an unstable original. An update still compares versions.
+            case "PrereleaseUpdate": record["Members"]![0]!["OriginalVersion"] = "2.0.0-pre.3"; break;
             case "CandidateHash": gone[field] = new string('A', 64); break;
             case "CandidateVersion": gone[field] = "2.0.0"; break;
             case "ReleaseId" or "FileId": gone[field] = 7; break;
@@ -367,6 +374,18 @@ public sealed class ModSetJournalTests : IDisposable
         }
         File.WriteAllText(Journal.JournalPath, record.ToJsonString());
         Assert.Throws<IOException>(() => Journal.Read());
+    }
+
+    [Theory]
+    [InlineData("2.0.0-pre.3")]
+    [InlineData("nightly-7")]
+    public void ARemovalKeepsAnyInstalledVersionString(string version)
+    {
+        Prepare(removal: true);
+        var record = JsonNode.Parse(File.ReadAllText(Journal.JournalPath))!.AsObject();
+        record["Members"]![2]!["OriginalVersion"] = version;
+        File.WriteAllText(Journal.JournalPath, record.ToJsonString());
+        Assert.Equal(version, Journal.Read()!.Members[2].OriginalVersion);
     }
 
     [Fact]
