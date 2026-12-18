@@ -197,6 +197,16 @@ internal static class OperatorView
             : " Restart through your host to finish. Restore a world backup separately if the mods changed saved data.");
     }
 
+    // A version entry disables one ZIP. Restoring a different version of a mod disabled that way brings it back.
+    // Withdrawn is null for a removal and Restored is null for an install. Neither can bring a disabled mod back.
+    internal static string RestoredWhileDisabled(string[] disabled,
+        IEnumerable<(string Id, string? Withdrawn, string? Restored)> changes, bool restoring) => string.Join(' ', changes
+        .Where(change => change is { Withdrawn: not null, Restored: not null }
+            && DisabledList.Disables(disabled, change.Id, change.Withdrawn) && !DisabledList.Disables(disabled, change.Id, change.Restored))
+        .Select(change => $"{change.Id} is disabled as {change.Withdrawn}. "
+            + (restoring ? $"The restored {change.Restored} will load." : $"Rolling back restores {change.Restored}, which will load.")
+            + " Disable it again after the restart if you want it off."));
+
     internal static string TrialSelection(UpdateResponse trial, string action)
     {
         var presentation = trial.Presentation;

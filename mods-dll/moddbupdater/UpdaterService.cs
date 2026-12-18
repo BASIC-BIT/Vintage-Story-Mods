@@ -514,6 +514,12 @@ internal sealed partial class UpdaterService : IDisposable
             state = $"This is the last kept version. The {inventory.Machine} couldn’t confirm that this ZIP is running now. Check Installed and the startup log before rolling back.";
         var name = inventory.Mods.FirstOrDefault(mod => mod.Id == trial.ModId)?.Name ?? trial.ModId;
         var rollbackChanges = $"{name}  ·  {trial.CandidateVersion} → {original}";
+        var restoring = trial.Phase is TrialPhase.RollingBack or TrialPhase.Cancelling or TrialPhase.RollbackAwaitingRestart;
+        (string, string?, string?)[] restores = [(trial.ModId, trial.CandidateVersion, trial.IsInstall ? null : trial.OriginalVersion)];
+        var reenabled = OperatorView.RestoredWhileDisabled(inventory.Disabled, restores, restoring: true);
+        if ((restoring || actions.Contains("rollback") || actions.Contains("cancel"))
+            && OperatorView.RestoredWhileDisabled(inventory.Disabled, restores, restoring) is { Length: > 0 } warning)
+            state += $" {warning}";
         var presentation = new UpdatePresentation
         {
             Heading = heading,
@@ -524,7 +530,7 @@ internal sealed partial class UpdaterService : IDisposable
                 TrialPhase.Accepted => $"{name}  ·  {trial.CandidateVersion}",
                 _ => $"{name}  ·  {original} → {trial.CandidateVersion}"
             },
-            RollbackChanges = rollbackChanges,
+            RollbackChanges = rollbackChanges + (reenabled.Length == 0 ? "" : $"\n\n{reenabled}"),
             Summary = state
         };
         if (trial.Phase is TrialPhase.Cancelled or TrialPhase.Restored or TrialPhase.RecoveryClosed)

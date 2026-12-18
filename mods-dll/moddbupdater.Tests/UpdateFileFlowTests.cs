@@ -337,6 +337,35 @@ public sealed class UpdateFileFlowTests : IDisposable
         Assert.Equal("Restored", (await Run(restored, before, "observe", id)).TrialState);
     }
 
+    [Theory]
+    [InlineData("plan")]
+    [InlineData("download")]
+    public async Task RollingBackAnUpdateDisabledAsItsNewVersionWarnsThatTheOldOneWillLoad(string action)
+    {
+        var before = InstalledMods("1.0.0");
+        using var server = new UpdaterService(new Catalog());
+        var id = (await Run(server, before, new UpdateRequest
+        {
+            Action = action,
+            ModId = "probe",
+            ReleaseId = 12,
+            Targets = [new() { ModId = "probe", ReleaseId = 12 }]
+        })).TrialId;
+        Assert.Equal("Armed", (await Run(server, before, "arm", id)).TrialState);
+        var candidate = Assert.Single(Directory.GetFiles(Root, "moddb-*.zip"));
+        var after = before with { Mods = [before.Find("probe")! with { Ready = false },
+            new Installed("probe", "Probe", "2.0.0", "server", candidate, [], true), before.Find("other")!] };
+        using var next = new UpdaterService(new Catalog());
+        Assert.Equal("Accepted", (await Run(next, after, "accept", id)).TrialState);
+        var off = after with { Disabled = ["probe@2.0.0"] };
+        var kept = await Run(next, off, "status", id);
+        Assert.Contains("Rolling back restores 1.0.0, which will load.", kept.Presentation!.Summary);
+        Assert.Contains("The restored 1.0.0 will load.", kept.Presentation.RollbackChanges);
+        var rollback = await Run(next, off, "rollback", id);
+        Assert.Contains("The restored 1.0.0 will load.", rollback.Text);
+        Assert.DoesNotContain("will load", (await Run(next, after, "status", id)).Text);
+    }
+
     [Fact]
     public async Task AnUpdateAndARemovalRollBackTogetherAfterRestart()
     {

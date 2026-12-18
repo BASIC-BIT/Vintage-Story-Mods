@@ -395,6 +395,22 @@ public sealed class OperatorViewTests
         Assert.Contains(timing, body);
     }
 
+    [Theory]
+    [InlineData("x@2.0.0", "2.0.0", "1.0.0", true, "x is disabled as 2.0.0. The restored 1.0.0 will load. Disable it again after the restart if you want it off.")]
+    [InlineData("x@2.0.0", "2.0.0", "1.0.0", false, "x is disabled as 2.0.0. Rolling back restores 1.0.0, which will load. Disable it again after the restart if you want it off.")]
+    [InlineData("x@1.0.0", "1.0.0", "2.0.0", true, "x is disabled as 1.0.0. The restored 2.0.0 will load. Disable it again after the restart if you want it off.")]
+    [InlineData("x", "2.0.0", "1.0.0", true, "")]
+    [InlineData("x@2.0.0,x@1.0.0", "2.0.0", "1.0.0", true, "")]
+    [InlineData("x@1.0.0", "2.0.0", "1.0.0", true, "")]
+    [InlineData("y@2.0.0", "2.0.0", "1.0.0", true, "")]
+    [InlineData("x@2.0.0", null, "1.0.0", true, "")]
+    [InlineData("x@2.0.0", "2.0.0", null, true, "")]
+    public void ARestoreSaysWhenItBringsBackAModDisabledOnlyAsTheWithdrawnVersion(string disabled, string? withdrawn,
+        string? restored, bool restoring, string note)
+    {
+        Assert.Equal(note, OperatorView.RestoredWhileDisabled(disabled.Split(','), [("x", withdrawn, restored)], restoring));
+    }
+
     [Fact]
     public void ARefusalIsToldApartFromANewState()
     {

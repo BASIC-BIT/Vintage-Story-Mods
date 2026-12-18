@@ -78,7 +78,8 @@ The updater checks the entire selection before moving anything. It moves one ZIP
 
 Select a mod in Installed. It offers **Disable** or **Enable**, whichever applies, beside **Remove**. The confirmation names the mod and version and says when the change takes effect. After you confirm, the mod’s panel shows the new state or the reason it was refused, and Installed updates every row.
 
-- Disable adds `modid@version` for the installed ZIP. Enable removes every entry for that mod: the bare ID and each `modid@version`, including entries for versions no longer installed.
+- Disable adds `modid@version` for the installed ZIP. That entry covers only that version. If you keep an update, disable the new version and later roll back, the restored version loads. Status and the rollback confirmation say so. Disable it again after the restart if you want it off.
+- Enable removes every entry for that mod: the bare ID and each `modid@version`, including entries for versions no longer installed.
 - My Mods saves the list in `clientsettings.json`. The change takes effect the next time you load or join a world. You don’t need to restart the game.
 - Server Mods changes the running server’s list and lets the server save `serverconfig.json` itself. The change takes effect on the next server restart. If a later game version hides this list from mods, the updater refuses and changes nothing. Edit `DisabledMods` in `serverconfig.json` with the server stopped.
 - Until then, Installed shows **Disabled on next restart** or **Enabled on next restart**. A disabled mod that isn’t loaded shows as **Disabled**.

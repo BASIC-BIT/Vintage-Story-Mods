@@ -265,8 +265,15 @@ internal sealed partial class UpdaterService
         var count = trial.Members.Length == 1 ? "1 change" : $"{trial.Members.Length} changes";
         var restoring = trial.Phase is TrialPhase.RollingBack or TrialPhase.Cancelling or TrialPhase.RollbackAwaitingRestart
             or TrialPhase.Restored or TrialPhase.RecoveryClosed;
+        var restores = trial.Members.Select(item => (item.ModId, item.CandidateVersion, item.OriginalVersion)).ToArray();
+        var reenabled = trial.Phase is TrialPhase.Restored or TrialPhase.RecoveryClosed ? ""
+            : OperatorView.RestoredWhileDisabled(inventory.Disabled, restores, restoring: true);
         var rollbackChanges = string.Join('\n', trial.Members.Select(item =>
-            $"{item.ModId} · {item.CandidateVersion ?? "Removed"} → {item.OriginalVersion ?? "Not installed"}"));
+            $"{item.ModId} · {item.CandidateVersion ?? "Removed"} → {item.OriginalVersion ?? "Not installed"}"))
+            + (reenabled.Length == 0 ? "" : $"\n\n{reenabled}");
+        if (!restoring && (actions.Contains("rollback") || actions.Contains("cancel"))
+            && OperatorView.RestoredWhileDisabled(inventory.Disabled, restores, restoring: false) is { Length: > 0 } warning)
+            summary += $" {warning}";
         var changes = restoring ? rollbackChanges : string.Join('\n', trial.Members.Select(item => item.Removal
             ? $"{item.ModId} · {item.OriginalVersion} → Removed"
             : $"{item.ModId} · {item.OriginalVersion ?? "Not installed"} → {item.CandidateVersion} · ModDB {item.ReleaseId}"));
