@@ -23,7 +23,9 @@ internal sealed partial class UpdaterService
             return Refuse(error.Message);
         }
         var copies = inventory.Mods.Where(mod => mod.Id == id).ToArray();
-        if (copies.Length > 1) return Refuse($"More than one installed mod uses the ID {id}. Remove the extra copies first.");
+        // Remove refuses an ID with several copies too, so only a manual move can settle which one stays.
+        if (copies.Length > 1)
+            return Refuse($"More than one installed mod uses the ID {id}. {(inventory.Local ? "Exit Vintage Story" : "Stop the server")} and move the extra copy out of its mod folder by hand.");
         if (copies.SingleOrDefault() is not { } mod || !enable && mod.Version != request.Version)
             return Refuse($"{id} is not installed here or changed since review. Refresh Installed and select it again.");
         if (!mod.Path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)

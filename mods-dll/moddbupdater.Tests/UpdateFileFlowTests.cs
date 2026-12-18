@@ -353,8 +353,8 @@ public sealed class UpdateFileFlowTests : IDisposable
         })).TrialId;
         Assert.Equal("Armed", (await Run(server, before, "arm", id)).TrialState);
         var candidate = Assert.Single(Directory.GetFiles(Root, "moddb-*.zip"));
-        var after = before with { Mods = [before.Find("probe")! with { Ready = false },
-            new Installed("probe", "Probe", "2.0.0", "server", candidate, [], true), before.Find("other")!] };
+        var loaded = new Installed("probe", "Probe", "2.0.0", "server", candidate, [], true);
+        var after = before with { Mods = [before.Find("probe")! with { Ready = false }, loaded, before.Find("other")!] };
         using var next = new UpdaterService(new Catalog());
         Assert.Equal("Accepted", (await Run(next, after, "accept", id)).TrialState);
         var off = after with { Disabled = ["probe@2.0.0"] };
@@ -593,6 +593,27 @@ public sealed class UpdateFileFlowTests : IDisposable
         }
         Assert.Empty(settings.Entries);
         Assert.Equal(0, settings.Saves);
+    }
+
+    [Theory]
+    [InlineData("server", "Stop the server")]
+    [InlineData("client", "Exit Vintage Story")]
+    public async Task DuplicateCopiesPointAtAManualFixSinceRemoveRefusesThem(string side, string stop)
+    {
+        var before = InstalledMods("1.0.0", side);
+        var copy = Path.Combine(Root, "probe-copy.zip");
+        File.Copy(before.Find("probe")!.Path, copy);
+        before = before with { Mods = [.. before.Mods, new Installed("probe", "probe", "1.0.0", side, copy, [], false, Loaded: false)] };
+        var settings = new Settings([]);
+        using var service = new UpdaterService(new Offline());
+        var result = await Switch(service, before, settings, "disable", "probe", "1.0.0");
+        Assert.Equal($"More than one installed mod uses the ID probe. {stop} and move the extra copy out of its mod folder by hand.",
+            result.Text);
+        var removal = new UpdateRequest { Action = "plan", Targets = [new() { ModId = "probe", Kind = "remove" }] };
+        // The disk check refuses before the planner would.
+        Assert.Contains("More than one ZIP provides probe",
+            (await Assert.ThrowsAsync<InvalidOperationException>(() => Run(service, before, removal))).Message);
+        Assert.Null(new ModSetJournal(before.StatePath, [Root]).Read());
     }
 
     [Fact]
@@ -891,7 +912,9 @@ public sealed class UpdateFileFlowTests : IDisposable
         using (var content = zip.CreateEntry("modinfo.json").Open())
             JsonSerializer.Serialize(content, new
             {
-                modid = id, version, side,
+                modid = id,
+                version,
+                side,
                 dependencies = requires is null ? new Dictionary<string, string>() : new() { [requires] = "" }
             });
         return bytes.ToArray();
