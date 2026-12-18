@@ -164,7 +164,8 @@ public sealed class UpdaterSystem : ModSystem
     private string[] bootDisabled = [];
     private IServerNetworkChannel? serverChannel;
     private UpdaterService? service;
-    private Inventory? installedSnapshot;
+    // Written by the worker that answers Installed, read by later metadata requests.
+    private volatile Inventory? installedSnapshot;
     private UpdaterClient? client;
     private bool worldTicked;
     private bool disposed;
@@ -379,12 +380,15 @@ public sealed class UpdaterSystem : ModSystem
     {
         if (server is not { } api || service is not { } updater || api.World is not ServerMain world) return;
         Inventory inventory;
+        // The active mods are fixed for this server boot. Reuse the last authorized inventory, inactive
+        // ZIPs included, for read-only release metadata, never for a version choice or a filesystem operation.
+        var reused = request.Action == "metadata" ? installedSnapshot : null;
+        // Browse and details read only ModDB. Every other action reads disabled ZIPs too, observe included:
+        // a rolled-back removal of a disabled mod is confirmed by finding its inactive ZIP.
+        var scan = reused is null && request.Action is not ("browse" or "details");
         try
         {
-            // The active mods are fixed for this server boot. Reuse the last authorized inventory
-            // for read-only release metadata, never for a version choice or a filesystem operation.
-            inventory = request.Action == "metadata" && installedSnapshot is { } snapshot ? snapshot : Snapshot(api);
-            if (request.Action == "installed") installedSnapshot = inventory;
+            inventory = reused ?? Snapshot(api);
         }
         catch (Exception ex)
         {
@@ -399,7 +403,8 @@ public sealed class UpdaterSystem : ModSystem
             try
             {
                 // The loader lists only enabled mods. Read the config-disabled ZIPs off the game thread.
-                var current = ClientInventory.IncludeInactive(inventory, CancellationToken.None, bootDisabled);
+                var current = scan ? ClientInventory.IncludeInactive(inventory, CancellationToken.None, bootDisabled) : inventory;
+                if (request.Action == "installed") installedSnapshot = current;
                 result = await updater.Execute(current, request, trialId, () => CheckOnServerThread(api, allowed),
                     ServerList.Editable ? edit => OnServerThread(api, () => DisabledList.Apply(() => !disposed && allowed(),
                         () => (List<string>?)ServerList.Entries!.GetValue(world.Config.WorldConfig), list =>

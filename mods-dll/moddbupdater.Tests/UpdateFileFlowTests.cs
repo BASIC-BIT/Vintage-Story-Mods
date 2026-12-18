@@ -555,7 +555,7 @@ public sealed class UpdateFileFlowTests : IDisposable
         using var service = new UpdaterService(new Offline());
         var pending = service.Execute(before, new UpdateRequest { Action = "disable", ModId = "probe", Version = "1.0.0" },
             default, () => Task.FromResult(true), slow);
-        await Task.Delay(100);
+        await Task.Delay(100, TestContext.Current.CancellationToken);
         gate.Set();
         Assert.Contains("disabled", (await pending).Text);
         Assert.Equal(["probe@1.0.0"], settings.Entries);
@@ -750,6 +750,46 @@ public sealed class UpdateFileFlowTests : IDisposable
         using var service = new UpdaterService(new Offline());
         Assert.Equal("Enabled on next restart", (await Run(service, enabled, new UpdateRequest { Action = "installed" }))
             .InstalledMods!.Single(row => row.Id == "other").State);
+    }
+
+    [Fact]
+    public void AnUnreadableSearchRootCountsAsSkippedInsteadOfFailingTheScan()
+    {
+        var before = InstalledMods("1.0.0");
+        var locked = Directory.CreateDirectory(Path.Combine(folder, "Locked")).FullName;
+        var running = before with { Mods = [before.Find("probe")!], Roots = [Root, locked], Disabled = ["other@1.0.0"] };
+        Lock(locked, true);
+        try
+        {
+            try
+            {
+                Directory.GetFiles(locked);
+                return; // This account can read any folder, so there is nothing to simulate.
+            }
+            catch (UnauthorizedAccessException) { }
+            var scanned = ClientInventory.IncludeInactive(running, CancellationToken.None, []);
+            Assert.Equal(1, scanned.SkippedEntries);
+            Assert.False(scanned.Find("other")!.Loaded);
+        }
+        finally { Lock(locked, false); }
+
+        static void Lock(string path, bool locked)
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(path, locked ? UnixFileMode.None : UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                return;
+            }
+            var info = new DirectoryInfo(path);
+            var acl = info.GetAccessControl();
+            var rule = new System.Security.AccessControl.FileSystemAccessRule(
+                System.Security.Principal.WindowsIdentity.GetCurrent().User!,
+                System.Security.AccessControl.FileSystemRights.ListDirectory,
+                System.Security.AccessControl.AccessControlType.Deny);
+            if (locked) acl.AddAccessRule(rule);
+            else acl.RemoveAccessRule(rule);
+            info.SetAccessControl(acl);
+        }
     }
 
     [Fact]

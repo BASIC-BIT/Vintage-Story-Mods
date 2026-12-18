@@ -32,7 +32,16 @@ internal static class ClientInventory
         var entries = inventory.Mods.ToList();
         var originals = RetainedUpgrades(inventory);
         var skipped = inventory.SkippedEntries;
-        foreach (var file in inventory.Roots.Where(Directory.Exists).SelectMany(Directory.EnumerateFiles))
+        foreach (var file in inventory.Roots.SelectMany(root =>
+        {
+            // A root that vanished or can't be listed is skipped like a malformed ZIP. File operations check it again.
+            try { return Directory.Exists(root) ? Directory.GetFiles(root) : []; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                skipped++;
+                return [];
+            }
+        }))
         {
             cancel.ThrowIfCancellationRequested();
             if (active.Contains(file) || !file.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) continue;
