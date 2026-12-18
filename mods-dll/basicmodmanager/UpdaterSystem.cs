@@ -179,13 +179,14 @@ public sealed class UpdaterSystem : ModSystem
         var legacy = api.Side == EnumAppSide.Client ? "moddbupdater-client"
             : api.World is ServerMain { IsDedicatedServer: true } ? UpdaterService.LegacyModId : null;
         var folder = legacy is null ? "" : Path.Combine(GamePaths.DataPath, "ModConfig", legacy);
-        if (legacy is not null && HasUnfinishedChange(folder))
-            api.Logger.Warning("[BASIC Mod Manager] A change made with the old ModDB Updater preview is unfinished. Its record is in {0}, "
-                + "which BASIC Mod Manager can’t read. Finish or undo it with the old preview, or follow the recovery steps in the README.", folder);
+        if (legacy is not null && HasOldRecords(folder))
+            api.Logger.Warning("[BASIC Mod Manager] Records from the old ModDB Updater preview are in {0}, "
+                + "which BASIC Mod Manager can’t read. If a change there is still open, finish or undo it with the old preview "
+                + "before changing mods here.", folder);
     }
 
-    // The old preview used the same record names. Only checks for them, never reads or moves them.
-    internal static bool HasUnfinishedChange(string directory) =>
+    // The old preview used the same record names and kept them after a change finished, so this proves only that it was used.
+    internal static bool HasOldRecords(string directory) =>
         File.Exists(Path.Combine(directory, "pending.json")) || File.Exists(Path.Combine(directory, "pending-set.json"));
 
     public override void StartServerSide(ICoreServerAPI api)

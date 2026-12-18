@@ -2,7 +2,7 @@
 
 BASIC Mod Manager lets you browse ModDB and install, update, remove, disable and enable mods from inside Vintage Story 1.22.7, for your own game or a dedicated server. You decide which files change and when to restart, and you can undo or roll back each change. No launcher, hosting plugin or chat command is required. This preview supports Windows and Linux.
 
-**Used the ModDB Updater preview?** BASIC Mod Manager is the same tool under a new name. It can’t read the old preview’s records, which stay under `ModConfig/moddbupdater` and `ModConfig/moddbupdater-client`. First finish or undo any open change with the old preview. Then remove any ModDB Updater ZIP (`moddbupdater-*.zip`) from the Mods folder on your computer and on the server before installing this one. BASIC Mod Manager won’t remove or change the old preview for you.
+**Used the ModDB Updater preview?** BASIC Mod Manager is the same tool under a new name. It can’t read the old preview’s records, which stay under `ModConfig/moddbupdater` and `ModConfig/moddbupdater-client`. First finish or undo any open change with the old preview. If you pinned private mods, copy `PinnedMods` from `ModConfig/moddbupdater.json` or `ModConfig/moddbupdater-client.json` into `ModConfig/basicmodmanager.json` or `ModConfig/basicmodmanager-client.json` before you open a mod list, or those mods will be looked up on ModDB. Then remove any ModDB Updater ZIP (`moddbupdater-*.zip`) from the Mods folder on your computer and on the server before installing this one. BASIC Mod Manager won’t remove or change the old preview for you.
 
 ## Which mods do you want to manage?
 
