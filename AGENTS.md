@@ -347,3 +347,8 @@ when a check flags a change. For a file at 1,000 lines or more, split by respons
 keep each resulting file below 800 lines. Preserve case names and assertions when sharing
 fixtures. Use the [pinned CLI](https://github.com/BASIC-BIT/quality-ratchet/blob/394db0993b260c864603507c87fad991512d2d63/docs/local-use.md)
 to run `report-refactors` on committed code or `check` on a local change.
+
+For C#, CI runs Lizard on the mod sources. When it flags a function for cyclomatic complexity,
+length or parameter count, refactor the function. Add an entry to [whitelizard.txt](whitelizard.txt)
+only when a refactor is genuinely not possible, state the reason in the entry, and get the
+owner's agreement first.
