@@ -350,8 +350,7 @@ public sealed class UpdaterSystem : ModSystem
                 && request.Targets.Select(target => target.ModId).Distinct().Count() == request.Targets.Length,
             "review" => ModDb.ValidId(request.ModId) && request.ReleaseId >= 0,
             "download" or "install" => ModDb.ValidId(request.ModId) && request.ReleaseId > 0,
-            "disable" => ModDb.ValidId(request.ModId) && request.ReleaseId == 0
-                && request.Version is { Length: > 0 and <= 80 } && !request.Version.Contains('@'),
+            "disable" => ModDb.ValidId(request.ModId) && request.ReleaseId == 0 && DisabledList.Nameable(request.Version),
             "enable" => ModDb.ValidId(request.ModId) && request.ReleaseId == 0 && request.Version?.Length == 0,
             "installed" or "checkall" or "status" => true,
             _ => Guid.TryParseExact(request.TrialId, "N", out _)

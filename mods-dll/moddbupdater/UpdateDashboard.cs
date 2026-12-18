@@ -219,11 +219,12 @@ internal sealed class UpdateDashboard(ModDb modDb, TimeProvider? clock = null)
                     _ => ((string?)null, "")
                 };
                 // The service repeats every check before acting. These only decide which buttons to show.
-                var managed = !pins.Contains(mod.Id) && counts[mod.Id] == 1 && !inventory.OtherSources.Contains(mod.Id)
+                var managed = ModDb.ValidId(mod.Id) && !pins.Contains(mod.Id) && counts[mod.Id] == 1 && !inventory.OtherSources.Contains(mod.Id)
                     && !inventory.Pending.Contains(mod.Id) && mod.Path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)
                     && Paths.Comparer.Equals(Path.GetDirectoryName(mod.Path), mods);
                 return new Row(new(mod.Id, mod.Version, inventory.Game, mod.Path, inventory.Target), mod, status, detail,
-                    State(inventory, mod), managed && ModSetJournal.RemovableVersion(mod.Version), managed && !DisabledList.Disables(inventory.Disabled, mod.Id, mod.Version),
+                    State(inventory, mod), managed && ModSetJournal.RemovableVersion(mod.Version),
+                    managed && DisabledList.Nameable(mod.Version) && !DisabledList.Disables(inventory.Disabled, mod.Id, mod.Version),
                     managed && DisabledList.Mentions(inventory.Disabled, mod.Id));
             }).ToArray();
     }

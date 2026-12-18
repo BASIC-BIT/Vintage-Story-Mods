@@ -752,6 +752,26 @@ public sealed class UpdateFileFlowTests : IDisposable
         Assert.True(rows["other"].CanDisable && rows["other"].CanRemove);
     }
 
+    [Theory]
+    [InlineData("probe", "1.0.0", true)]
+    [InlineData("probe", "", false)]
+    [InlineData("probe", "1.0.0@2", false)]
+    [InlineData("probe", "111111111111111111111111111111111111111111111111111111111111111111111111111111111", false)]
+    [InlineData("Probe_Mod", "1.0.0", false)]
+    public async Task ARowOffersDisableOnlyForARequestTheServerAccepts(string id, string version, bool valid)
+    {
+        var before = InstalledMods("1.0.0");
+        var mod = before.Find("probe")! with { Id = id, Name = id, Version = version };
+        using var service = new UpdaterService(new Offline());
+        var row = Assert.Single((await Run(service, before with { Mods = [mod] }, new UpdateRequest { Action = "installed" })).InstalledMods!);
+        Assert.Equal(valid, row.CanDisable);
+        Assert.Equal(valid, UpdaterSystem.ValidRequest(new UpdateRequest { Action = "disable", ModId = row.Id, Version = row.Version }));
+        var listed = before with { Mods = [mod], Disabled = [id] };
+        row = Assert.Single((await Run(service, listed, new UpdateRequest { Action = "installed" })).InstalledMods!);
+        Assert.Equal(id == "probe", row.CanEnable);
+        Assert.Equal(id == "probe", UpdaterSystem.ValidRequest(new UpdateRequest { Action = "enable", ModId = row.Id }));
+    }
+
     [Fact]
     public async Task UpdatingADisabledModStillPointsAtEnable()
     {

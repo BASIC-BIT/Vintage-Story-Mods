@@ -12,6 +12,9 @@ internal static class DisabledList
     internal static bool Disables(IEnumerable<string> entries, string id, string version) =>
         entries.Any(key => key == id || key == $"{id}@{version}");
 
+    // A version a disable request may name. Rows offer Disable only for one.
+    internal static bool Nameable(string? version) => version is { Length: > 0 and <= 80 } && !version.Contains('@');
+
     internal static bool Mentions(IEnumerable<string> entries, string id) => entries.Any(key => Matches(key, id));
 
     internal static bool Disable(List<string> entries, string id, string version)
