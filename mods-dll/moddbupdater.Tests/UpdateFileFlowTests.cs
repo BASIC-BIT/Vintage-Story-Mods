@@ -239,6 +239,25 @@ public sealed class UpdateFileFlowTests : IDisposable
         Assert.Equal("Separate server record", File.ReadAllText(serverRecord));
     }
 
+    [Fact]
+    public async Task ServerBatchLeavesAConfigDisabledZipAloneButStillRejectsAnUnknownOne()
+    {
+        // The server loader lists only enabled mods, so a disabled ZIP is absent from its inventory.
+        var inventory = InstalledMods("1.0.0");
+        var disabled = inventory.Find("other")!;
+        var hash = Archive.Hash(disabled.Path);
+        var running = inventory with { Mods = [inventory.Find("probe")!] };
+        var plan = new UpdateRequest { Action = "plan", Targets = [new() { ModId = "probe", ReleaseId = 12 }] };
+        using var service = new UpdaterService(new Catalog());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(service, running, plan));
+
+        var server = running with { Disabled = ["other@1.0.0"] };
+        var verified = await Run(service, server, plan);
+        Assert.Equal("Verified", verified.TrialState);
+        Assert.Equal("Armed", (await Run(service, server, "arm", verified.TrialId)).TrialState);
+        Assert.Equal(hash, Archive.Hash(disabled.Path));
+    }
+
     private static Task<UpdaterResult> Run(UpdaterService service, Inventory inventory, string action, Guid id) =>
         Run(service, inventory, new UpdateRequest { Action = action }, id);
 
