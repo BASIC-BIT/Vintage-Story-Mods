@@ -1,0 +1,16 @@
+{
+  "type": "code",
+  "modid": "basicmodmanager",
+  "name": "BASIC Mod Manager",
+  "description": "Browse ModDB, then install, update, remove, disable, enable and roll back mods on your computer or a dedicated server.",
+  "version": "0.3.0-pre.1",
+  "side": "universal",
+  "requiredOnClient": false,
+  "requiredOnServer": false,
+  "dependencies": {
+    "game": "1.22.7"
+  },
+  "authors": [
+    "BASIC"
+  ]
+}

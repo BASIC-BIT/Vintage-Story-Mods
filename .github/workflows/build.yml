@@ -122,8 +122,8 @@ jobs:
             sys.exit(1)
         PY
 
-  moddbupdater-linux:
-    name: Test ModDB updater on Linux
+  basicmodmanager-linux:
+    name: Test BASIC Mod Manager on Linux
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -144,7 +144,7 @@ jobs:
         mkdir -p "$vs_path"
         tar --extract --gzip --file "$archive" --directory "$vs_path"
         echo "VINTAGE_STORY=$vs_path" >> "$GITHUB_ENV"
-    - run: dotnet test mods-dll/moddbupdater.Tests/moddbupdater.Tests.csproj -c Release --nologo
+    - run: dotnet test mods-dll/basicmodmanager.Tests/basicmodmanager.Tests.csproj -c Release --nologo
 
   build:
     needs: validate-architecture
@@ -372,7 +372,7 @@ jobs:
       run: |
         $projects = @(
           "mods-dll/thebasics.Tests/thebasics.Tests.csproj",
-          "mods-dll/moddbupdater.Tests/moddbupdater.Tests.csproj",
+          "mods-dll/basicmodmanager.Tests/basicmodmanager.Tests.csproj",
           "mods-dll/dimensionlib.Tests/dimensionlib.Tests.csproj",
           "mods-dll/dimensionlib/dimensionlib.csproj",
           "mods-dll/dimensionpockets/dimensionpockets.csproj",
@@ -396,7 +396,7 @@ jobs:
 
         $projects = @(
           "mods-dll/thebasics.Tests/thebasics.Tests.csproj",
-          "mods-dll/moddbupdater.Tests/moddbupdater.Tests.csproj",
+          "mods-dll/basicmodmanager.Tests/basicmodmanager.Tests.csproj",
           "mods-dll/dimensionlib.Tests/dimensionlib.Tests.csproj",
           "mods-dll/dimensionlib/dimensionlib.csproj",
           "mods-dll/dimensionpockets/dimensionpockets.csproj",
@@ -414,15 +414,15 @@ jobs:
         }
       shell: pwsh
 
-    - name: Test ModDB Updater
-      run: dotnet test mods-dll/moddbupdater.Tests/moddbupdater.Tests.csproj -c Release --no-build --nologo
+    - name: Test BASIC Mod Manager
+      run: dotnet test mods-dll/basicmodmanager.Tests/basicmodmanager.Tests.csproj -c Release --no-build --nologo
       shell: pwsh
 
     - name: Check Formatting
       run: |
         $projects = @(
           "mods-dll/thebasics.Tests/thebasics.Tests.csproj",
-          "mods-dll/moddbupdater.Tests/moddbupdater.Tests.csproj",
+          "mods-dll/basicmodmanager.Tests/basicmodmanager.Tests.csproj",
           "mods-dll/dimensionlib.Tests/dimensionlib.Tests.csproj",
           "mods-dll/dimensionlib/dimensionlib.csproj",
           "mods-dll/dimensionpockets/dimensionpockets.csproj",
